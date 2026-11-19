@@ -12,90 +12,50 @@ const MUTool = (() => {
   ];
 
   const FILTER_STATES = ['all', 'open', 'full'];
+  const SHOW_INACTIVE_OWNERS_KEY = 'warera:mu:show-inactive-owners';
+  const HIDDEN_TYPES_KEY = 'warera:mu:hidden-types';
 
-  // ── Skill classification ─────────────────────────────────────────
-  // Skill keys come from user.getUserLite's `skills` object, verified
-  // against a live response. Each skill value is an object; we read
-  // `level` (points the player has spent) rather than `value` (the
-  // derived stat) since allocation is what tells us their playstyle.
-  //
-  // Bucketing:
-  //   eco — energy, companies, production, management
-  //   war — health, hunger, attack, precision, armor, dodge,
-  //         criticalChance, criticalDamages
-  //   ignored — lootChance (special; doesn't favour either side)
-  //
-  // Management boosts employee production, training rarity and event
-  // checks, so its allocated levels count toward the economic bucket.
-  //
-  // PURITY_THRESHOLD controls how skewed a player's allocation must
-  // be to count as pure eco or pure war. At 0.6, the 40-60% band is
-  // 'mixed'. Bump higher for stricter purity, lower for looser.
-  //
-  // MIN_POINTS_TO_CLASSIFY suppresses tags for players who've barely
-  // committed. With a fresh account starting at 4 free points, a
-  // threshold of 5 means we only tag people who've at least levelled
-  // up once AND spent some of those points — anything less is noise.
-  const PURITY_THRESHOLD     = 0.6;
-  const MIN_POINTS_TO_CLASSIFY = 5;
-  const ECO_SKILLS = new Set([
-    'energy', 'companies', 'production', 'management',
-  ]);
-  const WAR_SKILLS = new Set([
-    'health', 'hunger', 'attack', 'precision',
-    'criticalChance', 'criticalDamages', 'armor', 'dodge',
-  ]);
+  // The game's three unit types. A Paramilitary unit has no `type` field.
+  const UNIT_TYPES = ['paramilitary', 'stateArmy', 'privateMercenary'];
+  const typeOf = m => UNIT_TYPES.includes(m?.type) ? m.type : 'paramilitary';
 
+  const LEAGUE_MOVES = { up: ' ↑', down: ' ↓' };
+
+  // Skill tag on each member: the shared build label (skillBuild), in
+  // this tool's words.
+  const SKILL_TAG = { economy: 'eco', combat: 'war', mixed: 'mixed' };
   function classifyUser(userData) {
-    const skills = userData?.skills;
-    if (!skills || typeof skills !== 'object') return null;
-
-    let eco = 0, war = 0;
-    for (const [key, val] of Object.entries(skills)) {
-      // Accept either a raw number or a wrapper like {level: N}.
-      let n;
-      if (typeof val === 'number') n = val;
-      else if (val && typeof val === 'object') {
-        n = Number(val.level ?? val.value ?? val.points ?? 0);
-      } else n = Number(val);
-      if (!isFinite(n) || n <= 0) continue;
-
-      if      (ECO_SKILLS.has(key)) eco += n;
-      else if (WAR_SKILLS.has(key)) war += n;
-      // lootChance and any unknown keys are ignored.
-    }
-
-    const total = eco + war;
-    if (total < MIN_POINTS_TO_CLASSIFY) return null;
-    const ecoShare = eco / total;
-    if (ecoShare >= PURITY_THRESHOLD)     return 'eco';
-    if (ecoShare <= 1 - PURITY_THRESHOLD) return 'war';
-    return 'mixed';
+    return SKILL_TAG[skillBuild(userData?.skills).kind] || null;
   }
 
   const $grid    = document.getElementById('mu-grid');
   const $filter  = document.getElementById('mu-filter');
   const $refresh = document.getElementById('mu-refresh');
+  const $showInactiveOwners = document.getElementById('mu-show-inactive-owners');
+  const $types   = document.getElementById('mu-types');
   const steps    = makeSteps(document.getElementById('mu-steps'));
   const setStatus = makeStatus(document.getElementById('mu-status'));
 
   let allMUs = [];
-  let irishIdsGlobal = new Set();
-  const userNames = {};
-  const userSkillType = {};   // id -> 'eco' | 'war' | 'mixed' | null
+  // id -> { name, irish, inactive, skill } from each player's own profile.
+  // The game's citizen list (user.getUsersByCountry) leaves out players who
+  // haven't logged in for 3+ days, so it can't tell who is Irish.
+  const people = new Map();
   let loadStarted = false;
+  let leagueNote = '';
   let filterState = 'all';
+  let showInactiveOwners = readShowInactiveOwners();
+  let hiddenTypes = readHiddenTypes();
 
-  function recordSkills(userId, userData) {
-    if (!userId || !userData) return;
-    if (userId in userSkillType) return;
-    // Sparse responses (the bulk country query returns just _id +
-    // createdAt) have no skills field — leave them uncached so the
-    // later getUserLite call gets a chance to classify properly.
-    // Without this, we'd cache `null` from the country query and the
-    // richer response would never get to run.
-    if (!userData.skills) return;
-    userSkillType[userId] = classifyUser(userData);
+  function readShowInactiveOwners() {
+    try { return localStorage.getItem(SHOW_INACTIVE_OWNERS_KEY) !== '0'; }
+    catch { return true; }
+  }
+  function readHiddenTypes() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(HIDDEN_TYPES_KEY) || '[]');
+      return new Set(Array.isArray(saved) ? saved.filter(t => UNIT_TYPES.includes(t)) : []);
+    } catch { return new Set(); }
   }
 
   const idOf          = m => m?._id ?? null;
@@ -117,10 +77,17 @@ const MUTool = (() => {
   }
   const memberIdOf = u => typeof u === 'string' ? u : (u?._id ?? null);
 
-  function countIrishMembers(mu, irishIds) {
+  const isIrish = id => people.get(id)?.irish === true;
+  const isInactive = id => people.get(id)?.inactive === true;
+
+  function countIrishMembers(mu) {
     const members = membersOf(mu) || [];
-    return members.filter(u => irishIds.has(memberIdOf(u))).length;
+    return members.filter(u => isIrish(memberIdOf(u))).length;
   }
+
+  const ownerShown = mu => showInactiveOwners || !mu._ownerInactive;
+  const typeShown = mu => !hiddenTypes.has(typeOf(mu));
+  const visibleMUs = () => allMUs.filter(mu => ownerShown(mu) && typeShown(mu));
 
   // MUs without dormitory data have unknown capacity, so they appear under
   // 'all' only. Neither 'open' nor 'full' can be claimed honestly.
@@ -161,45 +128,41 @@ const MUTool = (() => {
     return out;
   }
 
-  async function fetchIrishUserIds() {
-    const ids = new Set();
-    let cursor;
-    let safety = 0;
-    while (safety++ < 200) {
-      const input = { countryId: IRELAND_COUNTRY_ID, limit: PAGE_LIMIT };
-      if (cursor) input.cursor = cursor;
-      const page = await trpc('user.getUsersByCountry', input, { timeoutMs: 20000 });
-      const items = page?.items ?? page?.data ?? (Array.isArray(page) ? page : []);
-      for (const u of items) {
-        if (u?._id) {
-          ids.add(u._id);
-          if (u.username) userNames[u._id] = u.username;
-          recordSkills(u._id, u);
-        }
-      }
-      steps.setStep(2, 'active', { sub: `${ids.size} citizens found so far…` });
-      const next = page?.nextCursor ?? page?.cursor ?? null;
-      if (!next || items.length === 0) break;
-      cursor = next;
-    }
-    return ids;
+  async function loadProfiles(ids) {
+    // One procedure over a list of IDs, so these go out as tRPC batches:
+    // the roster sweep is a few requests rather than one per member.
+    const profiles = await trpcManyValues('user.getUserById',
+      ids.map(userId => ({ userId })),
+      { timeoutMs: 20000, onProgress: (done, total) => {
+        steps.setStep(2, 'active', { sub: `${done} of ${total} loaded…` });
+      } });
+    let missing = 0;
+    profiles.forEach((u, index) => {
+      if (!u) { missing++; return; }
+      people.set(ids[index], {
+        name: u.username ?? null,
+        irish: u.country === IRELAND_COUNTRY_ID,
+        // The game sets isActive false after 3 days without logging in.
+        inactive: u.isActive === false,
+        skill: classifyUser(u),
+      });
+    });
+    // Nationality decides which units are listed, so a gap would silently
+    // drop units or miscount them.
+    if (missing) throw new Error(`${missing} of ${ids.length} profiles couldn't be loaded. Try Refresh.`);
   }
 
-  async function resolveUserNames(idArr) {
-    const unknown = [...new Set(idArr)].filter(id => id && !userNames[id]);
-    // One procedure over a list of IDs, so these go out as tRPC batches:
-    // a full MU roster sweep is a few requests rather than one per member.
-    const users = await trpcManyValues('user.getUserLite',
-      unknown.map(userId => ({ userId })),
-      { timeoutMs: 20000, onProgress: (done, total) => {
-        steps.setStep(3, 'active', { sub: `${done} of ${total} resolved…` });
-      } });
-    users.forEach((u, index) => {
-      if (!u) return;
-      const id = unknown[index];
-      if (u.username) userNames[id] = u.username;
-      recordSkills(id, u);
+  // This week's league standing per unit: `me` holds division, rank in its
+  // group of 10 and move (up/down/stay); a unit outside the league has no `me`.
+  // _league is null outside the league and undefined when the lookup failed.
+  async function loadLeagues(mus) {
+    const failed = {};
+    const leagues = await trpcManyValues('muLeague.getMuLeague',
+      mus.map(mu => ({ muId: idOf(mu) })), { timeoutMs: 20000, fallback: failed });
+    mus.forEach((mu, index) => {
+      mu._league = leagues[index] === failed ? undefined : (leagues[index]?.me ?? null);
     });
+    return leagues.filter(l => l === failed).length;
   }
 
   function avatarEl(mu) {
@@ -221,6 +184,32 @@ const MUTool = (() => {
     if (used >= cap) return `<span class="badge full">Full</span>`;
     return `<span class="badge">${cap - used} open</span>`;
   }
+  function typeBadge(mu) {
+    const type = typeOf(mu);
+    if (type === 'stateArmy') {
+      const irish = mu?.sponsorCountry === IRELAND_COUNTRY_ID;
+      const tip = irish
+        ? 'Sponsored by Ireland: +5% damage for Ireland and its allies, −5% against other countries. Citizens only; Ireland pays its HQ oil.'
+        : 'Sponsored by another country: +5% damage for that country and its allies, −5% against other countries.';
+      return `<span class="badge state" title="${escapeHtml(tip)}">${irish ? '🇮🇪 ' : ''}State Army</span>`;
+    }
+    if (type === 'privateMercenary') {
+      return `<span class="badge merc" title="Stronger unit bonuses but no country bonuses. It can take contracts against any country, Ireland included, and its damage doesn't count for Ireland.">⚔ Private Mercenary</span>`;
+    }
+    return '';
+  }
+  function leagueStat(mu) {
+    const me = mu._league;
+    if (me === undefined) return ['League', '?'];
+    const name = me ? LEAGUE_DIVISIONS[me.division] : null;
+    if (!name) return ['League', '—'];
+    const tier = name.split(' ')[0].toLowerCase();
+    return ['League', `${name} · #${me.rank}${LEAGUE_MOVES[me.move] ?? ''}`, ` league-${tier}`];
+  }
+  function ownerBadge(mu) {
+    if (!mu._ownerInactive) return '';
+    return `<span class="badge muted" title="The owner hasn't logged in for 3+ days">💤 Owner inactive</span>`;
+  }
   function statsBlock(mu) {
     const total = memberCountOf(mu);
     const irish = mu._irishMembers ?? 0;
@@ -232,6 +221,7 @@ const MUTool = (() => {
       ['Irish',      irishStr, irishCls],
       ['Dorms',      dormsOf(mu) ?? '—'],
       ['HQ',         hqOf(mu) ?? '—'],
+      leagueStat(mu),
       ['Weekly Dmg', fmtNum(weeklyDmgOf(mu)) ?? '—'],
       ['Wealth',     fmtNum(wealthOf(mu)) ?? '—'],
       ['Created',    formatDate(mu?.createdAt) ?? '—'],
@@ -258,13 +248,15 @@ const MUTool = (() => {
         </div>
         <ul>${arr.map(u => {
           const id = memberIdOf(u);
-          const name = userNames[id] ?? id ?? '';
-          const isIrish = irishIdsGlobal.has(id);
-          const flagSpan = isIrish ? '<span class="flag" title="Irish">🇮🇪</span>' : '<span class="flag" title="Non-Irish">🌍</span>';
+          const person = people.get(id);
+          const name = person?.name ?? id ?? '';
+          const irish = isIrish(id);
+          const flagSpan = irish ? '<span class="flag" title="Irish">🇮🇪</span>' : '<span class="flag" title="Non-Irish">🌍</span>';
+          const awayMark = isInactive(id) ? '<span class="away" title="Inactive: not logged in for 3+ days">💤</span>' : '';
           const commanderTag = commanders.has(id) ? '<span class="role">Commander</span>' : '';
-          const skillTag = skillTagHtml(userSkillType[id]);
-          const cls = isIrish ? '' : ' class="foreign"';
-          return `<li${cls}>${flagSpan}<span>${escapeHtml(String(name))}</span>${skillTag}${commanderTag}</li>`;
+          const skillTag = skillTagHtml(person?.skill);
+          const cls = irish ? '' : ' class="foreign"';
+          return `<li${cls}>${flagSpan}<span>${escapeHtml(String(name))}</span>${awayMark}${skillTag}${commanderTag}</li>`;
         }).join('')}</ul>
       </div>
     `;
@@ -280,7 +272,7 @@ const MUTool = (() => {
           ${avatarEl(mu)}
           <div class="card-title">
             <h3>${escapeHtml(nameOf(mu))}${link}</h3>
-            ${capacityBadge(mu)}
+            ${capacityBadge(mu)}${typeBadge(mu)}${ownerBadge(mu)}
           </div>
         </div>
         ${statsBlock(mu)}
@@ -289,23 +281,30 @@ const MUTool = (() => {
     `;
   }
 
-  function emptyMessage() {
-    if (!allMUs.length) return 'No Irish MUs found.';
-    if (filterState === 'open') return `None of the ${allMUs.length} Irish MUs have free slots right now.`;
-    if (filterState === 'full') return `None of the ${allMUs.length} Irish MUs are currently full.`;
+  function hiddenNote() {
+    const byOwner = allMUs.filter(mu => !ownerShown(mu)).length;
+    const byType = allMUs.filter(mu => ownerShown(mu) && !typeShown(mu)).length;
+    return (byOwner ? ` · ${byOwner} with an inactive owner hidden` : '')
+         + (byType ? ` · ${byType} hidden by type` : '');
+  }
+  function emptyMessage(listed) {
+    if (!listed.length) return 'No Irish MUs found.';
+    if (filterState === 'open') return `None of the ${listed.length} Irish MUs have free slots right now.`;
+    if (filterState === 'full') return `None of the ${listed.length} Irish MUs are currently full.`;
     return 'No Irish MUs found.';
   }
-  function statusMessage(count) {
-    if (filterState === 'open') return `${count} of ${allMUs.length} MUs have free slots`;
-    if (filterState === 'full') return `${count} of ${allMUs.length} MUs are full`;
+  function statusMessage(count, listed) {
+    if (filterState === 'open') return `${count} of ${listed.length} MUs have free slots`;
+    if (filterState === 'full') return `${count} of ${listed.length} MUs are full`;
     return `${count} Irish MUs`;
   }
 
   function render() {
-    const filtered = allMUs.filter(filterMatch);
+    const listed = visibleMUs();
+    const filtered = listed.filter(filterMatch);
     if (!filtered.length) {
       $grid.innerHTML = '';
-      setStatus(emptyMessage());
+      setStatus(emptyMessage(listed) + hiddenNote());
       return;
     }
     filtered.sort((a, b) => {
@@ -315,7 +314,7 @@ const MUTool = (() => {
       return memberCountOf(b) - memberCountOf(a);
     });
     $grid.innerHTML = filtered.map(renderCard).join('');
-    setStatus(statusMessage(filtered.length));
+    setStatus(statusMessage(filtered.length, listed) + hiddenNote() + leagueNote);
   }
 
   function setFilter(state) {
@@ -338,52 +337,55 @@ const MUTool = (() => {
       const muList = await fetchAllMUs();
       steps.setStep(1, 'done', { sub: '', count: `${muList.length} MUs` });
 
-      steps.setStep(2, 'active', { sub: 'Starting…' });
-      const irishIds = await fetchIrishUserIds();
-      irishIdsGlobal = irishIds;
-
-      let droppedCountry = 0, droppedMembers = 0, droppedExcluded = 0;
-      const ownerIrish = muList.filter(mu => irishIds.has(ownerOf(mu)));
-      allMUs = ownerIrish.filter(mu => {
+      let droppedCountry = 0, droppedExcluded = 0;
+      const candidates = muList.filter(mu => {
         if (EXCLUDED_MU_IDS.includes(idOf(mu))) { droppedExcluded++; return false; }
         if (REQUIRE_IRISH_COUNTRY) {
           const c = countryOf(mu);
           if (c != null && c !== IRELAND_COUNTRY_ID) { droppedCountry++; return false; }
         }
+        return true;
+      });
+
+      const ids = new Set();
+      for (const mu of candidates) {
+        const owner = ownerOf(mu);
+        if (owner) ids.add(owner);
+        (membersOf(mu) || []).forEach(u => {
+          const id = memberIdOf(u);
+          if (id) ids.add(id);
+        });
+      }
+      people.clear();
+      steps.setStep(2, 'active', { sub: `0 of ${ids.size} loaded…` });
+      await loadProfiles([...ids]);
+
+      let droppedOwner = 0, droppedMembers = 0;
+      allMUs = candidates.filter(mu => {
+        if (!isIrish(ownerOf(mu))) { droppedOwner++; return false; }
         const members = membersOf(mu) || [];
-        if (members.length > 0) {
-          const irish = countIrishMembers(mu, irishIds);
-          if ((irish / members.length) < 0.5) { droppedMembers++; return false; }
+        if (members.length > 0 && countIrishMembers(mu) / members.length < 0.5) {
+          droppedMembers++;
+          return false;
         }
         return true;
       }).map(mu => {
-        mu._irishMembers = countIrishMembers(mu, irishIds);
+        mu._irishMembers = countIrishMembers(mu);
+        mu._ownerInactive = isInactive(ownerOf(mu));
         return mu;
       });
 
       console.log(
-        `[filter] ${muList.length} total → ${ownerIrish.length} Irish-owned → ${allMUs.length} kept ` +
-        `(dropped: ${droppedCountry} foreign country, ${droppedMembers} non-Irish membership, ${droppedExcluded} blacklisted)`
+        `[filter] ${muList.length} total → ${candidates.length} in Ireland → ${allMUs.length} kept ` +
+        `(dropped: ${droppedCountry} foreign country, ${droppedExcluded} blacklisted, ` +
+        `${droppedOwner} non-Irish owner, ${droppedMembers} non-Irish membership)`
       );
+      steps.setStep(2, 'done', { sub: '', count: `${ids.size} profiles · ${allMUs.length} Irish MUs` });
 
-      steps.setStep(2, 'done', { sub: '', count: `${irishIds.size} citizens · ${allMUs.length} Irish MUs` });
-
-      const memberIds = new Set();
-      for (const mu of allMUs) {
-        const owner = ownerOf(mu);
-        if (owner) memberIds.add(owner);
-        (membersOf(mu) || []).forEach(u => {
-          const id = memberIdOf(u);
-          if (id) memberIds.add(id);
-        });
-      }
-      if (memberIds.size > 0) {
-        steps.setStep(3, 'active', { sub: `0 of ${memberIds.size} resolved…` });
-        await resolveUserNames([...memberIds]);
-        steps.setStep(3, 'done', { sub: '', count: `${memberIds.size} usernames` });
-      } else {
-        steps.setStep(3, 'done', { sub: '', count: 'no users to resolve' });
-      }
+      steps.setStep(3, 'active', { sub: `${allMUs.length} units…` });
+      const leagueGaps = await loadLeagues(allMUs);
+      leagueNote = leagueGaps ? ` · league standing missing for ${leagueGaps} (Refresh to retry)` : '';
+      steps.setStep(3, 'done', { sub: '', count: `${allMUs.filter(mu => mu._league).length} in this week's league` });
 
       render();
       steps.fadeOut();
@@ -400,6 +402,24 @@ const MUTool = (() => {
     if (btn) setFilter(btn.dataset.muFilter);
   });
   $refresh.addEventListener('click', load);
+  $showInactiveOwners.checked = showInactiveOwners;
+  for (const box of $types.querySelectorAll('input[data-mu-type]')) {
+    box.checked = !hiddenTypes.has(box.dataset.muType);
+  }
+  $types.addEventListener('change', e => {
+    const type = e.target.dataset.muType;
+    if (!type) return;
+    if (e.target.checked) hiddenTypes.delete(type); else hiddenTypes.add(type);
+    try { localStorage.setItem(HIDDEN_TYPES_KEY, JSON.stringify([...hiddenTypes])); }
+    catch { /* storage off */ }
+    if (allMUs.length) render();
+  });
+  $showInactiveOwners.addEventListener('change', () => {
+    showInactiveOwners = $showInactiveOwners.checked;
+    try { localStorage.setItem(SHOW_INACTIVE_OWNERS_KEY, showInactiveOwners ? '1' : '0'); }
+    catch { /* storage off */ }
+    if (allMUs.length) render();
+  });
 
   return {
     /**

@@ -397,7 +397,14 @@
           <button class="seg-btn" data-mu-filter="open">Has slots</button>
           <button class="seg-btn" data-mu-filter="full">Full</button>
         </div>
+        <div class="mu-types" id="mu-types" role="group" aria-label="Unit types">
+          <span class="mu-types-label">Types:</span>
+          <label class="mu-toggle"><input type="checkbox" data-mu-type="paramilitary" checked /> Paramilitary</label>
+          <label class="mu-toggle"><input type="checkbox" data-mu-type="stateArmy" checked /> State Army</label>
+          <label class="mu-toggle"><input type="checkbox" data-mu-type="privateMercenary" checked /> Private Mercenary</label>
+        </div>
         <button id="mu-refresh">Refresh</button>
+        <label class="mu-toggle"><input id="mu-show-inactive-owners" type="checkbox" checked /> Show units with an inactive owner</label>
       </div>
     </div>
 
@@ -413,7 +420,7 @@
       <div class="step" data-state="pending" data-step="2">
         <div class="step-icon"></div>
         <div class="step-body">
-          <div class="step-title">Finding Irish citizens</div>
+          <div class="step-title">Loading member profiles</div>
           <div class="step-sub"></div>
         </div>
         <div class="step-count"></div>
@@ -421,7 +428,7 @@
       <div class="step" data-state="pending" data-step="3">
         <div class="step-icon"></div>
         <div class="step-body">
-          <div class="step-title">Resolving usernames</div>
+          <div class="step-title">Loading the unit league</div>
           <div class="step-sub"></div>
         </div>
         <div class="step-count"></div>
@@ -433,10 +440,12 @@
       <summary>How MUs are selected</summary>
       <div class="howto-body">
         <ul>
-          <li><strong>Owner nationality.</strong> The MU's owner must currently be an Irish citizen. Owners who've migrated away get filtered out, even if they founded the MU.</li>
-          <li><strong>MU country.</strong> When the MU exposes its own country (under <code>countryId</code>, <code>country</code>, <code>nationalityId</code>, or <code>nationality</code>), it must be set to Ireland. MUs without any country field skip this check rather than being dropped, so missing data doesn't wipe the list.</li>
-          <li><strong>Member majority.</strong> At least half of the MU's members must be Irish. MUs with a mostly foreign roster are dropped even when the owner is local.</li>
-          <li>In the expanded members list, Irish citizens are marked 🇮🇪 and non-citizens are marked 🌍 and dimmed. The <strong>Irish</strong> stat on each card shows the ratio.</li>
+          <li><strong>Owner nationality.</strong> The MU's owner must currently be an Irish citizen, whether or not they have logged in lately. Owners who've migrated away get filtered out, even if they founded the MU. Untick <strong>Show units with an inactive owner</strong> to hide units whose owner hasn't logged in for 3 days or more.</li>
+          <li><strong>Unit nationality.</strong> The MU's own nationality must be Ireland. Where it is based doesn't matter.</li>
+          <li><strong>Member majority.</strong> At least half of the MU's members must be Irish citizens. Members who haven't logged in for a while still count. MUs with a mostly foreign roster are dropped even when the owner is local.</li>
+          <li><strong>Unit type.</strong> Every type is listed. <strong>State Army</strong> units are sponsored by Ireland: +5% damage for Ireland and its allies, −5% against other countries. <strong>Private Mercenary</strong> units get no country bonuses, can take contracts against Ireland, and their damage doesn't count for Ireland. Untick a type under <strong>Types</strong> to hide it. Paramilitary units carry no badge.</li>
+          <li><strong>League</strong> shows the unit's division in this week's unit league and its place in its group of 10. ↑ means it is in the promotion places, ↓ in the relegation places, and — that it isn't in the league this week.</li>
+          <li>In the expanded members list, Irish citizens are marked 🇮🇪 and non-citizens are marked 🌍 and dimmed. 💤 marks a member who hasn't logged in for 3 days or more. The <strong>Irish</strong> stat on each card shows the ratio.</li>
         </ul>
       </div>
     </details>
@@ -544,13 +553,13 @@
       <summary>How this works</summary>
       <div class="howto-body">
         <ul>
-          <li>Since War Era v0.27 there are only two location effects: a <strong>+5% core region bonus</strong> and the <strong>income tax</strong> of the country that controls the region. Specialisation, deposits and party ethics no longer exist.</li>
-          <li><strong>Core region:</strong> a region still held by its original country. Ulster, Connacht, Leinster and Munster are Irish core regions. Northern Ireland is Irish-controlled but isn't core, so it misses the bonus.</li>
-          <li><strong>Income tax</strong> is charged on your employees' wages and paid to the country that controls the region. A company abroad funds that country, not Ireland. It costs employees happiness: the tax rate squared, divided by 60 (17% costs 4.82), and each happiness point is worth 1% of their output.</li>
-          <li><strong>Employee output from location</strong> is the core bonus minus the income tax rate. Both only affect employee output, not automated engines or your own work.</li>
-          <li><strong>Tax sent abroad</strong> is the company's wages over the last 7 days (<code>work.getStatsByCompany</code>) times the income tax rate. It's an estimate.</li>
-          <li><strong>Moving</strong> costs 5 concrete. Companies that still have the one-off v0.27 free move show a "Free move" badge.</li>
-          <li>The game doesn't publish its core region rule; "held by its original country" is our reading of it.</li>
+          <li>Since War Era v0.27 there are only two location effects: a <strong>+5% core region bonus</strong> and the <strong>employee tax</strong> of the country that controls the region. Specialisation, deposits and party ethics no longer exist.</li>
+          <li><strong>Core region:</strong> one of the regions your country started with, even while another country holds it. Ireland's are Ulster, Connacht, Leinster and Munster. Northern Ireland started out as a UK region, so it isn't core for Irish players even though Ireland controls it.</li>
+          <li><strong>Employee tax</strong> is charged on your employees' wages and paid to the country that controls the region. A company abroad funds that country, not your own. It costs employees happiness: the tax rate squared, divided by 60 (17% costs 4.82), and each happiness point is worth 1% of their output.</li>
+          <li><strong>Employee output from location</strong> is the core bonus minus the happiness the employee tax costs. Both only affect employee output, not automated engines or your own work.</li>
+          <li><strong>The percentage a move gains</strong> is the change in your employees' output once all their other bonuses (Management, manager, tool, happiness…) are counted: 2 more points on a +60% total is about +1.25%. For a company with no employees it uses your Management, its manager and its location. Automated engines and your own work don't change.</li>
+          <li><strong>Tax sent abroad</strong> is the company's wages over the last 7 days (<code>work.getStatsByCompany</code>) times the employee tax rate, counting only what doesn't reach your own country. In a conquered region 10% of the employee tax goes to the country the region started in and the rest to the country that holds it, so a region your country took from another sends that country 10%. It's an estimate.</li>
+          <li><strong>Moving</strong> costs 5 concrete. Companies that still have the one-off v0.27 free move show a "Free move" badge. Only core regions your country holds are suggested, since a core region another country has taken pays its employee tax to that country.</li>
         </ul>
       </div>
     </details>
@@ -785,9 +794,9 @@
           <li><strong>Armor is split over two slots.</strong> The tool tells you the combined chest + pants total you need and works out the cheapest chest/pants pair that reaches it — you're free to split it differently between the two.</li>
           <li><strong>The numbers are checked against the game.</strong> The API returns its own <code>totalAfterSoftCap</code> for each stat; the tool recomputes it locally and warns you if the two ever disagree, rather than trusting a formula that has gone stale.</li>
           <li><strong>One caveat.</strong> The rounded percentage is the only value the game's API exposes and the only one its client uses, but combat itself is resolved on the server. If the server rolled against an unrounded value, the bottom of a band would be a hair worse than the top. Nothing observable suggests it does.</li>
-          <li><strong>"Cheapest" means cheapest in coins,</strong> priced from the market. Gear isn't on the ordinary item market, so there's no price feed to read — but every completed sale records both the price and the item's rolled stat, so the tool reads the last 100 sales of each of the 18 chest/pants/boots tiers and builds a price for every individual roll. It then finds the loadout that reaches your target for the least money, which may mean leaving a slot empty.</li>
+          <li><strong>"Cheapest" means cheapest in coins,</strong> priced from the market. The game doesn't let tools read the gear offers, so there are no asking prices to go on — but every completed sale records both the price and the item's rolled stat, so the tool reads the last 100 sales of each of the 18 chest/pants/boots tiers and builds a price for every individual roll. It then finds the loadout that reaches your target for the least money, which may mean leaving a slot empty.</li>
           <li><strong>Why the roll matters more than the rarity.</strong> Price climbs steeply <em>inside</em> a rarity: an epic chest rolled at 25 goes for around a third less than the same item rolled at 30. Ranking by rarity alone missed that and could recommend a loadout costing up to 27% more than necessary. A mid-roll epic plus an uncommon routinely beats a max-roll epic plus a common.</li>
-          <li><strong>These are sale prices, not asking prices.</strong> The game exposes no live offer book, so the tool quotes the median of what people actually paid over roughly the last day. Thin tiers are noisier, and a roll with no recent sales is interpolated from its neighbours and labelled <em>estimated</em>. If market data can't be loaded the tool falls back to ranking by rarity and says so.</li>
+          <li><strong>These are sale prices, not asking prices.</strong> Tools can't read the gear offers, so the tool quotes the median of what people actually paid in each tier's last 100 sales: a few hours of trading for most gear, about a day for mythic. Thin tiers are noisier, and a roll with no recent sales is interpolated from its neighbours and labelled <em>estimated</em>. If market data can't be loaded the tool falls back to ranking by rarity and says so.</li>
         </ul>
       </div>
     </details>
@@ -884,72 +893,52 @@
 
     <!-- ─── SP advisor view ────────────────────────── -->
 <section class="view" data-view="sp-advisor">
-  <div class="spa-card spa-stats-card section-help-card">
-    <span id="spa-help"></span>
-    <div class="spa-stats-inputs">
-      <h3>Your stats</h3>
-      <div class="spa-assump">
-        <div class="spa-field">
-          <label for="spa-level">Player level</label>
-          <input type="number" id="spa-level" min="1" step="1" value="13" inputmode="numeric">
-          <span class="spa-suffix" id="spa-total-sp-hint"></span>
-        </div>
-        <div class="spa-field" id="spa-companies-field">
-          <label for="spa-companies">Companies owned</label>
-          <input type="number" id="spa-companies" min="2" step="1" value="4" inputmode="numeric">
-        </div>
-        <div class="spa-field" id="spa-workers-field">
-          <label for="spa-workers">Workers managed</label>
-          <input type="number" id="spa-workers" min="0" step="1" value="4" inputmode="numeric">
-        </div>
+    <div class="stg-idbar">
+      <div class="stg-idbar-row">
+        <input id="spa-username" type="text" placeholder="Your War Era username" autocomplete="off" spellcheck="false" />
+        <button id="spa-go" class="btn-primary">Load</button>
       </div>
-      <div class="spa-field spa-build-type-field">
-        <label>Build type</label>
-        <div class="spa-build-toggle">
-          <label class="spa-toggle-opt">
-            <input type="radio" name="spa-build-type" value="eco" checked> ⚡ Eco
-          </label>
-          <label class="spa-toggle-opt">
-            <input type="radio" name="spa-build-type" value="war"> ⚔️ War
-          </label>
-        </div>
-      </div>
-      <div class="spa-lookup-status hidden" id="spa-lookup-status"></div>
-      <div class="spa-error hidden" id="spa-error"></div>
-    </div>
-    <div class="spa-current-alloc hidden" id="spa-current-alloc">
-      <h3>Current allocation</h3>
-      <div class="spa-build-row" id="spa-current-build"></div>
-    </div>
-  </div>
-
-  <div class="spa-results" id="spa-results">
-    <div class="spa-result-card spa-noresets" id="spa-eco-card">
-      <div class="spa-result-label">📊 Recommended Skill Point Allocation (Eco Mode)</div>
-      <div class="spa-result-sub">A smooth split you can follow as you level up, without ever needing to reset and re-spend.</div>
-      <div class="spa-build-row" id="spa-noresets-build"></div>
-      <div class="spa-noresets-empty hidden" id="spa-noresets-empty">
-        This reference table currently only covers 30–165 remaining SP. Outside that range, use the absolute optimum calculation — at low SP there's rarely a difference to worry about anyway.
-      </div>
-      <div class="spa-sp-remaining hidden" id="spa-sp-remaining"></div>
+      <div class="stg-recent hidden" id="spa-recent"></div>
     </div>
 
-    <div class="spa-result-card spa-war hidden" id="spa-war-card">
-      <div class="spa-result-label">⚔️ War Build — Skill Point Allocation (Levels 20–30)</div>
-      <div class="spa-result-sub">This is a guide for lvl 20–30 for the skills best suited for your war build. Focuses on Attack, Precision, Crit, Armor, and Dodge — not eco skills. Assumes 6 companies active (Companies Lv 4).</div>
-      <div class="spa-build-row" id="spa-war-build"></div>
-      <div class="spa-leftover hidden" id="spa-war-unspent"></div>
-      <div class="spa-war-empty hidden" id="spa-war-empty">War build covers levels 20–30 only.</div>
-    </div>
+    <details class="howto">
+      <summary>How to use</summary>
+      <div class="howto-body">
+        <p>Enter your War Era username and click <strong>Load</strong>. Pick an <strong>Economy build</strong> to put your points
+          where they earn the most money a day, or a <strong>War build</strong> for the most damage a day.</p>
+        <ul>
+          <li><strong>Your next upgrade</strong> is the skill level that adds the most per point. If it costs more points than you
+            have free, save up for it.</li>
+          <li><strong>As you level</strong> plans where each level's points go without ever taking one back, so you never need a reset.</li>
+          <li><strong>Best split</strong> is the best economy split for all your points, what a reset would cost and how many days it
+            takes to pay back.</li>
+          <li>In a war build, set a <strong>Money floor</strong>: a combat point that would take your money a day below it is skipped.</li>
+        </ul>
+      </div>
+    </details>
 
-    <div class="spa-result-card spa-optimal" style="display:none">
-      <div class="spa-result-label">🏆 Absolute optimum</div>
-      <div class="spa-result-sub">The single best split for your exact remaining SP right now.</div>
-      <div class="spa-build-row" id="spa-optimal-build"></div>
-      <div class="spa-leftover" id="spa-optimal-leftover"></div>
+    <div id="spa-steps" class="steps hidden">
+      <div class="step" data-state="pending" data-step="1">
+        <div class="step-icon"></div>
+        <div class="step-body">
+          <div class="step-title">Finding player</div>
+          <div class="step-sub"></div>
+        </div>
+        <div class="step-count"></div>
+      </div>
+      <div class="step" data-state="pending" data-step="2">
+        <div class="step-icon"></div>
+        <div class="step-body">
+          <div class="step-title">Valuing your companies</div>
+          <div class="step-sub"></div>
+        </div>
+        <div class="step-count"></div>
+      </div>
     </div>
-  </div>
-</section>
+    <div id="spa-status" class="status hidden"></div>
+    <div id="spa-hint" class="hint">Enter your War Era username above to begin.</div>
+    <div id="spa-out" class="spa-out"></div>
+  </section>
 
   <!-- ─── Manager Check-In view ────────────────────────── -->
   <section class="view" data-view="clockin">
@@ -1029,7 +1018,7 @@
         <p>Each company shows its current manager, activity status, hourly wage and production bonus. Companies without a manager appear as vacancies. Disabled companies are excluded.</p>
         <p>Active and Inactive come directly from the game's manager record. An inactive manager's bonus does not apply. The Only inactive filter shows managers the game marks inactive.</p>
         <p>Last login and Last manager care are the latest timestamps on the manager's profile. Care is a player action, not a company-specific attendance record. Missing profile data appears as Unknown. Sort by recent or oldest login to find managers who have been away.</p>
-        <p>Manager payroll multiplies the current hourly wages by 3, 6 or 24 hours across all listed contracts, including inactive managers. It assumes the contracts and rates stay the same. Unpaid hours appear on the relevant company card.</p>
+        <p>Manager payroll multiplies the current hourly wages by 3, 6 or 24 hours across the listed contracts. Inactive managers are left out: the game pays them nothing until they log in again. It assumes the contracts and rates stay the same. Unpaid hours appear on the relevant company card.</p>
         <p>The API provides current status and latest activity timestamps, not a history of manager check-ins. Automatic hourly pay is not evidence that a manager logged in, so this tool does not infer attendance from payments.</p>
         <p>Data comes from <code>company.getCompanies</code>, <code>company.getById</code>, <code>manager.getByCompanyId</code> and <code>user.getUserLite</code>. Nothing is stored. Existing <code>#clockin?u=toie</code> bookmarks still load this view.</p>
       </div>
@@ -1126,229 +1115,14 @@
     </details>
   </section>
 
-  <!-- ─── Daily Profit view (powers DailyProfitTool) ───────────────── -->
-  <section class="view" data-view="profit">
-    <details class="howto dp-howto">
-      <summary>How to use</summary>
-      <div class="howto-body">
-        <p>Type your War Era username and hit <strong>Load</strong>. You'll get your estimated profit per day
-        (companies, salary, missions, case sales) and a table of which products pay best. It all fills in from
-        the game automatically; then you can fine-tune:</p>
-        <ul>
-          <li>Tick only the missions you actually complete. Weekly rewards are off by default; tick them on the day you claim them.</li>
-          <li>Enter cases sold today, and any company moves / production changes.</li>
-          <li>Adjust the engine / staff boxes to try "what if". Totals update instantly.</li>
-          <li>Click any column heading to sort the product table. It opens on <strong>Total max</strong>, highest first.</li>
-          <li><strong>Worker net wage</strong> is read from the live job market. Type over it to test a different wage —
-              <strong>Target gross wage</strong> and <strong>Profitable worker</strong> recalculate as you type.</li>
-        </ul>
-        <div class="dp-credit">💡 Tool idea, formulas &amp; testing by <strong>Adro</strong>.</div>
-      </div>
-    </details>
-
-    <div class="stg-idbar">
-      <div class="stg-idbar-row">
-        <input type="text" id="dp-username" placeholder="Your War Era username" autocomplete="off" spellcheck="false" />
-        <button id="dp-submit" class="btn-primary">Load</button>
-      </div>
-      <div class="stg-recent hidden" id="dp-recent"></div>
-    </div>
-
-    <div id="dp-steps" class="steps hidden">
-      <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div>
-        <div class="step-body"><div class="step-title">Find player</div><div class="step-sub"></div></div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div>
-        <div class="step-body"><div class="step-title">Load companies &amp; workers</div><div class="step-sub"></div></div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="3">
-        <div class="step-icon"></div>
-        <div class="step-body"><div class="step-title">Load market &amp; region bonuses</div><div class="step-sub"></div></div>
-        <div class="step-count"></div>
-      </div>
-    </div>
-
-    <div id="dp-status" class="bf-inline-status hidden"></div>
-
-    <!-- Income summary + assumptions -->
-    <div class="bf-card hidden" id="dp-stats-card">
-      <h3 id="dp-stats-head">Projected income</h3>
-      <p class="bf-card-sub">Per day, at current market prices. Engine PP / Staff PP default to your real output — edit them to model a what-if and your company income scales live (zero them → zero). Worker net wage comes from the live job market and drives the Target gross wage and Profitable worker columns.</p>
-      <div class="dp-assump" id="dp-assump"></div>
-      <div class="dp-income" id="dp-income"></div>
-    </div>
-
-    <!-- Per-product profitability table -->
-    <div class="bf-card hidden" id="dp-table-card">
-      <h3>Profit by product</h3>
-      <p class="bf-card-sub"><strong>Bonus</strong> is the best production bonus available for that product; <strong>Country · tax</strong> and <strong>Deposit</strong> show where it comes from and whether it expires. <strong>Max company</strong> / <strong>Max employee</strong> = profit if 100% of your company AE / your employees went to that product at that bonus (<strong>Total max</strong> adds any positive employee contribution). <strong>Emp.</strong> is how many of your employees make it today and <strong>Actual / day</strong> is what your companies currently earn from it. <strong>Target gross wage</strong> is the suggested wage before tax to match what a worker can take home elsewhere, accounting for that country's income tax. It is not your break-even wage; <strong>Profitable worker</strong> says whether hiring one at that wage would pay for itself. Click any heading to sort.</p>
-      <div class="dp-table-wrap">
-        <table class="dp-table" id="dp-table"></table>
-      </div>
-      <p class="dp-note" id="dp-table-note"></p>
-    </div>
-
-    <!-- Companies: automated-engine output -->
-    <div class="bf-card hidden" id="dp-comp-card">
-      <h3>Companies</h3>
-      <p class="bf-card-sub">Automated-engine output per company, and the same with its region production bonus applied.</p>
-      <div class="dp-table-wrap"><table class="dp-table" id="dp-companies"></table></div>
-    </div>
-
-    <!-- Employee profitability -->
-    <div class="bf-card hidden" id="dp-emp-card">
-      <h3>Employees</h3>
-      <p class="bf-card-sub" id="dp-emp-sub"></p>
-      <div class="dp-emp-list" id="dp-employees"></div>
-    </div>
-
-    <details class="howto">
-      <summary>How this works · methodology</summary>
-      <div class="howto-body">
-        <ul>
-          <li><strong>Prices &amp; margins.</strong> Products and recipe ingredients are valued at the market's lowest sell offer,
-              falling back to the order-book midpoint, then the game's calculated price when unavailable. Missing product
-              prices can be entered manually. Profit per production point is
-              <code>(sale price − recipe material cost) ÷ production points</code>, before bonuses and wages.</li>
-          <li><strong>Locations &amp; bonuses.</strong> Each product row uses the region with the highest production bonus
-              found by the shared bonus model, including resource, deposit and ruling-party effects. The country, income tax
-              and deposit shown belong to that region. This is a highest-bonus comparison, not a search for the highest
-              profit after tax. <strong>Actual / day</strong> uses your companies' current locations instead.</li>
-          <li><strong>Daily production.</strong> Disabled companies are excluded. Engine output comes from each active
-              company's automated-engine upgrade. Each employee's base output is
-              <code>production × energy × 0.24</code> PP/day; product-table output applies
-              <code>1 + (fidelity + region bonus) / 100</code>. Wages are charged on base PP, before either bonus.
-              This assumes full use of daily work capacity.</li>
-          <li><strong>Self-work &amp; what-ifs.</strong> Your own entrepreneurship adds
-              <code>production × entrepreneurship × 0.24</code> base PP/day, with the chosen company's region bonus
-              and no wage or fidelity. It initially goes to your company with the highest margin per base PP;
-              change it with <strong>Self-work in</strong>. Engine PP and Staff PP include location bonuses.
-              Editing either scales that part of the product-table projections; Staff PP also scales wage costs.</li>
-          <li><strong>Max company / Max employee.</strong> Max company puts all your engine capacity into one product
-              at its best bonus. Max employee puts all employee capacity and your self-work there, retaining employee
-              fidelity. It costs ordinary employees at the higher of their wage and the target gross wage;
-              a detected reciprocal-hire buddy is costed at 0.106, and self-work is unpaid.
-              <strong>Total max</strong> adds Max company to Max employee only when the employee contribution is positive.
-              <strong>Actual / day</strong> estimates output value minus materials and wages for companies currently making
-              that product; it is a projection, not recorded sales. The Companies income line sums these actual-location estimates.</li>
-          <li><strong>Target gross wage.</strong> The tool samples the top 200 job offers by take-home pay, removes
-              requirements above maximum possible skills, then checks up to 40 remaining offers for full company storage.
-              The fifth remaining offer supplies the take-home benchmark. This filters impossible requirements, but does
-              not guarantee that every worker qualifies. The target is
-              <code>Worker net wage ÷ (1 − country income tax / 100)</code>:
-              a competitive wage before tax, not a mandatory minimum or your break-even wage. Override
-              <strong>Worker net wage</strong> to try another benchmark. If the lookup fails, enter one to restore
-              the wage and hiring verdict columns.</li>
-          <li><strong>Profitable worker.</strong> A reference hire uses energy skill level 4 and production skill level 8
-              from game configuration (normally 70 energy, 34 production and 571.2 base PP/day).
-              Their output at the row's best bonus is valued after material costs, then the target gross wage is deducted.
-              ✅ means positive profit on day one at 1% fidelity; 🟡 means positive profit at 5% fidelity after five days but not
-              initially; ❌ means neither. Fidelity and the region bonus add together, and neither increases wage costs.</li>
-          <li><strong>Salary.</strong> Average take-home pay per wage transaction over the last 24 hours is multiplied
-              by your modeled daily work capacity (<code>energy × 0.24</code>). The recent amount actually received is shown
-              alongside it; no recent payments means no modeled salary.</li>
-          <li><strong>Missions, cases &amp; deductions.</strong> Daily mission rewards are enabled initially; weekly rewards
-              are opt-in on the day you claim them. Case sales assume you sell the cases from selected missions at the
-              loaded market price, unless you enter a different count. Deductions value your entered company moves or
-              production changes at the configured concrete cost and loaded concrete price.</li>
-          <li><strong>Weekly projection.</strong> Daily income and deductions are repeated seven times, but selected weekly
-              mission money and its automatically modeled cases count only once. A manual case-sales count is repeated
-              seven times too, so this is a scenario estimate rather than a calendar forecast.</li>
-          <li>Irish-citizens only (<code>?bypass=1</code> lifts it).</li>
-        </ul>
-      </div>
-    </details>
-  </section>
-
-  <!-- ─── Daily Profit — DEV/TEST COPY (link-only; NOT in any nav) ─────
-       ⚠️ Duplicate of the #profit view above, for iterating on the table
-       layout (merged Product/Type, dropped Sale/Raw cost/Net-PP, sortable
-       headers, Profitable Worker column) without touching the live tool.
-       Reachable only by going to #profit-dev directly — no tab, tool-card,
-       or link points here. Powered by DailyProfitDevTool (js/daily-profit-dev.js). -->
-  <section class="view" data-view="profit-dev">
-    <div class="tool-header">
-      <div class="title-block">
-        <h2><span>📈</span> Daily Profit <span style="color:var(--warn)">— DEV COPY</span></h2>
-        <p style="color:var(--warn)">⚠️ Test copy, link-only access. Not linked from any nav — for local iteration, not for sharing.</p>
-      </div>
-    </div>
-
-    <div class="stg-idbar">
-      <div class="stg-idbar-row">
-        <input type="text" id="dpd-username" placeholder="Your War Era username" autocomplete="off" spellcheck="false" />
-        <button id="dpd-submit" class="btn-primary">Load</button>
-      </div>
-      <div class="stg-recent hidden" id="dpd-recent"></div>
-    </div>
-
-    <div id="dpd-steps" class="steps hidden">
-      <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div>
-        <div class="step-body"><div class="step-title">Find player</div><div class="step-sub"></div></div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div>
-        <div class="step-body"><div class="step-title">Load companies &amp; workers</div><div class="step-sub"></div></div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="3">
-        <div class="step-icon"></div>
-        <div class="step-body"><div class="step-title">Load market &amp; region bonuses</div><div class="step-sub"></div></div>
-        <div class="step-count"></div>
-      </div>
-    </div>
-
-    <div id="dpd-status" class="bf-inline-status hidden"></div>
-
-    <!-- Income summary + assumptions -->
-    <div class="bf-card hidden" id="dpd-stats-card">
-      <h3 id="dpd-stats-head">Projected income</h3>
-      <p class="bf-card-sub">Per day, at current market prices. Engine PP / Staff PP default to your real output — edit them to model a what-if and your company income scales live (zero them → zero).</p>
-      <div class="dp-assump" id="dpd-assump"></div>
-      <div class="dp-income" id="dpd-income"></div>
-    </div>
-
-    <!-- Per-product profitability table -->
-    <div class="bf-card hidden" id="dpd-table-card">
-      <h3>Profit by product</h3>
-      <p class="bf-card-sub">Click a column header to sort. <strong>Profitable worker</strong> = would hiring a fresh day-1 worker (571.2 base PP) at the lowest wage pay for itself on this product?</p>
-      <div class="dp-table-wrap">
-        <table class="dp-table" id="dpd-table"></table>
-      </div>
-      <p class="dp-note" id="dpd-table-note"></p>
-    </div>
-
-    <!-- Companies: automated-engine output -->
-    <div class="bf-card hidden" id="dpd-comp-card">
-      <h3>Companies</h3>
-      <p class="bf-card-sub">Automated-engine output per company, and the same with its region production bonus applied.</p>
-      <div class="dp-table-wrap"><table class="dp-table" id="dpd-companies"></table></div>
-    </div>
-
-    <!-- Employee profitability -->
-    <div class="bf-card hidden" id="dpd-emp-card">
-      <h3>Employees</h3>
-      <p class="bf-card-sub" id="dpd-emp-sub"></p>
-      <div class="dp-emp-list" id="dpd-employees"></div>
-    </div>
-  </section>
-
-  <!-- ─── My Dashboard view (standalone; not linked from home) ─────────
-       A single-glance overview of the main player tools as compact cards.
-       Reached only via #dashboard or #dashboard?u=<name>. Powered by
-       DashboardTool (js/dashboard.js). -->
+  <!-- My Dashboard view: the player tools as cards, at #dashboard or
+       #dashboard?u=<name>. Powered by DashboardTool. -->
   <section class="view" data-view="dashboard">
     <div class="dash">
       <div class="tool-header">
         <div class="title-block">
           <h2><span>📊</span> My Dashboard</h2>
-          <p>Your War Era at a glance — wealth &amp; military unit. Each card links to the full tool.</p>
+          <p>Your War Era at a glance. Each card opens its full tool.</p>
         </div>
       </div>
       <div class="stg-idbar">
@@ -1362,102 +1136,6 @@
       <div id="dash-grid" class="dash-grid"></div>
       <button type="button" id="dash-reset-order" class="dash-reset-order hidden">Reset card order</button>
     </div>
-  </section>
-
-  <!-- ─── Irish Tax Flow view (encrypted; password required) ─────────
-       Where Irish citizens work and which country collects the income
-       tax on their wages. Powered by IrishTaxGate (js/irish-tax.js),
-       which decrypts and injects the full tool from tax-payload.js.
-       Click a country for options: view workers, this week's Gross/Nett,
-       or the last 5 weeks — the trends and the tax-log report card are
-       sourced from the daily snapshots in data/tax/ (see tax_log.py). -->
-  <section class="view" data-view="tax">
-    <div class="tool-header">
-      <div class="title-block">
-        <h2><span>🧾</span> Tax Settlement Tool</h2>
-        <p>How much each country owes Ireland under the negotiated tax-rebate agreements — daily rebate and the weekly settlement ready to transfer, with a full per-country audit.</p>
-      </div>
-      <div class="controls" id="tax-controls">
-        <!-- Refresh button injected here after unlock. -->
-      </div>
-    </div>
-
-    <div id="tax-gate" class="bo-gate">
-      <div class="lock-icon">🔒</div>
-      <h3>Restricted access</h3>
-      <p>This tool is encrypted. Enter the password to decrypt and load it.</p>
-      <form id="tax-gate-form" class="bo-gate-form">
-        <input id="tax-gate-pw" type="password" placeholder="Password" autocomplete="current-password" />
-        <button id="tax-gate-submit" type="submit" class="btn-primary">Unlock</button>
-        <div id="tax-gate-error" class="bo-gate-error" aria-live="polite"></div>
-      </form>
-    </div>
-
-    <div id="tax-content"><!-- Decrypted Irish Factory Tax HTML lands here. --></div>
-  </section>
-
-  <!-- ─── Irish Tax Flow — DEV/TEST COPY (link-only; NOT in any nav) ──
-       ⚠️ Unencrypted duplicate of the #tax view above, for iterating on
-       the tool without re-encrypting on every change. Reachable only by
-       going to #tax-dev directly — no tab, tool-card, or link points here.
-       Powered by IrishTaxDevTool (js/irish-tax-dev.js), which ships its
-       logic in the clear. Do not link to this from anywhere public. -->
-  <section class="view" data-view="tax-dev">
-    <div class="tool-header">
-      <div class="title-block">
-        <h2><span>🧾</span> Irish Factory Tax <span style="color:var(--warn)">— DEV COPY</span></h2>
-        <p style="color:var(--warn)">⚠️ Unencrypted test copy, link-only access. Not linked from any nav — for local iteration, not for sharing.</p>
-      </div>
-      <div class="controls" id="taxdev-controls">
-        <!-- Refresh button injected here. -->
-      </div>
-    </div>
-
-    <div id="taxdev-content"></div>
-  </section>
-
-  <!-- ─── Irish Factory Tax — PUBLIC (the original 70/30 income-tax stats
-       tool). Unencrypted, open to everyone, surfaced from the Irish tools
-       nav. Powered by IrishFactoryTaxTool (js/irish-factory-tax.js). The
-       newer, encrypted settlement calculator is the separate #tax view. -->
-  <section class="view" data-view="factory-tax">
-    <div class="tool-header">
-      <div class="title-block">
-        <h2><span>🧾</span> Irish Factory Tax</h2>
-        <p>Irish-owned factories that employ workers, grouped by the country they're based in — and the income tax that country takes off those wages. Surfaces tax "leaking" to foreign economies.</p>
-      </div>
-      <div class="controls" id="factorytax-controls">
-        <!-- Refresh button injected here. -->
-      </div>
-    </div>
-
-    <div id="factorytax-content"></div>
-  </section>
-
-  <!-- ─── Buddy System view (encrypted; MoECON password required) ───── -->
-  <section class="view" data-view="buddy">
-    <div class="tool-header">
-      <div class="title-block">
-        <h2><span>👀</span> Irish Buddy System Monitor</h2>
-        <p>Reciprocal employment tracker. Who's working for whom inside the Irish economy. Restricted access for the Irish Minister of Economy.</p>
-      </div>
-      <div class="controls" id="buddy-controls">
-        <!-- Refresh button + updated label injected here after unlock. -->
-      </div>
-    </div>
-
-    <div id="buddy-gate" class="bo-gate">
-      <div class="lock-icon">🔒</div>
-      <h3>Restricted access</h3>
-      <p>This tool is encrypted. Enter the MoE password to decrypt and load it.</p>
-      <form id="buddy-gate-form" class="bo-gate-form">
-        <input id="buddy-gate-pw" type="password" placeholder="Password" autocomplete="current-password" />
-        <button id="buddy-gate-submit" type="submit" class="btn-primary">Unlock</button>
-        <div id="buddy-gate-error" class="bo-gate-error" aria-live="polite"></div>
-      </form>
-    </div>
-
-    <div id="buddy-content"><!-- Decrypted Buddy System HTML lands here. --></div>
   </section>
 
   <!-- ─── Battle Orders view (encrypted; MoD password required) ──── -->
@@ -1501,8 +1179,9 @@
 
 <!-- Load order matters: shared first, tools next, router last. -->
 <script src="js/shared.js?v=20261108"></script>
+<script src="js/skill-rules.js?v=20261119"></script>
+<script src="js/economy-core.js?v=20261119"></script>
 <script src="js/section-help.js?v=20261030"></script>
-<script src="js/profit-core.js?v=20260906c"></script>
 <script src="js/mu.js?v=20261030"></script>
 <script src="js/manager-core.js?v=20261108"></script>
 <script src="js/buddy-finder.js?v=20261108"></script>
@@ -1517,20 +1196,14 @@
 <script src="js/employee-planner.js?v=20261112d"></script>
 <script src="js/employee-career.js?v=20261108"></script>
 <script src="js/employee-assignments.js?v=20261116"></script>
+<script src="js/economy-snapshot.js?v=20261119"></script>
 <script src="js/employee-products.js?v=20261108"></script>
 <script src="js/employee-trait-icons.js?v=20261103a"></script>
 <script src="js/employee-training.js?v=20261112i"></script>
-<script src="js/daily-profit.js?v=20261108"></script>
-<script src="js/daily-profit-dev.js?v=20261108"></script>
 <script src="js/dashboard.js?v=20261113a"></script>
 <script src="js/donation-draw.js?v=20261108"></script>
-<script src="js/irish-tax.js?v=20261108"></script>
-<script src="js/irish-tax-dev.js?v=20261113"></script>
-<script src="js/irish-factory-tax.js?v=20261113"></script>
-<script src="js/buddy.js?v=20261108"></script>
 <script src="js/battle-orders.js?v=20261108"></script>
 <script src="js/roster.js?v=20261113"></script>
-<script src="js/no-resets-table.js?v=20260906c"></script>
 <script src="js/sp-advisor-core.js?v=20261112"></script>
 <script src="js/fighting-core.js?v=20261112"></script>
 <script src="js/fighting-snapshot.js?v=20261112b"></script>

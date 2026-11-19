@@ -1,406 +1,305 @@
-/* ═══════════════════════════════════════════════════════════════════
- *  SKILL POINT ADVISOR — DOM wiring
+/*
+ *  SKILL POINT ADVISOR  (#sp-advisor)
+ *  Where a player's skill points should go: the next upgrade, a plan for
+ *  the levels ahead without a reset, and the best economy split with one.
+ *  The advice is SkillPointAdvisorCore's; money a day is the shared
+ *  economy model's (EconomySnapshot, valued by the employee model), damage
+ *  a day the Fighting Build's combat model with the gear the player has
+ *  equipped.
  *
- *  Core math is pure client-side (no trpc needed for the calculator
- *  itself). Username lookup is OPTIONAL, additive auto-population:
- *  when the shell has a loaded username, we resolve it and pre-fill
- *  level/companies/workers from the real profile — but every field
- *  stays manually editable, and a failed lookup never touches
- *  existing values. Recomputes live on every input change (debounced
- *  lightly so rapid typing doesn't thrash the DOM).
- *
- *  Data sources (confirmed from a real captured response, not
- *  guessed — see project notes):
- *   - user.getUserLite({userId}) -> leveling.level (player level),
- *     leveling.availableSkillPoints (unspent SP), and skills.*level
- *     for all skills including entrepreneurship, energy, production,
- *     companies, management. Used to drive the live Current Allocation
- *     panel directly — no derivation needed.
- *   - company.getCompanies({userId, perPage}) -> { items: [companyId, ...] }.
- *     The items are ID strings, NOT full company objects, so worker
- *     counts are not attached here. companies owned = items.length.
- *     perPage must be passed (default page size is 10) or users with
- *     more than 10 companies get silently truncated.
- *   - worker.getWorkers({userId}) -> { workersPerCompany: [{ company,
- *     workers: [...] }, ...] }. Workers managed = sum of workers.length
- *     across every entry. Same source advisor/daily-profit/clockin use.
- *   - Username resolution follows the exact same anti-fuzzy pattern
- *     as buddy-finder.js: search.searchAnything for candidates, then
- *     verify by exact case-insensitive username match via
- *     user.getUserLite. Never falls back to a fuzzy top result.
- * ═══════════════════════════════════════════════════════════════════ */
+ *  Access: Irish citizens only (enforceIrishOnly), lifted by bypass=1.
+ */
 const SkillPointAdvisorTool = (() => {
-  document.getElementById('spa-help').outerHTML = sectionHelp('About skill point allocations',
-    '<p>You get 4 skill points per level. The calculator reserves Companies and Management points for the entered companies and workers, then splits the rest across Entrepreneurship, Energy and Production to maximize production points per hour. Eco recommendations follow a path without resets; leftover points are saved for a later upgrade.</p>' +
-    '<p>Management gives +2% employee production per point. Each level shifts training rarity from Common to Uncommon +1, Rare +0.6, Epic +0.3 and Legendary +0.1 percentage points, and adds 2 percentage points to standard employee event checks. Event chances stay between 5% and 90%.</p>' +
-    '<p>The allocation calculation does not value these employee benefits or recommend extra Management points for them.</p>');
+  const SP = SkillPointAdvisorCore;
+  const $username = document.getElementById('spa-username');
+  const $go = document.getElementById('spa-go');
+  const $hint = document.getElementById('spa-hint');
+  const $out = document.getElementById('spa-out');
+  const steps = makeSteps(document.getElementById('spa-steps'));
+  const setStatus = makeStatus(document.getElementById('spa-status'));
 
-  const $level     = document.getElementById('spa-level');
-  const $companies = document.getElementById('spa-companies');
-  const $workers    = document.getElementById('spa-workers');
-  const $totalSpHint = document.getElementById('spa-total-sp-hint');
+  const SKILL_LABEL = {
+    energy: 'Energy', production: 'Production', companies: 'Companies', management: 'Management',
+    attack: 'Attack', precision: 'Precision', criticalChance: 'Critical chance', criticalDamages: 'Critical damage',
+    armor: 'Armor', dodge: 'Dodge', health: 'Health', hunger: 'Hunger', lootChance: 'Loot chance', stamina: 'Stamina',
+  };
+  const PLAN_LEVELS = 10;
+  const label = (k) => SKILL_LABEL[k] || k;
+  const itemName = (code) => ITEMS[code]?.name || code;
+  const money = (x, d = 2) => x == null ? '—' : `₿${x.toLocaleString('en', { minimumFractionDigits: d, maximumFractionDigits: d })}`;
+  const signed = (x, d = 2) => x == null ? '—' : `${x < 0 ? '−' : '+'}${money(Math.abs(x), d)}`;
+  const damage = (x) => Math.round(x).toLocaleString('en');
+  const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 
-  const $lookupStatus = document.getElementById('spa-lookup-status');
-  const $error   = document.getElementById('spa-error');
-  const $results = document.getElementById('spa-results');
+  // The loaded player: { player, me, economy, scoreEconomy, war, mode, floor }.
+  let state = null;
+  let loadToken = 0;
 
-  const $optimalBuild    = document.getElementById('spa-optimal-build');
-  const $optimalLeftover = document.getElementById('spa-optimal-leftover');
-
-  const $noResetsBuild = document.getElementById('spa-noresets-build');
-  const $noResetsEmpty = document.getElementById('spa-noresets-empty');
-
-  const $currentAlloc = document.getElementById('spa-current-alloc');
-  const $currentBuild = document.getElementById('spa-current-build');
-  const $spRemaining  = document.getElementById('spa-sp-remaining');
-
-  const $ecoCard      = document.getElementById('spa-eco-card');
-  const $warCard      = document.getElementById('spa-war-card');
-  const $warBuild     = document.getElementById('spa-war-build');
-  const $warUnspent   = document.getElementById('spa-war-unspent');
-  const $warEmpty     = document.getElementById('spa-war-empty');
-  const $buildTypeInputs    = document.querySelectorAll('input[name="spa-build-type"]');
-  const $companiesField = document.getElementById('spa-companies-field');
-  const $workersField   = document.getElementById('spa-workers-field');
-
-  // Tracks the last username we successfully resolved, so re-activating
-  // with the same ?u= (e.g. switching tabs and back) is a no-op rather
-  // than re-fetching. A generation counter guards against a slow,
-  // superseded lookup overwriting fields with stale data if the shell's
-  // username changes again before the first lookup finishes.
-  let lastResolvedUsername = null;
-  let lookupGeneration = 0;
-  let lastSkills = null; // raw skills object from the last successful profile lookup
-
-  function showLookupStatus(level, html) {
-    $lookupStatus.className = `spa-lookup-status ${level}`;
-    $lookupStatus.innerHTML = html;
-    $lookupStatus.classList.remove('hidden');
-  }
-  function hideLookupStatus() {
-    $lookupStatus.classList.add('hidden');
-    $lookupStatus.innerHTML = '';
+  async function load(username, mode) {
+    steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
+    const player = await resolveUsername(username);
+    enforceIrishOnly(player.country, player.username);
+    steps.setStep(1, 'done', { count: `→ ${player.username}` });
+    steps.setStep(2, 'active', { sub: 'Companies, employees, managers and product prices, valued by the employee model' });
+    await EmployeeModel.ready;
+    const raw = await EconomySnapshot.load(player);
+    const economy = EconomySnapshot.build(raw);
+    const companies = economy.production?.companies.length;
+    steps.setStep(2, 'done', { count: companies == null ? 'unavailable' : plural(companies, 'company', 'companies') });
+    const me = SP.playerOf(raw.profile.data, raw.gameConfig.data);
+    const build = skillBuild(raw.profile.data.skills);
+    return { player, me, economy, scoreEconomy: SP.economyScorer(economy, me), war: null,
+             mode: mode || (build.kind === 'combat' ? 'war' : 'economy'), floor: undefined };
   }
 
-  function showError(msg) {
-    $error.textContent = msg;
-    $error.classList.remove('hidden');
-    $results.classList.add('hidden');
-    $currentAlloc.classList.add('hidden');
-    $spRemaining.classList.add('hidden');
-  }
-  function hideError() {
-    $error.classList.add('hidden');
-    $results.classList.remove('hidden');
+  // The war build's scorer: the Fighting Build's snapshot and the player's
+  // equipped gear and ammunition. The game doesn't say which food a player
+  // eats, so it's the cheapest health per coin.
+  async function loadWar(s) {
+    setStatus('Loading fighting prices for the war build…');
+    const snapshot = await FightingSnapshot.load(s.player);
+    const draft = FightingCompare.profileDraft(snapshot);
+    const price = (code) => snapshot.prices[code]?.value ?? null;
+    const regen = (code) => snapshot.config.items[code].healthRegenPercent;
+    const food = Object.keys(snapshot.config.items).filter(c => regen(c) != null && price(c) > 0)
+      .sort((a, b) => price(a) / regen(a) - price(b) / regen(b))[0] || null;
+    const strategy = { ...draft, food };
+    s.war = { snapshot, strategy, score: SP.warScorer(snapshot, strategy) };
+    setStatus('');
   }
 
-  function buildChip(label, level, value, unitSuffix) {
-    return `
-      <div class="spa-build-chip">
-        <span class="k">${escapeHtml(label)}</span>
-        <span class="v">Lv ${level}<small>${unitSuffix ? escapeHtml(unitSuffix) : ''}</small></span>
+  // --- Rendering ---
+
+  const chips = (levels, from = null) => Object.keys(levels)
+    .filter(k => from ? levels[k] !== from[k] : levels[k] > 0)
+    .map(k => `<span class="spa-chip">${label(k)} ${from ? `${from[k] || 0} → ` : ''}<b>${levels[k]}</b></span>`).join('')
+    || '<span class="spa-sub">No points spent.</span>';
+
+  // The companies a day at these levels runs, and any swap it makes: a
+  // disabled company turned back on in place of a working one.
+  function companiesLine(s) {
+    const { me } = s;
+    const skills = Object.fromEntries(SP.ECONOMY_SKILLS.map(k => [k, SP.valueAt(me, k, me.levels[k] || 0)]));
+    const co = EconomyCore.day(s.economy, skills).companies;
+    if (!co.kept?.length) return '';
+    const on = co.kept.filter(c => c.turnedOn), off = co.dropped.filter(c => !c.disabled);
+    const names = (list) => list.map(c => `<b>${escapeHtml(c.name || itemName(c.item))}</b>`).join(', ');
+    const runs = `Runs ${names(co.kept)}${co.newCompanies ? ` and ${plural(co.newCompanies, 'new company', 'new companies')}` : ''}.`;
+    if (!on.length) return `<div class="spa-sub">${runs}</div>`;
+    const gain = on.reduce((t, c) => t + c.value, 0) - off.slice(0, on.length).reduce((t, c) => t + c.value, 0);
+    return `<div class="spa-sub">${runs}</div><div class="spa-tip">💡 Turn ${names(on)} back on${off.length
+      ? ` and disable ${names(off.slice(0, on.length))}: ${signed(gain)} a day` : `: ${signed(gain)} a day`}. The figures here assume you do.</div>`;
+  }
+
+  // Gear by rarity and slot, as the Fighting Build names it; a weapon by name.
+  const cap = (x) => x ? x[0].toUpperCase() + x.slice(1) : x;
+  const nameOf = (s, code) => {
+    const it = s.war?.snapshot.config.items[code];
+    if (!it?.slot) return itemName(code);
+    return it.slot === 'weapon' ? cap(code) : `${it.rarity ? `${cap(it.rarity)} ` : ''}${it.slot}`;
+  };
+
+  function nowCard(s, now) {
+    const { me } = s, war = s.mode === 'war';
+    const gear = war ? Object.values(s.war.strategy.equipment).filter(Boolean).map(e => nameOf(s, e.code)) : [];
+    return `<div class="spa-card">
+      <h3>At your levels now</h3>
+      <div class="spa-sub">Level ${me.level} · ${plural(me.budget, 'skill point')}, ${me.free} free · ${me.pointsPerLevel} more a level</div>
+      <div class="spa-head">${money(now.money)} a day${war ? ` · ${damage(now.damage)} damage a day` : ''}</div>
+      <div class="spa-chips">${chips(me.levels)}</div>
+      ${companiesLine(s)}
+      ${war && now.refused ? `<div class="spa-tip">⚠️ Your gun has no ammunition equipped, and the game refuses a gun's attacks without it: no damage until you equip some.</div>` : ''}
+      ${war ? `<div class="spa-sub">Fighting with ${gear.length ? escapeHtml(gear.join(', ')) : 'no gear'}${
+        s.war.strategy.ammo ? `, ${escapeHtml(itemName(s.war.strategy.ammo))}` : ''}${s.war.strategy.food ? `, eating ${escapeHtml(itemName(s.war.strategy.food))}` : ''}${
+        now.unpriced?.length ? ` · <span class="spa-tag spa-tag-warn" title="Left out of money a day">unpriced: ${escapeHtml(now.unpriced.map(code => nameOf(s, code)).join(', '))}</span>` : ''}</div>` : ''}
+    </div>`;
+  }
+
+  function nextCard(s, rows, pick) {
+    const war = s.mode === 'war', byDamage = war && pick && !pick.fallback;
+    const per = (r) => byDamage ? r.damageGain / r.cost : (r.moneyGain ?? -Infinity) / r.cost;
+    const below = (r) => war && s.floor != null && (r.money == null || r.money < s.floor);
+    const head = !pick ? '<div class="spa-head">Every skill that adds anything is at its highest level.</div>'
+      : `<div class="spa-head">${label(pick.skill)} ${pick.from} → ${pick.to} · ${plural(pick.cost, 'point')}</div>
+         <div class="spa-sub">${byDamage ? `+${damage(pick.damageGain)} damage a day, money ${money(pick.money)} a day` : `${signed(pick.moneyGain)} a day`}${
+           pick.cost > s.me.free ? ` · you have ${s.me.free} free: save ${pick.cost - s.me.free} more` : ''}</div>${
+           pick.fallback ? '<div class="spa-tip">Every combat point would take your money a day below your floor, so this is the best economy point.</div>' : ''}`;
+    const sorted = [...rows].sort((a, b) => per(b) - per(a));
+    return `<div class="spa-card">
+      <h3>Your next upgrade</h3>${head}
+      <div class="spa-table-wrap"><table class="spa-table">
+        <thead><tr><th>Skill</th><th>Level</th><th class="num">Points</th>${war ? '<th class="num">Damage a day</th>' : ''}<th class="num">Money a day</th><th class="num">Per point</th></tr></thead>
+        <tbody>${sorted.map(r => `<tr class="${pick && r.skill === pick.skill ? 'spa-best' : below(r) ? 'spa-off' : ''}">
+          <td>${label(r.skill)}${below(r) ? ' <span class="spa-tag">below your floor</span>' : ''}</td><td>${r.from} → ${r.to}</td><td class="num">${r.cost}</td>${
+          war ? `<td class="num">+${damage(r.damageGain)}</td>` : ''}<td class="num">${signed(r.moneyGain)}</td><td class="num">${
+          byDamage ? `+${damage(r.damageGain / r.cost)}` : signed((r.moneyGain ?? 0) / r.cost)}</td></tr>`).join('')}</tbody>
+      </table></div>
+    </div>`;
+  }
+
+  // One row per player level, now and the next PLAN_LEVELS: the points it
+  // puts in, or the free points it saves, and the day at that level.
+  function planCard(s, planned, score) {
+    const war = s.mode === 'war', me = s.me;
+    let levels = { ...me.levels }, free = me.free;
+    const rows = !planned.steps.length ? '' : Array.from({ length: PLAN_LEVELS + 1 }, (_, i) => me.level + i).map(at => {
+      if (at > me.level) free += me.pointsPerLevel;
+      const from = { ...levels };
+      const bought = planned.steps.filter(step => step.level === at);
+      for (const step of bought) { levels = { ...levels, [step.skill]: step.to }; free -= step.cost; }
+      const day = score(levels, at);
+      const what = bought.length ? `<div class="spa-chips">${chips(levels, from)}</div>`
+        : `<span class="spa-sub">Save: ${plural(free, 'point')} free</span>`;
+      return `<tr><td>${at === me.level ? 'Now' : `Level ${at}`}</td><td>${what}</td>
+        <td class="num">${bought.reduce((t, step) => t + step.cost, 0) || ''}</td>${war ? `<td class="num">${damage(day.damage)}</td>` : ''}<td class="num">${money(day.money)}</td></tr>`;
+    }).join('');
+    return `<div class="spa-card">
+      <h3>As you level, without a reset</h3>
+      <div class="spa-sub">Each level's ${me.pointsPerLevel} points for the next ${PLAN_LEVELS} levels, never taking one back.</div>
+      ${rows ? `<div class="spa-table-wrap"><table class="spa-table">
+        <thead><tr><th>When</th><th>Put points in</th><th class="num">Points</th>${war ? '<th class="num">Damage a day</th>' : ''}<th class="num">Money a day</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>` : '<div class="spa-sub">Nothing left that adds anything.</div>'}
+    </div>`;
+  }
+
+  function splitCard(s) {
+    if (s.mode === 'war') {
+      return `<div class="spa-card"><h3>Best split with a reset</h3>
+        <div class="spa-sub">For a whole new war split, with gear chosen to match it, use the <a href="#fighting-build">Fighting Build Optimiser</a>.</div></div>`;
+    }
+    const split = SP.bestEconomySplit(s.me, s.scoreEconomy);
+    if (!split) return `<div class="spa-card"><h3>Best split</h3><div class="spa-sub">A product price is missing, so no split can be valued.</div></div>`;
+    const r = SP.resetPayback(s.me, s.scoreEconomy, split);
+    const when = r.availableAt ? ` Your next reset is allowed from ${new Date(r.availableAt).toLocaleString()}.` : '';
+    const detail = !r.needed
+      ? `Nothing to reset: all your points are free. ${split.money - r.keep > 0.005
+        ? `Following the plan above gives ${money(r.keep)} a day, ${money(split.money - r.keep)} less.` : 'The plan above gets there too.'}`
+      : !(r.gain > 0.005) ? `Your levels with the plan's next points already earn this (${money(r.keep)} a day): a reset gains nothing.`
+      : `Against keeping your levels and spending your free points by the plan (${money(r.keep)} a day): ${signed(r.gain)} a day. The reset ${
+          r.free ? 'is free for you' : `costs ${money(r.cost)}`}${r.days != null && r.cost > 0 ? `, paid back in ${r.days < 1 ? 'under a day' : `${r.days.toFixed(1)} days`}` : ''}.${when}`;
+    return `<div class="spa-card">
+      <h3>Best split ${r.needed ? 'with a reset' : 'for your points'}</h3>
+      <div class="spa-head">${money(split.money)} a day · ${split.spent} of ${s.me.budget} points</div>
+      <div class="spa-chips">${chips(split.levels)}</div>
+      <div class="spa-sub">${detail}</div>
+    </div>`;
+  }
+
+  function render() {
+    if (!state) { $out.innerHTML = ''; return; }
+    const s = state, war = s.mode === 'war';
+    const score = war ? s.war.score : s.scoreEconomy;
+    const skills = war ? Object.keys(s.me.tables) : SP.ECONOMY_SKILLS;
+    const now = score(s.me.levels);
+    // The floor starts at today's money a day; unknown money sets none.
+    if (war && s.floor === undefined) s.floor = now.money;
+    const floor = war ? s.floor : null;
+    const rows = SP.nextUpgrades(s.me, score, s.me.levels, { skills });
+    const pick = SP.choose(rows, { mode: s.mode, floor });
+    const planned = SP.plan(s.me, score, { mode: s.mode, floor, skills, levelsAhead: PLAN_LEVELS });
+    $out.innerHTML = `
+      <div class="spa-bar" role="group" aria-label="Build">
+        <button type="button" class="spa-mode ${war ? '' : 'active'}" data-spa-mode="economy" aria-pressed="${!war}">Economy build</button>
+        <button type="button" class="spa-mode ${war ? 'active' : ''}" data-spa-mode="war" aria-pressed="${war}">War build</button>
+        ${war ? `<label class="spa-floor">Money floor ₿ <input id="spa-floor" type="number" step="0.01" inputmode="decimal" value="${s.floor == null ? '' : s.floor.toFixed(2)}" placeholder="none"></label>` : ''}
+        ${sectionHelp('How the Skill Point Advisor counts', helpText())}
       </div>
-    `;
+      ${nowCard(s, now)}${nextCard(s, rows, pick)}${planCard(s, planned, score)}${splitCard(s)}`;
   }
 
-  function renderBuild($el, { companiesLevel, managementLevel, entL, eneL, prodL }) {
-    const chips = [
-      buildChip('🏢 Companies', companiesLevel, null, `(${companiesCap(companiesLevel)})`),
-      buildChip('🙍 Management', managementLevel, null, `(${managementWorkers(managementLevel)})`),
-    ];
-    if (entL !== null) chips.push(buildChip('💡 Entrepreneurship', entL, null, `(${entrepreneurshipValue(entL)})`));
-    if (eneL !== null) chips.push(buildChip('⚡ Energy', eneL, null, `(${energyValue(eneL)})`));
-    if (prodL !== null) chips.push(buildChip('⛏️ Production', prodL, null, `(${productionValue(prodL)})`));
-    $el.innerHTML = chips.join('');
-  }
+  const helpText = () => `<p>An <strong>economy build</strong> weighs a point by the money a day it adds: your companies' engines and
+    employees after wages (valued as Employee Training values them, at your Management), self-work with your energy, the trainings
+    your energy pays for first, and a manager job with your Management points. A Companies level runs one more company: a disabled
+    one turned back on first, then a new one like your median company.</p>
+    <p>A <strong>war build</strong> weighs a point by the damage a day it adds with the gear and ammunition you have equipped, at the
+    Fighting Build Optimiser's battle settings. The game doesn't say which food you eat, so it's the cheapest health per coin. A
+    combat point is only picked while your money a day (income less food, ammunition and gear wear) stays at or above your floor;
+    it starts at today's.</p>
+    <p>Level N of a skill costs N points, and each player level brings ${state?.me.pointsPerLevel ?? 4} more. A reset refunds every
+    spent point, combat ones included, for ₿0.5 a point, once every 7 days.</p>`;
 
-  /* ── Username resolution — same anti-fuzzy pattern as buddy-finder.js ── */
-  async function resolveUsername(username) {
-    const needle = username.trim().toLowerCase();
-    if (!needle) return null;
+  // --- Wiring ---
 
-    const searchRes = await trpc('search.searchAnything', { searchText: username }, { retry: true });
-    const candidateIds = (searchRes?.userIds || []).slice(0, 10);
-    if (candidateIds.length === 0) return null;
-
-    const profiles = await trpcManyValues('user.getUserLite',
-      candidateIds.map(userId => ({ userId })));
-    return profiles.find(u =>
-      u && typeof u.username === 'string' && u.username.toLowerCase() === needle
-    ) || null;
-  }
-
-  /* ── Auto-population from a resolved profile ─────────────────────
-   *  Called from activate() AFTER the initial recompute() already ran
-   *  (see activate() below) — so these early returns don't need their
-   *  own recompute() call; the fields are already showing a correct
-   *  result for whatever was in them before this lookup started. */
-  async function autoPopulate(rawUsername) {
-    const needle = rawUsername.trim().toLowerCase();
-    if (!needle) return;
-    if (needle === (lastResolvedUsername || '').toLowerCase()) {
-      // Already resolved this exact username before — per the shell's
-      // idempotency contract, don't re-fetch.
-      return;
-    }
-
-    const myGeneration = ++lookupGeneration;
-    showLookupStatus('info', `<span class="bf-spinner"></span>Looking up <strong>${escapeHtml(rawUsername)}</strong>…`);
-
-    let user;
+  async function run({ mode } = {}) {
+    const username = $username.value.trim();
+    if (!username) { $username.focus(); return; }
+    const params = hashParams();
+    params.set('u', username);
+    if (mode) params.set('build', mode);
+    writeHash('sp-advisor', params);
+    const token = ++loadToken;
+    $go.disabled = true;
+    setStatus('');
+    $out.innerHTML = '';
+    $hint.classList.add('hidden');
+    steps.reset();
     try {
-      user = await resolveUsername(rawUsername);
+      const s = await load(username, mode);
+      if (token !== loadToken) return;
+      if (s.mode === 'war') await loadWar(s);
+      if (token !== loadToken) return;
+      state = s;
+      RecentPlayers.remember(s.player.username);
+      steps.fadeOut(400);
+      render();
     } catch (e) {
-      if (myGeneration !== lookupGeneration) return; // superseded by a newer lookup
-      showLookupStatus('error', `Couldn't reach the War Era API. ${escapeHtml(e.message)}`);
-      return;
+      if (token !== loadToken) return;
+      steps.hide();
+      setStatus(e.message, true);
+    } finally {
+      if (token === loadToken) $go.disabled = false;
     }
-    if (myGeneration !== lookupGeneration) return; // a newer lookup has since started
+  }
 
-    if (!user) {
-      showLookupStatus('error', `No War Era user found with username <strong>${escapeHtml(rawUsername)}</strong>. Your manually entered values are unchanged.`);
-      return;
-    }
-
-    let companies, workersData;
+  // A war build's prices load once per player; a load that ends after
+  // another player has loaded changes nothing.
+  async function setMode(mode) {
+    const s = state;
+    if (!s || s.mode === mode) return;
+    const params = hashParams();
+    params.set('build', mode);
+    writeHash('sp-advisor', params);
+    s.mode = mode;
     try {
-      [companies, workersData] = await Promise.all([
-        trpc('company.getCompanies', { userId: user._id, perPage: 100 }, { retry: true }),
-        trpc('worker.getWorkers', { userId: user._id }, { retry: true }),
-      ]);
+      if (mode === 'war' && !s.war) await loadWar(s);
+      if (state === s) render();
     } catch (e) {
-      if (myGeneration !== lookupGeneration) return;
-      showLookupStatus('error', `Found ${escapeHtml(user.username)}, but couldn't load their companies. ${escapeHtml(e.message)}`);
-      return;
-    }
-    if (myGeneration !== lookupGeneration) return;
-
-    // company.getCompanies returns { items: [companyId, ...] } — the items are
-    // ID strings, not full company objects, so worker counts are NOT attached
-    // here. Workers come from worker.getWorkers -> workersPerCompany, the same
-    // source advisor/daily-profit/clockin use.
-    const companyList = Array.isArray(companies) ? companies : (companies?.items || []);
-    const numCompanies = companyList.length;
-    const numWorkers = (workersData?.workersPerCompany || [])
-      .reduce((sum, entry) => sum + (entry?.workers?.length || 0), 0);
-    const level = user?.leveling?.level;
-
-    if (!Number.isFinite(level)) {
-      showLookupStatus('error', `Found ${escapeHtml(user.username)}, but couldn't read their level from the profile. Your manually entered values are unchanged.`);
-      return;
-    }
-
-    lastResolvedUsername = user.username;
-    $level.value = level;
-    $companies.value = Math.max(2, numCompanies); // 2 is the game's free floor
-    $workers.value = numWorkers;
-
-    // Current allocation — live in-game skill levels from the API
-    lastSkills = user.skills || {};
-    renderCurrentAlloc();
-    const availableSP = user.leveling?.availableSkillPoints ?? 0;
-    if (availableSP > 0) {
-      $spRemaining.innerHTML = `<span class="spa-remain-count">${availableSP} SP unspent</span> — being saved for your next level-up upgrade.`;
-      $spRemaining.classList.remove('hidden');
-    } else {
-      $spRemaining.innerHTML = '';
-      $spRemaining.classList.add('hidden');
-    }
-    $currentAlloc.classList.remove('hidden');
-
-    showLookupStatus('success', `✅ Auto-filled from <strong>${escapeHtml(user.username)}</strong>'s profile. Adjust any field below if you want to try a different scenario.`);
-    recompute();
-    setTimeout(() => {
-      // Only clear if nothing newer has replaced this message in the meantime.
-      if (myGeneration === lookupGeneration) hideLookupStatus();
-    }, 5000);
-
-    // Match the shell's hash-rewrite contract (same as advisor/clockin/etc.):
-    // write our own canonical-username hash so the shell's guard folds it
-    // back into #home?u=...&tool=sp-advisor and commits it to the recent list.
-    writeHash('sp-advisor', new URLSearchParams({ u: user.username }));
-  }
-
-  function selectedBuildType() {
-    for (const r of $buildTypeInputs) { if (r.checked) return r.value; }
-    return 'eco';
-  }
-
-  const WAR_SKILL_DEFS = [
-    { key: 'attack',     label: '⚔️ Attack'      },
-    { key: 'precision',  label: '🎯 Precision'    },
-    { key: 'critChance', label: '🎲 Crit Chance'  },
-    { key: 'critDamage', label: '💥 Crit Damage'  },
-    { key: 'armor',      label: '🛡️ Armor'        },
-    { key: 'dodge',      label: '💨 Dodge'        },
-    { key: 'health',     label: '❤️ Health'       },
-    { key: 'loot',       label: '💰 Loot'         },
-    { key: 'hunger',     label: '🍖 Hunger'       },
-    { key: 'companies',  label: '🏢 Companies'    },
-  ];
-
-  function renderWarBuild(level) {
-    const row = lookupWarBuildTable(level);
-    if (!row) {
-      $warBuild.innerHTML = '';
-      $warUnspent.textContent = '';
-      $warEmpty.classList.remove('hidden');
-      return;
-    }
-    $warEmpty.classList.add('hidden');
-    // Companies is always Lv 4 for war build (6 companies active)
-    const display = { ...row, companies: 4 };
-    $warBuild.innerHTML = WAR_SKILL_DEFS.map(({ key, label }) =>
-      buildChip(label, display[key], null, '')
-    ).join('');
-    $warUnspent.textContent = display.unspentSP > 0
-      ? `${display.unspentSP} SP left unspent — save it for your next level-up upgrade.`
-      : '';
-  }
-
-  function renderCurrentAlloc() {
-    if (!lastSkills) return;
-    const s = lastSkills;
-    if (selectedBuildType() === 'war') {
-      // Show war skills from profile
-      $currentBuild.innerHTML = [
-        { label: '⚔️ Attack',     lv: s.attack?.level     ?? 0 },
-        { label: '🎯 Precision',  lv: s.precision?.level  ?? 0 },
-        { label: '🎲 Crit Chance',lv: s.criticalChance?.level  ?? 0 },
-        { label: '💥 Crit Damage',lv: s.criticalDamages?.level ?? 0 },
-        { label: '🛡️ Armor',      lv: s.armor?.level      ?? 0 },
-        { label: '💨 Dodge',      lv: s.dodge?.level      ?? 0 },
-        { label: '❤️ Health',     lv: s.health?.level     ?? 0 },
-        { label: '💰 Loot',       lv: s.lootChance?.level  ?? 0 },
-        { label: '🍖 Hunger',     lv: s.hunger?.level     ?? 0 },
-        { label: '🏢 Companies',  lv: s.companies?.level  ?? 0 },
-      ].map(({ label, lv }) => buildChip(label, lv, null, '')).join('');
-    } else {
-      // Show eco skills from profile
-      renderBuild($currentBuild, {
-        companiesLevel:  s.companies?.level       ?? 0,
-        managementLevel: s.management?.level      ?? 0,
-        entL:            s.entrepreneurship?.level ?? null,
-        eneL:            s.energy?.level           ?? null,
-        prodL:           s.production?.level       ?? null,
-      });
+      if (state !== s) return;
+      s.mode = 'economy';
+      params.set('build', 'economy');
+      writeHash('sp-advisor', params);
+      render();
+      setStatus(e.message, true);
     }
   }
 
-  function recompute() {
-    const level = parseInt($level.value, 10);
-    const numCompanies = parseInt($companies.value, 10);
-    const numWorkers = parseInt($workers.value, 10);
-
-    if (!Number.isFinite(level) || level < 1) {
-      showError('Enter a valid player level (1 or higher).');
-      return;
-    }
-    if (!Number.isFinite(numCompanies) || numCompanies < 2) {
-      showError('Companies owned must be 2 or higher (everyone starts with 2 free).');
-      return;
-    }
-    if (!Number.isFinite(numWorkers) || numWorkers < 0) {
-      showError('Workers managed must be 0 or higher.');
-      return;
-    }
-
-    const advice = computeAdvice({ level, numCompanies, numWorkers });
-
-    $totalSpHint.textContent = `= ${level * 4} SP total`;
-
-    if (advice.error) {
-      showError(advice.error);
-      $currentAlloc.classList.add('hidden');
-      return;
-    }
-    hideError();
-
-    const buildType = selectedBuildType();
-
-    if (buildType === 'war') {
-      $companiesField.classList.add('spa-field-hidden');
-      $workersField.classList.add('spa-field-hidden');
-      $ecoCard.classList.add('hidden');
-      $warCard.classList.remove('hidden');
-      renderWarBuild(level);
-      renderCurrentAlloc();
-      return;
-    }
-
-    // Eco mode
-    $companiesField.classList.remove('spa-field-hidden');
-    $workersField.classList.remove('spa-field-hidden');
-    $warCard.classList.add('hidden');
-    $ecoCard.classList.remove('hidden');
-    renderCurrentAlloc();
-
-    // Current allocation panel is populated by autoPopulate() from live API data.
-    // recompute() does not touch it — if no username has been looked up it stays hidden.
-
-    // Absolute optimum (hidden card — still computed, just not shown)
-    const opt = advice.allocation;
-    renderBuild($optimalBuild, {
-      companiesLevel: advice.companiesLevel,
-      managementLevel: advice.managementLevel,
-      entL: opt.entL, eneL: opt.eneL, prodL: opt.prodL,
-    });
-    if (advice.leftoverSP > 0) {
-      $optimalLeftover.textContent = `${advice.leftoverSP} SP left unspent — not enough for the next upgrade in any skill yet. Save it.`;
-      $optimalLeftover.classList.remove('hidden');
-    } else {
-      $optimalLeftover.textContent = '';
-    }
-
-    // Recommended (no-resets / Eco Mode) path
-    if (advice.noResets) {
-      const nr = advice.noResets;
-      renderBuild($noResetsBuild, {
-        companiesLevel: advice.companiesLevel,
-        managementLevel: advice.managementLevel,
-        entL: nr.entL, eneL: nr.eneL, prodL: nr.prodL,
-      });
-      $noResetsEmpty.classList.add('hidden');
-    } else {
-      $noResetsBuild.innerHTML = '';
-      $noResetsEmpty.classList.remove('hidden');
-    }
-  }
-
-  // Debounce so rapid typing/arrow-key-holding doesn't thrash re-renders.
-  let debounceTimer = null;
-  function scheduleRecompute() {
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(recompute, 150);
-  }
-
-  [$level, $companies, $workers].forEach($el => {
-    $el.addEventListener('input', scheduleRecompute);
+  $out.addEventListener('click', e => {
+    const b = e.target.closest('[data-spa-mode]');
+    if (b) setMode(b.dataset.spaMode);
   });
-  $buildTypeInputs.forEach($el => {
-    $el.addEventListener('change', scheduleRecompute);
+  $out.addEventListener('change', e => {
+    if (e.target.id !== 'spa-floor' || !state) return;
+    const v = e.target.value.trim() === '' ? NaN : Number(e.target.value);
+    state.floor = Number.isFinite(v) ? v : null;
+    render();
   });
+  $go.addEventListener('click', () => run());
+  $username.addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
+  RecentPlayers.mount(document.getElementById('spa-recent'), u => { $username.value = u; run(); });
 
   return {
-    /**
-     * Router/shell entry. If the shell has a loaded username (params.get('u')),
-     * auto-populate from that profile — but only if it's actually new (per the
-     * idempotency contract every shell tool follows). With no username, this
-     * is a pure no-op beyond the initial recompute(), exactly as before.
-     */
+    // Re-runs only when ?u= differs from what's loaded; ?build=war|economy
+    // picks the build.
     activate(params) {
-      // Always render immediately with whatever's currently in the fields
-      // (defaults, or values from a previous visit) — this must never be
-      // gated behind a username lookup. The lookup below is purely
-      // additive: if it succeeds, it overwrites the fields and calls
-      // recompute() again with the real data. If it fails or there's no
-      // username at all, this first recompute() is the only one, and the
-      // cards still show a correct result for the current field values.
-      recompute();
-
-      const u = params && params.get('u');
-      if (u) {
-        autoPopulate(u);
+      const u = params?.get('u') || new URLSearchParams(location.search).get('u');
+      const mode = ['war', 'economy'].includes(params?.get('build')) ? params.get('build') : undefined;
+      if (u && $username.value !== u) {
+        $username.value = u;
+        run({ mode });
+      } else if (state && mode && mode !== state.mode) {
+        setMode(mode);
+      } else if (!$username.value) {
+        $username.focus();
       }
     },
   };

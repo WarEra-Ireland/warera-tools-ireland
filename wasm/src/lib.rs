@@ -19,6 +19,8 @@
 //!   `KeepSession`).
 //! - The planner (planner.rs; `evaluate`, `Recommend`), its input checks
 //!   (check.rs) and product switching (switch.rs).
+//! - What a toolbox is worth to a snapshot's workforce (toolbox.rs;
+//!   `toolboxValue`).
 //! - Shared: the boundary's value type (io.rs), the result shapes (out.rs),
 //!   the caches (cache.rs) and the sorts (sort.rs).
 //!
@@ -56,6 +58,7 @@ mod rules;
 mod snapshot;
 mod sort;
 mod switch;
+mod toolbox;
 mod traits;
 
 use io::Js;
@@ -113,10 +116,20 @@ pub fn set_trait_production_paid(on: bool) {
     cfg::set_trait_production_paid(on);
 }
 
-/// `cfg::tax_happiness_loss`: the happiness an income tax of `tax` % takes.
+/// `cfg::tax_happiness_loss`: the happiness an employee tax of `tax` % takes.
 #[wasm_bindgen(js_name = taxHappinessLoss)]
 pub fn tax_happiness_loss(tax: f64) -> f64 {
     cfg::tax_happiness_loss(tax)
+}
+
+/// `hourly::engine_share`: how many times the Automated Engine's own output
+/// an employee with these trait codes adds beside `coworkers` coworkers
+/// (1 for Talks to Machines alone). Unknown codes add nothing.
+#[wasm_bindgen(js_name = engineShare)]
+pub fn engine_share(codes: Vec<String>, coworkers: f64) -> f64 {
+    let traits: Vec<traits::Trait> =
+        codes.iter().filter_map(|c| traits::Trait::from_code(c)).collect();
+    hourly::engine_share(&traits, coworkers)
 }
 
 /// `[{ code, polarity, weight, gender?, partner?, arg?, priced }]`, in trait id order.
@@ -524,6 +537,15 @@ fn stat_or_none(value: f64) -> f64 {
 #[wasm_bindgen(js_name = toolboxRate)]
 pub fn toolbox_rate(luck: f64) -> f64 {
     rules::toolbox_rate(stat_or_none(luck))
+}
+
+/// `toolboxValue(snapshot)`: what one more toolbox is worth to the
+/// snapshot's workforce, in money: its tool at work in a planned company,
+/// or the tool's scraps at `scrapPrice` when they sell for more
+/// (toolbox.rs).
+#[wasm_bindgen(js_name = toolboxValue)]
+pub fn toolbox_value(snapshot: &Snapshot) -> f64 {
+    toolbox::value(&snapshot.0)
 }
 
 /// `rarityOdds`: `{ rarity: p }`.

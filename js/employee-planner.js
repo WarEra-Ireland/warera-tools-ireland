@@ -64,15 +64,18 @@ const EmployeePlanner = (() => {
 
   const excludedList = s => s.companies.filter(c => c.excluded).map(c => ({ company: c.id, name: c.name, reason: c.excluded }));
 
-  function coverage(s, threshold = null) {
+  // `recruiter`: say how Recruiter is counted (a card that gives it asks).
+  function coverage(s, threshold = null, recruiter = s.employees.some(e => has(e, 'recruiter'))) {
     const notes = ['Earnings assume employees stay. Quit probabilities and future price changes are not valued.'];
     if (threshold) notes.push(`Minimum gain: prices are recent trades, so a change is recommended only if it still gains ${threshold.floor.toFixed(2)} (${100 * threshold.floorShare}% of the planned companies' profit over the horizon) after ${100 * threshold.priceUncertainty}% of the output whose value depends on prices comes off, netted by product. A move or swap of someone moved in the last ${threshold.recentHours / 24} days needs ${threshold.recentFactor} times as much.`);
     if (s.tools.length) notes.push("Tools are a pool: a tool that runs out is replaced by the best free compatible tool, and a retiring employee's tool passes on with its hours left, to whoever it raises output most. Spares replace only tools that ran out.");
-    if (!s.toolboxValue) notes.push('Toolbox income is excluded: set a toolbox value to include Luck, Scavenger and Salvager loot benefits.');
-    if (!s.trainingQuota) notes.push('Trainer and coworker Luck training benefits are excluded: set a daily training budget.');
+    if (s.toolboxValue > 0) notes.push(`Luck finds toolboxes. A toolbox counts as ${Number(s.toolboxValue).toFixed(2)}: what its tool would earn in your companies, or what the tool's scraps sell for when that is more.`);
+    else notes.push('Toolboxes are not counted: scraps have no recent price and no planned employee could use a tool.');
+    if (!s.trainingQuota) notes.push('Trainer and coworker Luck training benefits are not counted: nobody has potential left to train, or you have no energy for training.');
     else notes.push('Trainer and coworker Luck use a bounded numeric-card estimate, fixed current training values and an equal share of the daily energy budget.');
     if (s.toolboxValue || s.trainingQuota) notes.push("Unchanged rosters keep the game's reported Luck and training allowance. A changed roster gets Lucky Charm, Jinx and Trainer effects at once. A Trainer gained from a card works at once in the game; how soon moves and the Luck traits take effect is not yet known.");
-    if (s.employees.some(e => has(e, 'recruiter')) && s.companies.some(c => !c.recruitmentValues && s.employees.some(e => e.company === c.id && has(e, 'recruiter')))) notes.push('Recruiter is not valued in companies without a planned candidate set.');
+    if (recruiter) notes.push("Recruiter counts one more candidate each time a seat opens in its company: a seat that is empty now, or a coworker's when they retire inside the horizon. A Recruiter who retires first adds nothing. Rerolls and the next day's free candidates are not counted.");
+    if (s.companies.some(c => !c.recruitmentValues && s.employees.some(e => e.company === c.id && has(e, 'recruiter')))) notes.push('Recruiter is not valued in a company that is not planned.');
     if (s.employees.some(e => has(e, 'anchor'))) notes.push("Anchor's output penalty is included; protection against quitting is not priced.");
     return notes;
   }
@@ -238,8 +241,6 @@ const EmployeePlanner = (() => {
    *                 Training page's market)
    *   concretePrice unit price of concrete, for the switch cost
    *   changeItemCost concrete a switch takes (gameConfig; default 5)
-   *   regions       { companyId: { country, region } } raw API records, for
-   *                 the regional bonus (needs computeProductionBonus)
    * Every company is a candidate on every other good with a live margin,
    * item type and tool type, re-tooled from its record; how the switches
    * are scored, bounded and pruned is in wasm/src/planner.rs. A change with
@@ -269,43 +270,32 @@ const EmployeePlanner = (() => {
    *   margins      { code: money per PP }, one price set (priceSets().live …)
    *   concretePrice  unit price of concrete, for the switch cost
    *   changeItemCost concrete per switch (gameConfig company.changeItemCost)
-   *   country, region  the company's raw API records, for the regional bonus
-   *   productionBonus  computeProductionBonus(country, region, itemCode);
-   *                    defaults to the page's global from shared.js
    * Returns the company re-tooled, with `switch`: { from, to, cost, concrete,
    * toolTypeChanges, engineDaily } (engineDaily: engine PP a day). Its margin
    * is the context's for the good, or on its own good the company's; null
    * when neither is known. The same product is no switch and costs nothing.
    * The game's switching rules are in wasm/src/switch.rs. */
   function retool(company, product, ctx = {}) {
-    const bonusOf = ctx.productionBonus || (typeof computeProductionBonus === 'function' ? computeProductionBonus : null);
-    const regional = bonusOf && ctx.country ? bonusOf(ctx.country, ctx.region, product) : null;
+    // No regional bonus: regions have none since v0.27, so the engine keeps
+    // the company's own (0) on its good and gets none on another.
     const r = api().retool({ company, product, margin: ctx.margins?.[product], type: ctx.types?.[product],
-      regional: regional ? (regional.total || 0) / 100 : undefined, changeItemCost: ctx.changeItemCost, concretePrice: ctx.concretePrice });
+      changeItemCost: ctx.changeItemCost, concretePrice: ctx.concretePrice });
     return { ...company, product, type: r.type ?? undefined, margin: r.margin, engineBonus: r.engineBonus, switch: r.switch };
   }
   /* The switch options as the module reads them (switch::SwitchInput): both
-   * price sets, the item types, concrete, and the regional bonus of each
-   * company with a region on each good (the page's computeProductionBonus).
+   * price sets, the item types and concrete. The module also takes regional
+   * bonuses per company and good; there are none since v0.27, so the list
+   * is empty.
    * `codes`: the goods a company can be re-tooled onto, best at the worse
    * price first. */
   function switchContext(opts) {
     if (!opts?.market) return null;
     const sets = priceSets(opts.market), types = opts.market.types || {};
     const live = sets.live, game = sets.game;
-    const bonusOf = typeof computeProductionBonus === 'function' ? computeProductionBonus : null;
-    const regional = [];
-    if (bonusOf) for (const [id, place] of Object.entries(opts.regions || {})) {
-      if (!place?.country) continue;
-      for (const code of Object.keys(live)) {
-        const r = bonusOf(place.country, place.region, code);
-        if (r) regional.push({ company: id, product: code, bonus: (r.total || 0) / 100 });
-      }
-    }
-    const input = { live, game, types, concretePrice: opts.concretePrice, changeItemCost: opts.changeItemCost, regional };
+    const input = { live, game, types, concretePrice: opts.concretePrice, changeItemCost: opts.changeItemCost, regional: [] };
     const codes = api().switchCodes(input);
     const retooled = (c, product) => retool(c, product, { types, margins: live, concretePrice: opts.concretePrice,
-      changeItemCost: opts.changeItemCost, ...(opts.regions?.[c.id] || {}) });
+      changeItemCost: opts.changeItemCost });
     // The game's margin for a company's good, or its own (live) when the
     // game has none.
     const gameMargin = c => Number.isFinite(game[c.product]) ? game[c.product] : c.margin;
@@ -559,6 +549,8 @@ const EmployeePlanner = (() => {
         byState.set(i, plan);
         return plan;
       };
+      // `leftOut`, on such a quote only: the trait of Two new habits its
+      // value doesn't count.
       const quoteOf = q => {
         if (q.kind === 'reroll' || q.kind === 'secondWind') return { value: q.value, stay: q.stay, outcomes: [], plan: explain(q.plan), forecast: true, note: QUOTE_NOTES[q.kind] };
         if (q.kind === 'wildCard') return { value: q.value, stay: q.stay, outcomes: [], plan: explain(q.plan), coverage: 'trait-plus-stat', note: QUOTE_NOTES.wildCard };
@@ -568,7 +560,8 @@ const EmployeePlanner = (() => {
             : row?.unpriced || (row?.partner ? 'Linked employee is unknown; this trait is not a Habit outcome.' : 'Card is not available.'), plan: explain(q.plan) };
         }
         return { value: q.value, stay: q.stay, outcomes: q.outcomes.map(o => ({ p: o.p, arg: o.arg, value: o.value, stay: o.stay, plan: explain(o.plan) })),
-          plan: explain(q.plan), coverage: q.coverage, note: q.note === 'assumptions' ? (notes ??= coverage(s).join(' ')) : OUTCOME_NOTES[q.note] ?? null };
+          plan: explain(q.plan), coverage: q.coverage, note: q.note === 'assumptions' ? (notes ??= coverage(s, null, true).join(' ')) : OUTCOME_NOTES[q.note] ?? null,
+          ...(q.unpriced ? { leftOut: q.unpriced } : {}) };
       };
       return { valid: true, basis: 'rearranged', horizon, quotes: out.quotes.map(quoteOf), baseline: explain(out.baseline),
         coverage: { tested: out.tested, total: out.total }, projections: out.projections,

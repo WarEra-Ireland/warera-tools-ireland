@@ -222,6 +222,55 @@ pub fn working_days(e: &EmployeeRecord) -> f64 {
     e.retire_in_days.unwrap_or(CFG.retire_age - e.age).max(0.0)
 }
 
+/// The seats of a company empty now, each hired into today: its capacity
+/// less the employees it has and a seat still counted as its holder's
+/// (`held`). None where a Talks to Machines holder works alone: those seats
+/// are kept empty.
+pub fn empty_seats(capacity: f64, employees: usize, held: bool, lone_machinist: bool) -> usize {
+    if lone_machinist {
+        return 0;
+    }
+    (capacity - employees as f64 - if held { 1.0 } else { 0.0 }).max(0.0) as usize
+}
+
+/// When a company's seats open, in days from now, each hired into then: a
+/// seat empty now at 0 (`empty_seats`), a seat still counted as its
+/// holder's when they retire (`held`, their working days left) and each
+/// member's when they do (`members`, theirs).
+pub fn seat_openings(
+    capacity: f64,
+    members: impl ExactSizeIterator<Item = f64>,
+    held: Option<f64>,
+    lone_machinist: bool,
+) -> impl Iterator<Item = f64> {
+    let empty = empty_seats(capacity, members.len(), held.is_some(), lone_machinist);
+    (0..empty).map(|_| 0.0).chain(held).chain(members)
+}
+
+/// What a seat's set of candidates gains from `count` Recruiters at work
+/// when it opens, over `fewer` of them: a candidate more each, up to three.
+/// `values` is a set's worth with 0 to 3 Recruiters.
+pub fn recruiter_gain(values: &[f64; 4], count: usize, fewer: usize) -> f64 {
+    values[count.min(3)] - values[fewer.min(3)]
+}
+
+/// What Recruiter adds for an employee who works until day `until`: a
+/// candidate more in the set of each of `openings` from day `from` on and
+/// before they retire. `others(at)` is how many other Recruiters are still
+/// at work on day `at`.
+pub fn recruiter_value(
+    values: &[f64; 4],
+    openings: impl Iterator<Item = f64>,
+    from: f64,
+    until: f64,
+    others: impl Fn(f64) -> usize,
+) -> f64 {
+    openings.filter(|&at| from <= at && at < until).fold(0.0, |sum, at| {
+        let count = others(at);
+        sum + values[(count + 1).min(3)] - values[count.min(3)]
+    })
+}
+
 /// The wage as reported, plus Climber raises to come.
 pub fn wage_at(e: &EmployeeRecord, hour: f64) -> f64 {
     if e.climber_raise == 0.0 {
@@ -260,7 +309,7 @@ pub struct CompanyRecord {
     pub engine_bonus: f64,
     pub bonus: f64,
     pub tax: f64,
-    /// The happiness its income tax takes.
+    /// The happiness its employee tax takes.
     pub tax_loss: f64,
     pub country: u32,
     pub core_country: u32,
@@ -270,8 +319,11 @@ pub struct CompanyRecord {
     /// Re-tooled onto another good (`company.switch`).
     pub switched: bool,
     pub switch_cost: f64,
-    /// What recruiting is worth with 0 to 3 Recruiters at work, when it is
-    /// valued.
+    /// How many employees it seats (`capacity`).
+    pub capacity: f64,
+    /// What one set of candidates is worth with 0 to 3 Recruiters at work,
+    /// when hiring there is valued. A set is counted for each seat that
+    /// opens: one empty now (`empty_seats`), a member's when they retire.
     pub recruitment: Option<[f64; 4]>,
 }
 
@@ -336,6 +388,10 @@ pub struct Call {
     pub toolbox_value: f64,
     /// How many work at the company in the snapshot (`currentSize`).
     pub current_size: f64,
+    /// The working days left of an employee left out of `members` whose
+    /// seat still counts as theirs (retention's company without them): it
+    /// opens when they retire, not now.
+    pub vacated: Option<f64>,
     pub company: CompanyRecord,
     pub members: Vec<Member>,
     pub segments: Vec<Segment>,
@@ -1372,17 +1428,31 @@ impl Workspace {
                 h = next;
             }
         }
-        if let Some(values) = co.recruitment.filter(|_| !co.disabled) {
-            let recruiter = |i: usize| {
-                let e = view.employee(i);
-                e.flags & RECRUITER != 0 && working_days(e) > 0.0
-            };
-            let count = (0..n).filter(|&i| recruiter(i)).count();
-            let benefit = values[count.min(3)] - values[0];
-            value += benefit;
-            self.result.daily[0] += benefit;
-            for i in (0..n).filter(|&i| recruiter(i)) {
-                self.slot_totals[self.totals_slot[i]].value += benefit / count as f64;
+        // Recruiting: a set of candidates for each seat that opens inside
+        // the hours projected, a candidate more per Recruiter at work then.
+        if let Some(values) = co.recruitment.filter(|_| !co.disabled)
+            && (0..n).any(|i| view.employee(i).flags & RECRUITER != 0)
+        {
+            let lone_machinist =
+                n == 1 && view.employee(0).traits.iter().any(|t| t.id == Some(TalksToMachines));
+            let days = (0..n).map(|i| working_days(view.employee(i)));
+            let openings = seat_openings(co.capacity, days, call.vacated, lone_machinist);
+            for at in openings.filter(|&at| at * 24.0 < end) {
+                // A Recruiter still at work when the seat opens.
+                let recruiter = |i: usize| {
+                    let e = view.employee(i);
+                    e.flags & RECRUITER != 0 && working_days(e) > at
+                };
+                let count = (0..n).filter(|&i| recruiter(i)).count();
+                if count == 0 {
+                    continue;
+                }
+                let benefit = recruiter_gain(&values, count, 0);
+                value += benefit;
+                self.result.daily[(at as usize).min(day_count - 1)] += benefit;
+                for i in (0..n).filter(|&i| recruiter(i)) {
+                    self.slot_totals[self.totals_slot[i]].value += benefit / count as f64;
+                }
             }
         }
         // A company re-tooled onto another good pays the switch once, at hour 0.
@@ -1630,6 +1700,48 @@ mod tests {
         assert_eq!(day_count(168.0), 7);
         assert_eq!(day_count(168.0 + 1e-11), 7);
         assert_eq!(day_count(168.5), 8);
+    }
+
+    // Seats empty now: the capacity less the employees and a seat still
+    // held; none beside a Talks to Machines holder working alone.
+    #[test]
+    fn seats_empty_now() {
+        assert_eq!(empty_seats(3.0, 1, false, false), 2);
+        assert_eq!(empty_seats(3.0, 2, true, false), 0);
+        assert_eq!(empty_seats(3.0, 3, false, false), 0);
+        assert_eq!(empty_seats(3.0, 4, true, false), 0);
+        assert_eq!(empty_seats(3.0, 1, false, true), 0);
+        assert_eq!(empty_seats(f64::NAN, 1, false, false), 0);
+    }
+
+    // Recruiting's rule: a seat opens when it is empty now or when its
+    // employee retires, and a Recruiter adds a candidate to each set that
+    // opens while they work.
+    #[test]
+    fn recruiting_over_the_seats_that_open() {
+        let openings = |days: &[f64]| {
+            seat_openings(4.0, days.iter().copied(), None, false).collect::<Vec<_>>()
+        };
+        assert_eq!(openings(&[5.0, 8.0]), [0.0, 0.0, 5.0, 8.0]);
+        assert_eq!(openings(&[5.0, 8.0, 9.0, 9.5]), [5.0, 8.0, 9.0, 9.5]);
+        // A seat still its holder's opens when they retire, not now.
+        let held = seat_openings(4.0, [5.0, 8.0].into_iter(), Some(3.0), false);
+        assert_eq!(held.collect::<Vec<_>>(), [0.0, 3.0, 5.0, 8.0]);
+        let alone = seat_openings(4.0, [5.0].into_iter(), None, true);
+        assert_eq!(alone.collect::<Vec<_>>(), [5.0]);
+
+        let values = [20.0, 25.0, 28.0, 30.0];
+        assert_eq!(recruiter_gain(&values, 2, 0), 8.0);
+        assert_eq!(recruiter_gain(&values, 5, 3), 0.0);
+        // Working until day 8 beside a Recruiter who works until day 6:
+        // the seats of day 0 and 5 get a second candidate, day 7's a
+        // first, and day 8's and 9's come too late.
+        let others = |at: f64| usize::from(6.0 > at);
+        let seats = || [0.0, 5.0, 7.0, 8.0, 9.0].into_iter();
+        assert_eq!(recruiter_value(&values, seats(), 0.0, 8.0, others), 3.0 + 3.0 + 5.0);
+        // From day 5 on, the seat of day 0 has been counted.
+        assert_eq!(recruiter_value(&values, seats(), 5.0, 8.0, others), 3.0 + 5.0);
+        assert_eq!(recruiter_value(&values, seats(), 7.5, 8.0, others), 0.0);
     }
 
     #[test]

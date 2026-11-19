@@ -32,7 +32,7 @@ use crate::model::{
     Code, Context, Coworker, Energy, Held, Peer, ProductionEvent, RulesEmployee, Situation,
 };
 use crate::pricing::{Kept, Retention, Roster};
-use crate::project::{intern_optional, string, truthy_string};
+use crate::project::{intern_optional, recruiter_value, seat_openings, string, truthy_string};
 use crate::rules::{Memo, comparison_production, potential_value, trait_value, working_days};
 use crate::snapshot::Snapshot;
 use crate::traits::Trait;
@@ -124,13 +124,19 @@ struct Place {
     product: Option<Rc<str>>,
     small_storage: bool,
     full: bool,
-    /// The region's income tax (NaN when unknown).
+    /// The region's employee tax (NaN when unknown).
     tax: f64,
-    /// The happiness its income tax takes.
+    /// The happiness its employee tax takes.
     tax_loss: f64,
     /// Management, manager and core-region bonus, %, as an employee gets it.
     bonus: f64,
     manager_pct: f64,
+    disabled: bool,
+    /// How many employees it seats.
+    capacity: f64,
+    /// What one set of candidates is worth with 0 to 3 Recruiters, in PP,
+    /// when hiring there is valued.
+    recruitment: Option<[f64; 4]>,
 }
 
 /// Where someone works, seen from their nationality: `{ place, homeCore }`
@@ -190,8 +196,12 @@ struct Group {
 /// What the session reads from the snapshot.
 struct Data {
     pp: f64,
+    /// A toolbox's value, in PP: the snapshot's, which the projections use.
+    toolbox: f64,
     management: f64,
     management_pct: f64,
+    /// The owner's country: a company in one of its core regions gets +5%.
+    owner_country: u32,
     members: Vec<Member>,
     places: Vec<Place>,
     /// Candidates' nationalities: those hired so far, by how many hold
@@ -230,6 +240,9 @@ impl Data {
                     tax_loss: r.tax_loss,
                     bonus: r.bonus,
                     manager_pct: c.manager_pct,
+                    disabled: r.disabled,
+                    capacity: c.capacity,
+                    recruitment: r.recruitment.map(|values| values.map(|v| v / pp)),
                 }
             })
             .collect();
@@ -250,6 +263,7 @@ impl Data {
                 let listed = RulesEmployee {
                     age: or(r.age, d.age),
                     retire_in_days: r.retire_in_days,
+                    happiness_loss: e.life_loss.unwrap_or(d.happiness_loss),
                     nationality: nationality.clone(),
                     ..RulesEmployee::default()
                 };
@@ -354,8 +368,10 @@ impl Data {
         }
         Some(Data {
             pp,
+            toolbox: s.toolbox_value / pp,
             management: s.management,
             management_pct: s.management_pct,
+            owner_country: s.owner_country,
             members,
             places,
             mix,
@@ -393,6 +409,30 @@ impl Data {
             }
         }
         notes
+    }
+
+    /// What Recruiter adds for `employee` in their company as it is, in PP:
+    /// a candidate more in the set of each seat that opens while they work,
+    /// a seat empty now or a coworker's when they retire (as the projection
+    /// counts them). None when the company's hiring isn't valued.
+    fn recruiter_value(&self, company: usize, employee: usize) -> Option<f64> {
+        let c = &self.places[company];
+        let values = c.recruitment?;
+        if c.disabled {
+            return Some(0.0);
+        }
+        let days = |i: usize| working_days(&self.members[i].employee);
+        let lone_machinist = c.members.len() == 1
+            && self.members[employee].traits().iter().any(|h| h.code.is(Trait::TalksToMachines));
+        // Their own seat opens as they retire, too late for them.
+        let openings =
+            seat_openings(c.capacity, c.members.iter().map(|&i| days(i)), None, lone_machinist);
+        // The other Recruiters still at work when a seat opens.
+        let others = |at: f64| {
+            let recruiter = |i: usize| i != employee && self.members[i].recruiter && days(i) > at;
+            c.members.iter().filter(|&&i| recruiter(i)).count()
+        };
+        Some(recruiter_value(&values, openings, 0.0, days(employee), others))
     }
 
     /// The roster's employees, by place.
@@ -493,7 +533,7 @@ impl Data {
         };
         Context {
             sell_ratio: c.sell_ratio,
-            toolbox_value: 0.0,
+            toolbox_value: self.toolbox,
             management: self.management,
             coworker_output: (!outputs.is_empty())
                 .then(|| mean(&outputs) * c.sell_ratio)
@@ -501,6 +541,7 @@ impl Data {
             pp_value: None,
             energy,
             future_training: true,
+            recruiter_value: None,
             situation: Rc::new(situation),
         }
     }
@@ -534,9 +575,9 @@ impl Data {
     }
 
     /// `joinSetup`: company `c` with `employees` seen by newcomer `n`. An
-    /// empty company gets its income tax's happiness loss and full storage's -10,
-    /// and its bonus is the owner's management with the manager's and the
-    /// core region's.
+    /// empty company gets its employee tax's happiness loss and full storage's -10,
+    /// and its bonus is the owner's Management with the manager's and +5% in
+    /// a core region of the owner's country.
     fn join(&self, c: &Place, employees: &[usize], n: &Newcomer) -> Join {
         let newcomer = self.newcomer(n);
         let mut joined = self.persons(employees);
@@ -579,6 +620,7 @@ impl Data {
         };
         let context = Context {
             sell_ratio: c.sell_ratio,
+            toolbox_value: self.toolbox,
             management: self.management,
             coworker_output: (!outputs.is_empty())
                 .then(|| mean(&outputs) * c.sell_ratio)
@@ -586,7 +628,8 @@ impl Data {
             situation: Rc::new(situation),
             ..Context::default()
         };
-        let core = truthy_string(c.country) && c.country == c.core_country;
+        // A core region of the owner's country, whoever holds it now.
+        let core = truthy_string(self.owner_country) && c.core_country == self.owner_country;
         let bonus = if employees.is_empty() {
             self.management_pct + c.manager_pct + if core { 5.0 } else { 0.0 }
         } else {
@@ -595,7 +638,7 @@ impl Data {
         Join {
             context,
             bonus: bonus / 100.0,
-            happiness_loss: (!losses.is_empty()).then(|| js_round(mean(&losses))),
+            happiness_loss: (!losses.is_empty()).then(|| mean(&losses)),
         }
     }
 
@@ -636,9 +679,7 @@ fn setting_of(join: Join) -> Setting {
     Setting {
         context: join.context,
         bonus: or(join.bonus, 0.0),
-        happiness_loss: join.happiness_loss.map_or(RulesEmployee::default().happiness_loss, |v| {
-            or(v, RulesEmployee::default().happiness_loss)
-        }),
+        happiness_loss: join.happiness_loss.map_or(0.0, |v| or(v, 0.0)),
     }
 }
 
@@ -912,6 +953,7 @@ impl Session {
         let energy = options.energy_value.unwrap_or(Energy::Number(0.0));
         let m = &data.members[employee];
         let mut context = data.context(c, m, &roster, at, None, energy.clone());
+        context.recruiter_value = data.recruiter_value(company, employee);
         if options.coworkers != Some(false) {
             let coworkers = c
                 .members
@@ -1155,7 +1197,10 @@ impl Session {
             .position(|&i| i == employee)
             .ok_or("The employee isn't in their company.")?;
         let energy = feed.energy_value.unwrap_or(Energy::Number(0.0));
-        let context = data.context(c, m, &roster, at, None, energy);
+        let context = Context {
+            recruiter_value: data.recruiter_value(company, employee),
+            ..data.context(c, m, &roster, at, None, energy)
+        };
         let e = RulesEmployee { potential_max: m.potential_max, ..m.employee.clone() };
         let left = m.potential_left;
         let training_value = feed.training_value.filter(|v| v.is_finite());

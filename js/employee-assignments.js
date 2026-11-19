@@ -3,6 +3,7 @@ const EmployeeAssignments = (() => {
   const EP = typeof module !== 'undefined' ? require('./employee-planner.js') : EmployeePlanner;
   const EC = typeof module !== 'undefined' ? require('./employee-core.js') : EmployeeCore;
   const EM = typeof module !== 'undefined' ? require('./employee-model.js') : EmployeeModel;
+  const Economy = typeof module !== 'undefined' ? require('./economy-core.js') : EconomyCore;
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const title = code => EC.TRAIT[code]?.name || code;
   const finite = value => Number.isFinite(value) ? value : null;
@@ -11,8 +12,17 @@ const EmployeeAssignments = (() => {
   // 'career' values changes until the last planned employee retires.
   const HORIZONS = ['career', '30', '14', '7'];
   const MAX_TOOLS = 100;
+  // Trainings a day's energy pays for, at 10 energy each: what the bar
+  // regenerates in 24 hours (set by the Energy skill), or a full bar when the
+  // rate isn't known. Null with no energy reading.
+  function dailyTrainings(team) {
+    const regen = team?.energyBar?.regen;
+    if (regen > 0) return Math.max(1, Math.floor(regen * 24 / 10));
+    return team?.energy ? Math.max(1, Math.floor(team.energy / 10)) : null;
+  }
   // The game shows a tool's capacity left as a percentage; a new tool lasts
-  // 500 working hours. Inputs are percentages, saved and planned as hours.
+  // 500 working hours (the model's CFG.toolDurability over
+  // CFG.toolWearPerHour). Inputs are percentages, saved and planned as hours.
   const TOOL_HOURS = 500;
   const toHours = pct => String(pct ?? '').trim() === '' ? '' : String(Number(pct) * TOOL_HOURS / 100);
   const toPct = hours => String(hours ?? '').trim() === '' ? '' : String(Math.round(Number(hours) / TOOL_HOURS * 1e4) / 100);
@@ -25,7 +35,7 @@ const EmployeeAssignments = (() => {
   // edit the saved settings in the browser console, then reload:
   //   k = Object.keys(localStorage).find(k => k.startsWith('tr-assignments-v1:'));
   //   localStorage[k] = JSON.stringify({ ...JSON.parse(localStorage[k]), minMax: true })
-  const defaults = () => ({ horizon: 'career', equippedHours: {}, pinned: [], seenEquipped: {}, gone: [], toolboxValue: 0, dailyTrainings: null, recruiting: [], minMax: false });
+  const defaults = () => ({ horizon: 'career', equippedHours: {}, pinned: [], seenEquipped: {}, gone: [], minMax: false });
 
   /* Saved settings are untrusted: rebuild them field by field and say what
    * was dropped, rather than failing later on a malformed value. */
@@ -144,6 +154,33 @@ const EmployeeAssignments = (() => {
   }
   // Remaining working days from the API, or age for manually supplied employees.
   const careerDays = employees => Math.min(47, Math.max(1, ...employees.map(EC.workingDays).filter(Number.isFinite).map(Math.ceil)));
+  // What one more toolbox is worth to a snapshot's workforce, in money (the
+  // model's toolboxValue). A snapshot the model can't read counts none: the
+  // plan made from it says what is wrong.
+  function toolboxValueOf(s) {
+    let h = null;
+    try {
+      h = new EM.api.Snapshot(s);
+      const value = EM.api.toolboxValue(h);
+      return value > 0 && Number.isFinite(value) ? value : 0;
+    } catch { return 0; } finally { h?.free(); }
+  }
+
+  // A set of candidates in one company setting, in PP: the best of 3, then
+  // of 4, 5 and 6 (a candidate more per Recruiter), each less what the slot
+  // earns at the rate a set of 3 gives it. One set, taken as dealt: rerolls
+  // and the next day's free set are not counted. Kept by setting, since
+  // companies share them and a snapshot is taken often.
+  const setValues = new Map();
+  function candidateSetValues(groups) {
+    const key = JSON.stringify(groups);
+    if (!setValues.has(key)) {
+      if (setValues.size >= 200) setValues.clear();
+      const first = EC.freshSetValue(groups, { slots: 3, rate: 'slot' });
+      setValues.set(key, [first.best, ...[4, 5, 6].map(slots => EC.freshSetValue(groups, { slots, rate: first.rate }).best)]);
+    }
+    return setValues.get(key);
+  }
 
   function snapshotOf(team, market, settings, now = Date.now()) {
     if (!team || !market?.ppValue) return { errors: ['Load your employees and product prices first.'] };
@@ -155,7 +192,7 @@ const EmployeeAssignments = (() => {
       if (!region?.country || !region?.initialCountry) out.push('its region did not load');
       if (!p) out.push('its product has no current price');
       if (!market.types?.[c.itemCode]) out.push('its product type is unknown');
-      if (!Number.isFinite(entry.incomeTax)) out.push('its income tax did not load');
+      if (!Number.isFinite(entry.incomeTax)) out.push('its employee tax did not load');
       return out;
     };
     const excluded = new Map();
@@ -167,15 +204,17 @@ const EmployeeAssignments = (() => {
       // A disabled company produces nothing: its employees can only move out.
       const disabled = !!c.disabledAt || active.some(e => e.companyDisabled);
       const bonus = known ? known.filter(x => ['management', 'manager', 'coreRegion'].includes(x.source)).reduce((n, x) => n + x.percent, 0) : disabled ? 0 : null;
-      // The happiness income tax takes, as an active employee reports it; the
-      // model's rule for the tax otherwise.
+      // The happiness employee tax takes, as an active employee reports it; the
       const taxed = active.flatMap(e => e.happinessBreakdown?.contributions || []).find(x => x.reason === 'incomeTax');
-      const taxLoss = taxed ? -taxed.delta : Number.isFinite(entry.incomeTax) ? EM.api.taxHappinessLoss(entry.incomeTax) : null;
+      // model's rule for the tax otherwise: the region's, or the owner's own
+      // country's when the region's didn't load.
+      const tax = Number.isFinite(entry.incomeTax) ? entry.incomeTax : team.homeIncomeTax;
+      const taxLoss = taxed ? -taxed.delta : Number.isFinite(tax) ? EM.api.taxHappinessLoss(tax) : null;
       const reasons = missing(entry, active);
       if (active.length && !known && !disabled) reasons.push('its production bonus did not load');
       if (reasons.length) excluded.set(c._id, reasons);
       return { id: c._id, name: c.name || c.itemCode, product: c.itemCode, type: market.types?.[c.itemCode], margin: p?.perPP, disabled,
-        engineDailyProd: market.engineLevels?.[c.activeUpgradeLevels?.automatedEngine]?.stats?.dailyProd || 0,
+        engineDailyProd: Economy.engineDailyProd(market.engineLevels, c.activeUpgradeLevels?.automatedEngine),
         engineBonus: entry.engineBonus || 0,
         bonus, tax: entry.incomeTax, taxLoss, country: region?.country, coreCountry: region?.initialCountry,
         storage: c.activeUpgradeLevels?.storage ?? 0, full: !!c.isFull, capacity: c.activeUpgradeLevels?.breakRoom ?? 1,
@@ -215,48 +254,63 @@ const EmployeeAssignments = (() => {
         observed: { luck: e.breakdown?.luck?.total, trainingsPerDay: e.trainingsPerDay, production: e.breakdown?.production?.total, responsibility: e.breakdown?.responsibility?.total,
           happiness: e.happinessBreakdown?.value, bonus: e.productionBonus?.total, output: e.estimate?.production }, equipped,
         // For the keep step and recruiting: happiness lost over the working
-        // life (rounded), the lasting losses a newcomer would share, a hand
+        // life, the lasting losses a newcomer would share, a hand
         // waiting for its card, a tool with capacity left.
-        lifeLoss: Math.round(lifeLoss(e, { now })), sharedLoss: lifeLoss(e, { lasting: true, shared: true, now }),
+        lifeLoss: lifeLoss(e, { now }), sharedLoss: lifeLoss(e, { lasting: true, shared: true, now }),
         pendingTraining: !!e.pendingTraining, hasTool: !!e.toolItem && e.toolItem.state > 0 };
     }));
     for (const c of companies) if (excluded.has(c.id)) c.excluded = `Not planned: ${excluded.get(c.id).join('; ')}.`;
     const tools = employees.flatMap(e => e.equipped ? [e.equipped] : []);
     for (const t of sparesFor(team, settings)) tools.push({ id: `spare:${t.id}`, name: `${cap(t.type)} (+${t.bonus}%)`, type: t.type, bonus: t.bonus, hours: t.hours });
     if (tools.length > MAX_TOOLS) errors.push(`Plan at most ${MAX_TOOLS} tools at a time, counting equipped and spare tools.`);
+    // A toolbox counts the same in the plan, on the Train, Keep and Hire tabs
+    // and in the career simulation: what it is worth over the working lives,
+    // whatever the planning window. A tool found inside a shorter window
+    // goes on working after it, as a training's value does.
+    const lives = careerDays(employees.filter(e => !excluded.has(e.company)));
+    // What a scrap sells for, when it is known: the floor under that value.
+    const scrap = market.scrapPrice > 0 ? { scrapPrice: market.scrapPrice } : {};
+    const toolboxValue = toolboxValueOf({ companies, employees, tools, days: lives, ...scrap });
+    // A day's trainings shared evenly among those who can train: everyone
+    // with potential left, unless their company is disabled. Each learner
+    // uses at most their own allowance (more with a Trainer coworker), so the
+    // share isn't capped here. Disabled companies' learners keep their
+    // training values for plans that move them out.
     const learners = employees.filter(e => e.potentialLeft > 0);
-    const dailyTrainings = settings.dailyTrainings ?? Math.floor((team.energy || 0) / 10);
-    const trainingQuota = learners.length ? dailyTrainings / learners.length : 0;
+    const training = learners.filter(e => !companies.find(c => c.id === e.company)?.disabled).length;
+    const trainingQuota = training ? (dailyTrainings(team) || 0) / training : 0;
     for (const e of learners) {
       const c = companies.find(c => c.id === e.company);
       // Only paid Production (EC.paidProduction) carries the wage; Rival, Mentor and coworkers' never does.
       const model = { ...EC.DEFAULT_EMPLOYEE, ...e, extraProduction: e.observed.production - e.production - e.traitProduction,
-        bonus: e.observed.bonus / 100, happiness: e.observed.happiness, specialization: 20,
+        bonus: e.observed.bonus / 100, happiness: e.observed.happiness, happinessLoss: e.lifeLoss, specialization: 20,
         wageExpectation: e.wage / (EC.paidProduction(e) / 4 * market.ppValue) };
-      const context = { sellRatio: c.margin / market.ppValue, toolboxValue: (settings.toolboxValue || 0) / market.ppValue, futureTraining: false };
+      const context = { sellRatio: c.margin / market.ppValue, toolboxValue: toolboxValue / market.ppValue, futureTraining: false };
       const subject = EC.subject(model, context);
       try {
         e.trainingValues = EC.RARITIES.map(r => Math.max(0, ...EM.NUMERIC_CARDS[r].map(card => EC.cardValue(subject, card, undefined, 0) ?? 0)))
           .map(value => value * market.ppValue);
       } finally { subject.free(); }
     }
-    for (const c of companies) if ((settings.recruiting || []).includes(c.id) && !c.excluded) {
-      const groups = [{ bonus: c.bonus / 100, happinessLoss: c.taxLoss,
-        ctx: { sellRatio: c.margin / market.ppValue, management: team.management || 0, futureTraining: false,
-          situation: { itemType: c.type, product: c.product, incomeTax: c.tax } } }];
-      const first = EC.freshSetValue(groups, { slots: 3, rate: 'slot' });
-      c.recruitmentValues = [first.best, ...[4, 5, 6].map(slots => EC.freshSetValue(groups, { slots, rate: first.rate }).best)].map(value => value * market.ppValue);
+    // What one set of candidates is worth to each planned company with 0 to
+    // 3 Recruiters. The model counts a set for each seat that opens: a seat
+    // empty now, and an employee's when they retire.
+    for (const c of companies) if (!c.excluded) {
+      c.recruitmentValues = c.disabled ? [0, 0, 0, 0] : candidateSetValues([{ bonus: c.bonus / 100, happinessLoss: c.taxLoss,
+        ctx: { sellRatio: c.margin / market.ppValue, toolboxValue: toolboxValue / market.ppValue, management: team.management || 0, futureTraining: false,
+          situation: { itemType: c.type, product: c.product, incomeTax: c.tax } } }]).map(value => value * market.ppValue);
     }
-    const days = settings.horizon === 'career' ? careerDays(employees.filter(e => !excluded.has(e.company))) : Number(settings.horizon);
+    const days = settings.horizon === 'career' ? lives : Number(settings.horizon);
     // Product switches need the switch's concrete priced;
     // without it the planner keeps every company on its product.
     const switches = market.concretePrice > 0 ? { market: { list: market.list, gameMargin: market.gameMargin || {}, types: market.types || {} },
       concretePrice: market.concretePrice, changeItemCost: market.changeItemCost ?? 5 } : undefined;
-    // The owner's Management bonus, as any of their employees gets it: what a company without employees gets.
-    const managementPct = Math.max(0, ...team.companies.flatMap(x => x.employees)
-      .map(x => (x.productionBonus?.contributions || []).find(c => c.source === 'management')?.percent || 0));
-    return { errors, snapshot: { companies, employees, tools, days, toolboxValue: settings.toolboxValue || 0, trainingQuota, management: team.management || 0, managementPct, minMax: settings.minMax,
-      ...(switches ? { switches } : {}) } };
+    // The owner's Management bonus and country, which set a company without
+    // employees' bonus (with its manager's and the core region's).
+    const managementPct = Economy.managementPct(team.managementPoints);
+    return { errors, snapshot: { companies, employees, tools, days, toolboxValue, trainingQuota, management: team.management || 0, managementPct,
+      ownerCountry: team.country || null, minMax: settings.minMax,
+      ...scrap, ...(switches ? { switches } : {}) } };
   }
 
   // --- Rendering ---
@@ -621,7 +675,7 @@ const EmployeeAssignments = (() => {
             <details class="tr-asg-box tr-asg-fold"><summary data-plan-pins-sum>${pinSummary(people)}</summary>
               <p class="tr-muted">Selected employees stay in their company. They can still get a tool.</p>
               <div class="tr-asg-pins">${people.map(({ e, company }) => `<button type="button" class="tr-asg-pin" data-plan-pin="${esc(e._id)}" aria-pressed="${settings.pinned.includes(e._id)}" title="${esc(companyName(company._id) || company.name || '')}">${productIcon(company.itemCode)}${esc(e.name)}</button>`).join('')}</div></details>
-            <details class="tr-more"><summary>What the comparison includes</summary><p class="tr-calc-sub">The planner scores whole company rosters: Craftsman on manufactured goods and weapons, Laborer on raw resources, Handy and Improviser, coworker traits, company bonuses and taxes, happiness, saved specialization, tenure and retirement. Moving an employee between your companies costs no happiness, but Creature of Habit loses 30 bonus points for three days. Company tenure restarts; the same product keeps its specialization, and another product restores that product's saved progress. Tools are a pool: when a tool runs out, its holder gets the best free compatible tool, and a retiring employee's tool passes on with its hours left. Tool hours go where they raise output most, so a plan may take a tool off someone to save its hours for a better use later. Spares replace only tools that ran out. Handoffs are assumed: a step notes the tool someone gets later, but they are not steps of their own. Prices are recent trades and every change takes effort, so a change is recommended only above a minimum gain: ${100 * EM.CHURN.priceUncertainty}% of the output whose value depends on prices comes off first (a swap between two products carries both products' output; a tool inside one company only its extra output), and what is left must reach ${100 * EM.CHURN.floorShare}% of the planned companies' profit over the horizon, ${EM.CHURN.recentFactor} times that for anyone moved in the last ${EM.CHURN.recentHours / 24} days. A disabled company's employees don't work, train or get paid there, so moving them out to a working company can pay. When the working companies are full, a swap can put one to work and leave the employee they replace idle in the disabled company; nobody else is moved into one.</p><p class="tr-calc-sub">Careers value every change until the last planned employee retires at ${EM.CFG.retireAge}, one year older per day worked or trained. A retired employee's place stays empty: hiring a replacement is not valued. A shorter window ignores everything after it, so it favours quick wins over moves that pay back later.</p><p class="tr-calc-sub">This is a bounded search for a better arrangement, not a guarantee of the best one. Each employee moves at most once. A company with a hidden or unknown trait, or whose current numbers the planner cannot reproduce, is left exactly as it is and is not part of the totals. Toolboxes use your entered value. Trainer and coworker Luck use a bounded training estimate and your daily budget. Recruiter is valued only for a planned candidate set. Earnings assume employees stay; quitting probabilities and future price changes are not modeled. Equipped tools can be reassigned to any compatible employee. Nothing is changed in the game.</p></details>
+            <details class="tr-more"><summary>What the comparison includes</summary><p class="tr-calc-sub">The planner scores whole company rosters: Craftsman on manufactured goods and weapons, Laborer on raw resources, Handy and Improviser, coworker traits, company bonuses and taxes, happiness, saved specialization, tenure and retirement. Moving an employee between your companies costs no happiness, but Creature of Habit loses 30 bonus points for three days. Company tenure restarts; the same product keeps its specialization, and another product restores that product's saved progress. Tools are a pool: when a tool runs out, its holder gets the best free compatible tool, and a retiring employee's tool passes on with its hours left. Tool hours go where they raise output most, so a plan may take a tool off someone to save its hours for a better use later. Spares replace only tools that ran out. Handoffs are assumed: a step notes the tool someone gets later, but they are not steps of their own. Prices are recent trades and every change takes effort, so a change is recommended only above a minimum gain: ${100 * EM.CHURN.priceUncertainty}% of the output whose value depends on prices comes off first (a swap between two products carries both products' output; a tool inside one company only its extra output), and what is left must reach ${100 * EM.CHURN.floorShare}% of the planned companies' profit over the horizon, ${EM.CHURN.recentFactor} times that for anyone moved in the last ${EM.CHURN.recentHours / 24} days. A disabled company's employees don't work, train or get paid there, so moving them out to a working company can pay. When the working companies are full, a swap can put one to work and leave the employee they replace idle in the disabled company; nobody else is moved into one.</p><p class="tr-calc-sub">Careers value every change until the last planned employee retires at ${EM.CFG.retireAge}, one year older per day worked or trained. A retired employee's place stays empty: hiring a replacement is not valued. A shorter window ignores everything after it, so it favours quick wins over moves that pay back later.</p><p class="tr-calc-sub">This is a bounded search for a better arrangement, not a guarantee of the best one. Each employee moves at most once. A company with a hidden or unknown trait, or whose current numbers the planner cannot reproduce, is left exactly as it is and is not part of the totals. Luck finds toolboxes while an employee works; Scavenger doubles them, and with the storage full only a Salvager finds any. A toolbox counts as what its tool would earn in your companies, or as what the tool's scraps sell for when that is more, the same for every planning window. Trainer and coworker Luck use a bounded training estimate and the trainings your energy pays for each day. Recruiter is valued only for a planned candidate set. Earnings assume employees stay; quitting probabilities and future price changes are not modeled. Equipped tools can be reassigned to any compatible employee. Nothing is changed in the game.</p></details>
           </div>
         </div>`;
       if (focus) root.querySelector(focus)?.focus();
@@ -1169,6 +1223,6 @@ const EmployeeAssignments = (() => {
     return { reset, request, reprioritize, cancel, get generation() { return generation; },
       dispose() { generation++; stopAll(); batches.clear(); } };
   }
-  return { mount, busyBar, sanitize, fieldErrors, snapshotOf, careerDays, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planCards };
+  return { mount, busyBar, sanitize, fieldErrors, snapshotOf, dailyTrainings, careerDays, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planCards };
 })();
 if (typeof module !== 'undefined') module.exports = EmployeeAssignments;

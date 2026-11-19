@@ -150,11 +150,12 @@ function basicCount(keys) {
  *
  *  Matches getMe, getMine and getMy* in any namespace, every
  *  employeeEvent procedure (getHistory only answers for the key's own
- *  employees), and the inventory procedures that answer for the key
- *  owner only.
+ *  employees), every userFavoriteGif procedure (the key owner's starred chat
+ *  GIFs), and the inventory procedures that answer for the key owner only.
+ *  The game refuses API keys on most other account calls itself.
  */
 const ACCOUNT_SCOPED = [
-  /\.get(?:Me|Mine|My)(?![a-z])/, /^employeeEvent\./,
+  /\.get(?:Me|Mine|My)(?![a-z])/, /^employeeEvent\./, /^userFavoriteGif\./,
   // Owner-scoped without the naming: they take no input and answer for the key.
   /^inventory\.(?:getManageableInventories(?:EntitiesIds)?|equippedItems)(?![a-z])/,
 ];

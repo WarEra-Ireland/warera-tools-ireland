@@ -20,6 +20,8 @@ const ClockInTool = (() => {
 
   const ci_trpc = (endpoint, input) => trpc(endpoint, input, { retry: true, timeoutMs: 20000, fresh: true });
   const money = n => `₿${n.toLocaleString(undefined, { maximumFractionDigits: 3 })}`;
+  // Hourly wages to 4 decimals, the precision of the rate per point the game takes.
+  const wage = n => `₿${n.toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 4 })}/h`;
 
   function timestamp(value) {
     const ms = value ? new Date(value).getTime() : NaN;
@@ -36,47 +38,19 @@ const ClockInTool = (() => {
     return `<span title="${escapeHtml(new Date(ms).toLocaleString())}">${ago}</span>`;
   }
 
+  // The username's player (the shared lookup). Throws when no player has
+  // that name.
   async function resolveUserId(username) {
-    const search = await ci_trpc('search.searchAnything', { searchText: username });
-    const candidateIds = search?.userIds || [];
-    if (!candidateIds.length) {
-      throw new Error(
-        `Couldn't find a user called "${username}". ` +
-        `Double-check the spelling, or try again in a moment — the search API sometimes returns nothing on a hiccup.`
-      );
-    }
-    steps.setStep(1, 'active', {
-      sub: `Verifying among ${candidateIds.length} match${candidateIds.length === 1 ? '' : 'es'}`,
-      count: `0/${Math.min(candidateIds.length, 10)}`,
+    const found = await lookupUsername(username, {
+      request: { timeoutMs: 20000, fresh: true },
+      onProgress: (done, total, matches) => steps.setStep(1, 'active', {
+        sub: `Verifying among ${matches} match${matches === 1 ? '' : 'es'}`, count: `${done}/${total}` }),
     });
-
-    const top = candidateIds.slice(0, 10);
-    const profiles = await trpcManyValues('user.getUserLite',
-      top.map(userId => ({ userId })),
-      { timeoutMs: 20000, onProgress: (done, total) => {
-        steps.setStep(1, 'active', { count: `${done}/${total}` });
-      } });
-    const known = profiles.filter(Boolean);
-    const normalise = s => (s || '').toLowerCase().trim();
-    const target = normalise(username);
-    const exact = known.find(u => normalise(u.username) === target);
-    if (exact) return { userId: exact._id, username: exact.username, country: exact.country, exact: true };
-
-    // Search succeeded but every profile lookup failed — almost
-    // certainly the user endpoint is having a moment. Don't fall
-    // back to an unverified candidate (we used to, and it caused
-    // misleading "wrong user" results during outages).
-    if (!known.length) {
-      throw new Error(
-        `Found possible matches for "${username}" but couldn't load any of their profiles. ` +
-        `The data server may be having issues — wait a few seconds and try again.`
-      );
+    if (!found.user) {
+      throw usernameLookupError(username, found, `Couldn't find a user called "${username}". ` +
+        'Double-check the spelling, or try again in a moment — the search API sometimes returns nothing on a hiccup.');
     }
-    const found = known.map(u => u.username).filter(Boolean);
-    throw new Error(
-      `No exact match for "${username}". Search returned: ` +
-      `${found.slice(0, 5).join(', ')}${found.length > 5 ? '…' : ''}`
-    );
+    return { userId: found.user._id, username: found.user.username, country: found.user.country };
   }
 
   async function analyse(username) {
@@ -140,17 +114,21 @@ const ClockInTool = (() => {
     return { label: 'Activity unknown', cls: 'warn' };
   }
 
+  // The game neither pays an inactive manager nor counts the missed hours
+  // as owed, so they stay out of the payroll. Unknown activity stays in.
   function renderProjection(rows) {
     const contracts = rows.map(r => r.manager).filter(Boolean);
     $projection.style.display = contracts.length ? '' : 'none';
     if (!contracts.length) return;
-    const known = contracts.filter(m => Number.isFinite(m.hourlyWage));
+    const inactive = contracts.filter(m => m.isInactive === true).length;
+    const paid = contracts.filter(m => m.isInactive !== true);
+    const known = paid.filter(m => Number.isFinite(m.hourlyWage));
     const hourly = known.reduce((sum, m) => sum + m.hourlyWage, 0);
-    const unknown = contracts.length - known.length;
+    const unknown = paid.length - known.length;
     $projection.innerHTML = `
       <div class="clockin-proj-head">
         <div class="clockin-proj-title">Manager payroll at current rates</div>
-        <div class="clockin-proj-hint">Hourly wages × hours for all listed contracts. Assumes rates and contracts stay the same. This is not a payment history.${unknown ? ` ${unknown} contract(s) have unknown wages and are excluded.` : ''}</div>
+        <div class="clockin-proj-hint">Hourly wages × hours for ${inactive ? `active managers (${inactive} inactive left out)` : 'the listed contracts'}. Assumes rates and contracts stay the same. This is not a payment history.${unknown ? ` ${unknown} contract(s) have unknown wages and are excluded.` : ''}</div>
       </div>
       <div class="clockin-proj-grid">${[3, 6, 24].map(hours => `
         <div class="clockin-proj-card">
@@ -187,14 +165,15 @@ const ClockInTool = (() => {
     $workers.innerHTML = shown.map(({ company, manager, profile }) => {
       const status = managerStatus(manager);
       const name = manager ? `<a href="${GAME_BASE}/user/${encodeURIComponent(manager.user)}" target="_blank" rel="noopener">${escapeHtml(profile?.username || `User ${manager.user.slice(-6)}`)}</a>` : 'No manager';
-      const wage = Number.isFinite(manager?.hourlyWage) ? `${money(manager.hourlyWage)}/h` : 'Wage unknown';
+      const pay = !Number.isFinite(manager?.hourlyWage) ? 'Wage unknown'
+        : manager.isInactive ? `${wage(manager.hourlyWage)} (unpaid)` : wage(manager.hourlyWage);
       return `<div class="clockin-worker-card">
         <div class="clockin-worker-head">
           <div class="clockin-worker-name">${name}</div>
           <a class="clockin-company" href="${GAME_BASE}/company/${encodeURIComponent(company._id)}" target="_blank" rel="noopener"><span class="clockin-company-name">${escapeHtml(company.name || 'Company')}</span></a>
           <div class="clockin-worker-meta">
             <span class="clockin-item"><span class="clockin-ago ${status.cls}">${status.label}</span></span>
-            ${manager ? `<span class="clockin-item">${wage}</span>
+            ${manager ? `<span class="clockin-item">${pay}</span>
               <span class="clockin-item">Bonus: <strong>${Number.isFinite(manager.productionBonusPercent) ? `+${manager.productionBonusPercent}%${manager.isInactive ? ' (inactive)' : ''}` : 'Unknown'}</strong></span>
               <span class="clockin-item">Last login: <strong>${dateHtml(profile?.dates?.lastConnectionAt, now)}</strong></span>
               <span class="clockin-item">Last manager care: <strong>${dateHtml(profile?.dates?.lastManagerCareAt, now)}</strong></span>

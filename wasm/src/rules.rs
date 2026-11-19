@@ -99,9 +99,27 @@ pub fn happiness_gain(n: f64, happiness: Option<f64>) -> f64 {
     if n > 0.0 { n.min(happiness_room(happiness)) } else { n }
 }
 
-/// `toolboxRate`.
+/// What an employee's toolbox chance counts for, as the projection finds
+/// toolboxes (`project::instant`): nothing with the storage full unless they
+/// are a Salvager, double for a Scavenger.
+fn toolbox_factor(e: &RulesEmployee, s: &Situation) -> f64 {
+    if s.storage_full && !e.holds(Trait::Salvager) {
+        0.0
+    } else if e.holds(Trait::Scavenger) {
+        2.0
+    } else {
+        1.0
+    }
+}
+/// What the toolboxes an employee's own Luck finds are worth, in PP an hour.
+pub fn hourly_loot(e: &RulesEmployee, ctx: &Context) -> f64 {
+    toolbox_rate(e.luck) * toolbox_factor(e, &ctx.situation) * ctx.toolbox_value
+}
+
+/// `toolboxRate`: the chance per worked hour of a toolbox, before Scavenger
+/// doubles it.
 pub fn toolbox_rate(luck: f64) -> f64 {
-    (luck.max(0.0) * CFG.toolbox_chance_per_luck).min(CFG.max_toolbox_chance_per_hour)
+    luck.max(0.0) * CFG.toolbox_chance_per_luck
 }
 
 /// Greedy/Modest, folded into the stored wage expectation.
@@ -137,7 +155,9 @@ fn hourly_gain(e: &RulesEmployee, c: &Card, ctx: &Context) -> Option<f64> {
                 points_per_hour(e) * sell_ratio * extra * 0.01
             }
             Some(Stat::Luck) => {
-                (toolbox_rate(e.luck + c.delta) - toolbox_rate(e.luck)) * ctx.toolbox_value
+                (toolbox_rate(e.luck + c.delta) - toolbox_rate(e.luck))
+                    * toolbox_factor(e, &ctx.situation)
+                    * ctx.toolbox_value
             }
             None => 0.0,
         },
@@ -548,6 +568,9 @@ struct TraitValuePass<'a> {
     paid: bool,
     paid_today: f64,
     male_coworkers: f64,
+    /// What a toolbox chance the trait adds counts for (`toolbox_factor`,
+    /// with the employee's other traits).
+    toolbox_factor: f64,
     arg: Option<Rc<str>>,
     age: f64,
     tenure_days: f64,
@@ -615,10 +638,12 @@ impl HourlyEffects for TraitValuePass<'_> {
     }
     fn luck(&mut self, delta: f64) -> f64 {
         let luck = self.employee.luck;
-        (toolbox_rate(luck + delta) - toolbox_rate(luck)) * self.context.toolbox_value
+        (toolbox_rate(luck + delta) - toolbox_rate(luck))
+            * self.toolbox_factor
+            * self.context.toolbox_value
     }
     fn toolboxes(&mut self, rate: f64) -> f64 {
-        rate * self.context.toolbox_value
+        rate * self.toolbox_factor * self.context.toolbox_value
     }
     fn wage(&mut self, factor: f64) -> f64 {
         -paid_points_per_hour(self.employee) * self.employee.wage_expectation * factor
@@ -807,6 +832,11 @@ pub fn trait_value(
         return TraitResult::flat(None, Note::None);
     };
     let rule = t.rule();
+    // Recruiter is worth what the context says the company's hiring makes
+    // it; 0 where no seat opens while the employee works.
+    if let (Trait::Recruiter, Some(value)) = (t, ctx.recruiter_value) {
+        return TraitResult::flat(Some(value), Note::None);
+    }
     if rule.priced == Priced::Unpriced {
         return TraitResult::flat(None, Note::Unpriced);
     }
@@ -846,6 +876,15 @@ pub fn trait_value(
     let arguments = trait_arguments(rule, arg, &situation, held);
     let male_coworkers = (situation.coworkers - situation.female_coworkers).max(0.0);
     let happiness_recipients = situation.coworkers;
+    let toolbox_factor = match t {
+        // Its rule is the full storage itself: Scavenger's doubling is left.
+        Trait::Salvager if others.holds(Trait::Scavenger) => 2.0,
+        Trait::Salvager => 1.0,
+        // The coworkers' Luck: their own traits aren't read here.
+        Trait::LuckyCharm | Trait::Jinx if situation.storage_full => 0.0,
+        Trait::LuckyCharm | Trait::Jinx => 1.0,
+        _ => toolbox_factor(&others, &situation),
+    };
     let mut x = TraitValuePass {
         employee: e,
         context: ctx,
@@ -860,6 +899,7 @@ pub fn trait_value(
         paid: crate::cfg::trait_production_paid() && !unpaid_production(t),
         paid_today: 0.0,
         male_coworkers,
+        toolbox_factor,
         arg: None,
         age: 0.0,
         tenure_days: 0.0,
@@ -1442,6 +1482,16 @@ pub fn future_luck_value(e: &RulesEmployee, delta: f64, ctx: &Context, memo: &Me
     total
 }
 
+/// Whether "Two new habits" can be priced without this trait: a positive
+/// trait that has no value here (Trainer, or Recruiter in a company whose
+/// hiring isn't known) can only add to the other trait's value.
+pub fn left_out_of_pair(code: &Code) -> bool {
+    code.known().is_some_and(|t| {
+        let rule = t.rule();
+        rule.priced == Priced::Unpriced && rule.polarity == Polarity::Positive
+    })
+}
+
 /// A trait card's value; None for a card that isn't one.
 fn trait_card_value(
     e: &RulesEmployee,
@@ -1487,10 +1537,15 @@ fn trait_card_value(
             }
         }
         Kind::HabitPair => {
-            let values: Vec<Option<f64>> =
-                c.codes.iter().flat_map(|cs| cs.iter()).map(gained).collect();
-            match values[..] {
-                [Some(a), Some(b)] => Some(a + b),
+            // With one trait priced and the other left out, the pair is
+            // worth at least the priced one.
+            let Some([a, b]) = c.codes.as_deref() else {
+                return Some(None);
+            };
+            match (gained(a), gained(b)) {
+                (Some(x), Some(y)) => Some(x + y),
+                (Some(x), None) if left_out_of_pair(b) => Some(x),
+                (None, Some(y)) if left_out_of_pair(a) => Some(y),
                 _ => None,
             }
         }
@@ -2372,6 +2427,134 @@ mod tests {
         assert_eq!(odds, [0.55, 0.25, 0.13, 0.05, 0.02]);
         let shifted = rarity_odds(10.0, 3.0);
         assert!((shifted.iter().sum::<f64>() - 1.0).abs() < 1e-12 && shifted[0] < 0.55);
+    }
+
+    /// An employee with Luck 4 and 10 days to work, holding `traits`.
+    fn lucky(traits: &[Trait]) -> RulesEmployee {
+        let held = |&t: &Trait| Held { code: Code::Known(t), arg: None };
+        RulesEmployee {
+            luck: 4.0,
+            age: CFG.retire_age - 10.0,
+            traits: Some(traits.iter().map(held).collect()),
+            ..RulesEmployee::default()
+        }
+    }
+    /// A context where a toolbox is worth 100 PP.
+    fn loot_context(storage_full: bool) -> Context {
+        Context {
+            toolbox_value: 100.0,
+            future_training: false,
+            situation: Rc::new(Situation { storage_full, ..Situation::default() }),
+            ..Context::default()
+        }
+    }
+    fn close(a: f64, b: f64) {
+        assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} is not {b}");
+    }
+
+    // A point of Luck finds 0.001 toolboxes an hour, as the projection
+    // counts them: double for a Scavenger, none with the storage full unless
+    // they are a Salvager.
+    #[test]
+    fn a_luck_drill_counts_the_toolboxes_it_finds() {
+        let card = Card::drill(Stat::Luck, 2.0);
+        let value = |e: &RulesEmployee, c: &Context| {
+            card_value(e, &card, c, 0.0, &Memo::default()).unwrap()
+        };
+        let (open, full) = (loot_context(false), loot_context(true));
+        let hours = hours_left(&lucky(&[]));
+        assert!(hours > 0.0);
+        close(value(&lucky(&[]), &open), 0.002 * 100.0 * hours);
+        close(value(&lucky(&[Trait::Scavenger]), &open), 0.004 * 100.0 * hours);
+        close(value(&lucky(&[]), &full), 0.0);
+        close(value(&lucky(&[Trait::Salvager]), &full), 0.002 * 100.0 * hours);
+        close(value(&lucky(&[]), &Context { toolbox_value: 0.0, ..open.clone() }), 0.0);
+        close(hourly_loot(&lucky(&[]), &open), 0.4);
+        close(hourly_loot(&lucky(&[Trait::Scavenger]), &open), 0.8);
+        close(hourly_loot(&lucky(&[Trait::Scavenger]), &full), 0.0);
+    }
+
+    // Two new habits with a positive trait the model doesn't price is worth
+    // the other trait; with two such traits, or a negative one, it has no
+    // value. Recruiter counts where the context knows the company's hiring.
+    #[test]
+    fn a_pair_counts_its_priced_trait_when_the_other_is_left_out() {
+        let (e, ctx) = (lucky(&[]), loot_context(false));
+        let pair = |codes: [Trait; 2]| {
+            let card = Card {
+                codes: Some(Rc::from(codes.map(Code::Known))),
+                ..Card::new(Kind::HabitPair)
+            };
+            trait_card_value(&e, &card, &ctx, None).unwrap()
+        };
+        let alone = |t: Trait| trait_value(&Code::Known(t), &e, &ctx, None, false).value.unwrap();
+        let (scavenger, salvager) = (alone(Trait::Scavenger), alone(Trait::Salvager));
+        assert!(scavenger != 0.0);
+        close(pair([Trait::Scavenger, Trait::Trainer]).unwrap(), scavenger);
+        close(pair([Trait::Trainer, Trait::Scavenger]).unwrap(), scavenger);
+        close(pair([Trait::Scavenger, Trait::Salvager]).unwrap(), scavenger + salvager);
+        assert!(pair([Trait::Recruiter, Trait::Trainer]).is_none());
+        assert!(pair([Trait::Scavenger, Trait::FlightRisk]).is_none());
+        // With the company's hiring known, Recruiter adds its value, 0 included.
+        let hiring = |value: f64, codes: [Trait; 2]| {
+            let ctx = Context { recruiter_value: Some(value), ..ctx.clone() };
+            let card = Card {
+                codes: Some(Rc::from(codes.map(Code::Known))),
+                ..Card::new(Kind::HabitPair)
+            };
+            trait_card_value(&e, &card, &ctx, None).unwrap()
+        };
+        close(hiring(40.0, [Trait::Scavenger, Trait::Recruiter]).unwrap(), scavenger + 40.0);
+        close(hiring(40.0, [Trait::Recruiter, Trait::Trainer]).unwrap(), 40.0);
+        close(hiring(0.0, [Trait::Recruiter, Trait::Scavenger]).unwrap(), scavenger);
+        close(hiring(0.0, [Trait::Recruiter, Trait::Trainer]).unwrap(), 0.0);
+    }
+
+    // Scavenger's loot against its -25 % output, and Salvager's with the
+    // storage full, each with the other trait counted.
+    #[test]
+    fn loot_traits_count_toolboxes_as_the_projection_does() {
+        let value = |t: Trait, e: &RulesEmployee, c: &Context| {
+            trait_value(&Code::Known(t), e, c, None, e.holds(t)).value.unwrap()
+        };
+        let (open, full) = (loot_context(false), loot_context(true));
+        let no_loot = |c: &Context| Context { toolbox_value: 0.0, ..c.clone() };
+        let days = working_days(&lucky(&[])).floor();
+        let loot = 0.004 * 100.0 * 24.0 * days;
+        // Scavenger: its toolboxes on top of the output it costs.
+        let cost = value(Trait::Scavenger, &lucky(&[]), &no_loot(&open));
+        assert!(cost < 0.0);
+        close(value(Trait::Scavenger, &lucky(&[]), &open), cost + loot);
+        close(value(Trait::Scavenger, &lucky(&[Trait::Scavenger]), &open), cost + loot);
+        let cost_full = value(Trait::Scavenger, &lucky(&[]), &no_loot(&full));
+        close(value(Trait::Scavenger, &lucky(&[]), &full), cost_full);
+        close(value(Trait::Scavenger, &lucky(&[Trait::Salvager]), &full), cost_full + loot);
+        // Salvager: nothing until the storage is full, then every toolbox.
+        close(value(Trait::Salvager, &lucky(&[]), &open), 0.0);
+        close(value(Trait::Salvager, &lucky(&[]), &full), loot);
+        close(value(Trait::Salvager, &lucky(&[Trait::Scavenger]), &full), 2.0 * loot);
+        // Gambler's 3 Luck are the holder's own; Lucky Charm's are a coworker's.
+        let gamble = value(Trait::Gambler, &lucky(&[]), &no_loot(&open));
+        close(value(Trait::Gambler, &lucky(&[]), &open), gamble + 0.75 * loot);
+        close(value(Trait::Gambler, &lucky(&[Trait::Scavenger]), &open), gamble + 1.5 * loot);
+        close(
+            value(Trait::Gambler, &lucky(&[]), &full),
+            value(Trait::Gambler, &lucky(&[]), &no_loot(&full)),
+        );
+        let team = Context {
+            situation: Rc::new(Situation { coworkers: 2.0, ..Situation::default() }),
+            ..open.clone()
+        };
+        close(value(Trait::LuckyCharm, &lucky(&[Trait::Scavenger]), &team), 2.0 * 0.75 * loot);
+        close(value(Trait::Jinx, &lucky(&[]), &team), -2.0 * 0.5 * loot);
+    }
+
+    #[test]
+    fn the_toolbox_chance_has_no_cap() {
+        assert_eq!(toolbox_rate(-3.0), 0.0);
+        // Luck 27 with Scavenger: 5.4 % an hour.
+        assert!((toolbox_rate(27.0) * 2.0 - 0.054).abs() < 1e-15);
+        assert!((toolbox_rate(1000.0) - 1.0).abs() < 1e-12);
     }
 
     #[test]

@@ -447,12 +447,28 @@ details.howto code {
   background: rgba(74, 222, 128, 0.12); color: var(--accent);
 }
 .badge.full { background: rgba(248, 113, 113, 0.12); color: var(--danger); }
+.badge.muted { background: var(--panel-2); color: var(--muted); }
+.badge + .badge { margin-left: 6px; }
+.badge.state { background: rgba(108, 176, 251, 0.14); color: var(--link); }
+.badge.merc { background: rgba(251, 191, 36, 0.14); color: var(--warn); }
 
 .mu-card .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; font-size: 12px; }
 .mu-card .stat { background: var(--panel-2); padding: 8px 10px; border-radius: 6px; }
 .mu-card .stat .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
 .mu-card .stat .v { font-weight: 600; margin-top: 2px; word-break: break-word; }
 .mu-card .stat .v.warn { color: var(--danger); }
+/* Unit league tiers, in the game's tier colours. */
+.mu-card .stat .v.league-bronze   { color: #d29a6c; }
+.mu-card .stat .v.league-silver   { color: var(--muted); }
+.mu-card .stat .v.league-gold     { color: #fbbf24; }
+.mu-card .stat .v.league-platinum { color: #34d399; }
+.mu-card .stat .v.league-diamond  { color: #60a5fa; }
+.mu-card .stat .v.league-master   { color: #c084fc; }
+html[data-theme="light"] .mu-card .stat .v.league-bronze   { color: #9a5b2c; }
+html[data-theme="light"] .mu-card .stat .v.league-gold     { color: #92400e; }
+html[data-theme="light"] .mu-card .stat .v.league-platinum { color: #047857; }
+html[data-theme="light"] .mu-card .stat .v.league-diamond  { color: #1d4ed8; }
+html[data-theme="light"] .mu-card .stat .v.league-master   { color: #7e22ce; }
 
 .members { font-size: 12px; }
 .members .m-head {
@@ -1807,13 +1823,9 @@ html[data-theme="light"] [data-cat="combat"]     { --stg-cat: #c2410c; }
 .wm-mini:hover .wm-mini-expand { opacity: 1; color: var(--link); }
 .wm-mini-chart { width: 100%; height: auto; display: block; touch-action: none; }
 /* ═══════════════════════════════════════════════════════════════════
- *  DAILY PROFIT (dp-) — merged from daily-profit.html
+ *  TABLES, FIELDS AND INCOME CARDS (dp-), shared by Top products,
+ *  Buddy Finder and the dashboard
  * ═══════════════════════════════════════════════════════════════════ */
-/* ═══════════════════════════════════════════════════════════════════
- *  DAILY PROFIT — tool-specific styles (dp- prefix). Drop-in
- *  <section class="view" data-view="profit"> for index.html on merge.
- * ═══════════════════════════════════════════════════════════════════ */
-#dp-stats-card.hidden, #dp-table-card.hidden { display: none; }
 /* Shared section help. Use sectionHelp() from js/section-help.js. */
 .section-help-card { position: relative; }
 .section-help-card > .section-help { position: absolute; top: 10px; right: 10px; }
@@ -1934,7 +1946,6 @@ html[data-theme="light"] [data-cat="combat"]     { --stg-cat: #c2410c; }
   font-variant-numeric: tabular-nums; width: 140px;
 }
 .dp-field .dp-suffix { font-size: 12px; color: var(--muted); }
-.dp-select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; font-size: 13px; font-family: inherit; }
 
 /* Income summary cards */
 .dp-income { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 14px; }
@@ -1953,35 +1964,15 @@ html[data-theme="light"] [data-cat="combat"]     { --stg-cat: #c2410c; }
 .dp-inc.total .dp-inc-val { color: var(--accent); }
 .dp-inc.total.dp-inc-deduct { border-color: rgba(248,113,113,.35); }
 .dp-inc.total.dp-inc-deduct .dp-inc-val { color: var(--danger); }
-.dp-inc-chk { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-.dp-inc-chk input { accent-color: var(--accent); cursor: pointer; margin: 0; flex: none; }
-.dp-inc-off { opacity: .55; }
-.dp-inc-off .dp-inc-val { color: var(--muted); }
-.dp-cases-in, .dp-moves-in {
-  width: 64px; background: var(--bg); color: var(--text);
-  border: 1px solid var(--border); border-radius: 5px;
-  padding: 2px 6px; font-size: 12px; font-family: inherit;
-  font-variant-numeric: tabular-nums; margin-right: 2px;
-}
 .dp-inc-deduct .dp-inc-val { color: var(--danger); }
 
-/* Throughput trio (Engine / Staff / Total): equal widths, no spinners, and a
-   clean read-only "result" look for the disabled total so they harmonise. */
-#dp-engines, #dp-staff, #dp-tp-total { width: 150px; }
-#dp-tp-total {
-  color: var(--accent); -webkit-text-fill-color: var(--accent);
-  font-weight: 600; opacity: 1; cursor: default; background: var(--panel-2);
-}
+/* Number fields without spinners. */
 .dp-field input[type=number]::-webkit-outer-spin-button,
 .dp-field input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .dp-field input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 
 /* "How to use" intro: a collapsible details (reuses details.howto), sitting at
-   the very top so it needs no top margin; Adro credit line at the foot. */
-.dp-howto { margin-top: 0; margin-bottom: 16px; }
-.dp-howto strong { color: var(--text); }
-.dp-howto .dp-credit { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 12px; }
-.dp-howto .dp-credit strong { color: var(--accent); }
+   the very top so it needs no top margin; credit line at the foot. */
 .sc-howto { margin-top: 0; margin-bottom: 16px; }
 .sc-howto strong { color: var(--text); }
 .sc-howto .sc-credit { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 12px; }
@@ -2002,65 +1993,12 @@ table.dp-table tbody tr.dp-owned:hover { background: rgba(74,222,128,.1); }
 .dp-cat { font-size: 12px; color: var(--muted); }
 .dp-pill { display: inline-block; font-size: 12px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
 .dp-pill.product { border-color: rgba(96,165,250,.4); color: var(--link); }
-.dp-netpp { font-weight: 700; color: var(--text); }
-.dp-netpp.neg { color: var(--danger); }
-.dp-bonus { color: var(--accent); }
-.dp-tax { color: var(--muted); font-weight: 400; }
-.dp-dep { color: var(--warn); white-space: nowrap; font-size: 12px; }
 .dp-muted { color: var(--muted); }
-.dp-actual { color: var(--accent); font-weight: 600; }
-.dp-na { color: var(--faint); }
-.dp-note { font-size: 12px; color: var(--muted); margin: 12px 0 0; line-height: 1.5; }
-.dp-note code { background: var(--panel-2); padding: 1px 5px; border-radius: 3px; font-family: ui-monospace, monospace; font-size: 12px; }
 
-/* Daily Profit — employee profitability panel */
-.dp-emp-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
-.dp-emp {
-  display: flex; align-items: center; gap: 14px;
-  background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
-  padding: 9px 13px;
-}
-.dp-emp-bad { border-color: rgba(248,113,113,.45); background: rgba(248,113,113,.07); }
-.dp-emp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.dp-emp-name { font-weight: 600; color: var(--text); }
-.dp-emp-co { font-size: 12px; color: var(--muted); }
-.dp-emp-be { font-size: 12px; color: var(--muted); margin-top: 1px; }
-.dp-emp-be strong { color: var(--text); font-variant-numeric: tabular-nums; }
-.dp-emp-fld { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
-.dp-fid-in, .dp-wage-in {
-  background: var(--bg); color: var(--text);
-  border: 1px solid var(--border); border-radius: 5px;
-  padding: 3px 6px; font-size: 13px; font-family: inherit; font-variant-numeric: tabular-nums;
-}
-.dp-fid-in { width: 52px; }
-.dp-wage-in { width: 74px; }
-.dp-emp-adj { font-size: 12px; color: var(--muted); white-space: nowrap; min-width: 70px; text-align: right; }
-.dp-emp-adj strong { color: var(--text); font-variant-numeric: tabular-nums; }
-.dp-emp-net { min-width: 92px; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
-.dp-emp-gain { color: var(--accent); }
-.dp-emp-loss { color: var(--danger); }
-.dp-emp-badcount { color: var(--danger); }
-@media (max-width: 560px) {
-  .dp-emp { flex-wrap: wrap; gap: 8px 12px; }
-  .dp-emp-main { flex: 1 1 100%; }
-}
-
-/* Daily Profit — companies table totals row */
-table.dp-table tr.dp-comp-total td { border-top: 2px solid var(--border); font-weight: 600; }
-
-/* Daily Profit — buddy chip in the employee panel */
-.dp-emp-buddy { font-size: 12px; color: var(--accent); border: 1px solid rgba(74,222,128,.4); border-radius: 999px; padding: 0 6px; margin-left: 6px; white-space: nowrap; }
-
-/* Daily Profit (dev) — sortable headers + profitable-worker indicator */
+/* Sortable headers */
 table.dp-table th.dp-sortable { cursor: pointer; user-select: none; }
 table.dp-table th.dp-sortable:hover { color: var(--text); }
 table.dp-table th.dp-sortable .dp-sort-arrow { margin-left: 3px; opacity: .7; }
-.dp-lowwage-good { color: var(--accent); font-weight: 600; }
-.dp-lowwage-warn { color: var(--warn); font-weight: 600; }
-.dp-lowwage-bad { color: var(--danger); font-weight: 600; }
-.dp-profit-yes { color: var(--accent); }
-.dp-profit-warn { color: var(--warn); }
-.dp-profit-no { color: var(--danger); }
 
 /* ═══════════════════════════════════════════════════════════════════
  *  MY DASHBOARD (#dashboard) — detailed cards in draggable columns
@@ -2171,15 +2109,7 @@ table.dp-table th.dp-sortable .dp-sort-arrow { margin-left: 3px; opacity: .7; }
 .dash-verdict.move { color: var(--warn); }
 .dash-verdict.move b { margin-left: 6px; color: var(--text); }
 
-/* Daily-profit income rows. */
-.dash-inc-list { margin-top: 12px; }
-.dash-inc { display: grid; grid-template-columns: 1fr auto; gap: 0 12px; align-items: baseline; padding: 7px 0; border-top: 1px solid var(--border); }
-.dash-inc:first-child { border-top: none; }
-.dash-inc-l { font-size: 13px; }
-.dash-inc-v { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.dash-inc-s { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
-
-/* Daily-profit top products. */
+/* Top products. */
 .dash-top { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 .dash-top-h { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
 .dash-top-h span { font-weight: 500; letter-spacing: 0; text-transform: none; margin-left: 4px; }
@@ -2454,149 +2384,44 @@ table.rs-table {
 .rs-country-opt:hover { background: var(--panel-2); }
 .rs-country-flag { font-size: 15px; }
 
-/* Irish Factory Tax (#tax) CSS moved into tax-payload.js — the tool is
- * now password-gated (see js/irish-tax.js), so its styling ships inside
- * the encrypted payload rather than here. */
-
-/* ═══════════════════════════════════════════════════════════════════
- *  SKILL POINT ADVISOR (spa-)
- *  Pure client-side calculator — no trpc calls. Styled to match the
- *  dp-* assumption fields and tax-* result cards already in use.
- * ═══════════════════════════════════════════════════════════════════ */
+/* --- Skill Point Advisor (spa-) --- */
+.spa-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 12px; }
+.spa-mode {
+  padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border-strong);
+  background: var(--panel); color: var(--text); font: inherit; font-size: 14px; cursor: pointer;
+}
+.spa-mode.active { background: var(--accent-dim); border-color: var(--accent); color: var(--text); font-weight: 600; }
+.spa-floor { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.spa-floor input {
+  width: 100px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-strong);
+  background: var(--panel); color: var(--text); font: inherit; font-size: 14px;
+}
 .spa-card {
   background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-  padding: 16px 18px; margin-bottom: 16px;
+  padding: 14px 16px; margin-bottom: 12px;
 }
-.spa-card h3 { margin: 0 0 12px; font-size: 15px; font-weight: 600; color: var(--text); }
-
-.spa-stats-card { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; }
-.spa-stats-inputs { flex: 0 0 auto; }
-.spa-current-alloc { flex: 1 1 0; min-width: 220px; padding-left: 24px; border-left: 1px solid var(--border); }
-.spa-current-alloc.hidden { display: none; }
-.spa-sp-remaining { font-size: 12px; color: var(--muted); margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); line-height: 1.5; }
-.spa-sp-remaining.hidden { display: none; }
-.spa-remain-count { font-weight: 600; color: var(--text); }
-
-.spa-assump { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: flex-start; }
-.spa-field { display: flex; flex-direction: column; gap: 4px; }
-.spa-field label { font-size: 12px; color: var(--muted); white-space: nowrap; }
-.spa-field input {
-  background: var(--bg); color: var(--text); border: 1px solid var(--border);
-  border-radius: 6px; padding: 7px 10px; font-size: 14px; font-family: inherit;
-  font-variant-numeric: tabular-nums; width: 140px;
-}
-.spa-field input:focus { border-color: var(--focus); }
-.spa-field input[type=number]::-webkit-outer-spin-button,
-.spa-field input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-.spa-field input[type=number] { -moz-appearance: textfield; appearance: textfield; }
-.spa-suffix { font-size: 12px; color: var(--muted); margin-top: 2px; }
-
-.spa-error {
-  margin-top: 12px; padding: 10px 12px;
-  background: rgba(248,113,113,.08); border: 1px solid rgba(248,113,113,.3);
-  border-radius: 6px; color: var(--danger); font-size: 13px; line-height: 1.5;
-}
-.spa-error.hidden { display: none; }
-
-/* Two result cards side by side on desktop, stacked on mobile.
-   Flexbox rather than grid — equally correct for a simple even 2-column
-   split, and verified to render correctly across more tooling. */
-.spa-results {
-  display: flex; gap: 14px;
-  margin-bottom: 16px;
-}
-.spa-results > .spa-result-card { flex: 1 1 0; min-width: 0; }
-.spa-result-card {
-  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-  padding: 16px 18px;
-}
-.spa-result-card.spa-optimal { border-color: rgba(74,222,128,.35); }
-.spa-result-card.spa-noresets { border-color: rgba(96,165,250,.35); }
-
-.spa-result-label { font-size: 14px; font-weight: 600; color: var(--text); }
-.spa-result-sub { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
-
-.spa-build-row {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 8px;
-  margin-top: 14px;
-}
-.spa-build-chip {
-  display: flex; flex-direction: column; gap: 2px;
-  background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
-  padding: 8px 10px; min-width: 0;
-}
-.spa-build-chip .k {
-  font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em;
-  display: flex; align-items: center; gap: 4px;
-  word-break: break-word; overflow-wrap: break-word; line-height: 1.3;
-}
-.spa-build-chip .v {
-  font-size: 17px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums;
-}
-.spa-build-chip .v small { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 4px; }
-
-.spa-leftover { font-size: 12px; color: var(--muted); margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
-
-.spa-noresets-empty {
-  margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
-  font-size: 12px; color: var(--muted); line-height: 1.5;
-}
-.spa-noresets-empty.hidden { display: none; }
-
-/* Lookup status — shown briefly while auto-populating from a profile lookup.
-   Same info/success/error pattern as .bf-inline-status, scoped under spa- so
-   it doesn't collide if both happen to be visible on the same shell page. */
-.spa-lookup-status {
-  padding: 8px 12px; border-radius: 6px;
-  font-size: 12px; line-height: 1.5; margin-top: 10px;
-}
-.spa-lookup-status.hidden { display: none; }
-.spa-lookup-status.info {
-  background: rgba(96, 165, 250, 0.08); border: 1px solid rgba(96, 165, 250, 0.25); color: var(--link);
-}
-.spa-lookup-status.success {
-  background: rgba(74, 222, 128, 0.10); border: 1px solid rgba(74, 222, 128, 0.30); color: var(--accent);
-}
-.spa-lookup-status.error {
-  background: rgba(248, 113, 113, 0.08); border: 1px solid rgba(248, 113, 113, 0.25); color: var(--danger);
-}
-.spa-lookup-status strong { color: inherit; font-weight: 600; }
-
-/* Hide eco-only fields in war mode */
-.spa-field-hidden { display: none; }
-
-/* Build type toggle */
-.spa-build-type-field { margin-top: 2px; }
-.spa-build-toggle { display: flex; gap: 8px; margin-top: 2px; }
-.spa-toggle-opt {
-  display: flex; align-items: center; gap: 5px;
-  font-size: 13px; color: var(--text); cursor: pointer;
-  padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border);
-  transition: border-color .15s, background .15s;
-}
-.spa-toggle-opt:has(input:checked) {
-  border-color: rgba(96,165,250,.6); background: rgba(96,165,250,.08);
-}
-.spa-toggle-opt input { margin: 0; cursor: pointer; }
-
-/* War build card */
-.spa-result-card.spa-war { border-color: rgba(251,146,60,.35); }
-.spa-result-card.hidden { display: none; }
-.spa-war-empty { font-size: 12px; color: var(--muted); margin-top: 10px; }
-.spa-war-empty.hidden { display: none; }
-
-@media (max-width: 720px) {
-  .spa-results { flex-direction: column; }
-  .spa-stats-card { flex-direction: column; gap: 16px; }
-  .spa-current-alloc { padding-left: 0; border-left: none; border-top: 1px solid var(--border); padding-top: 16px; }
-  .spa-assump { gap: 10px 16px; }
-  .spa-field input { width: 80px; }
-  .spa-build-row { grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 6px; }
-  .spa-build-chip { padding: 6px 8px; }
-  .spa-build-chip .k { font-size: 9.5px; }
-  .spa-build-chip .v { font-size: 15px; }
-  .spa-toggle-opt { font-size: 12px; padding: 4px 8px; }
-  .spa-result-card { padding: 14px; }
+.spa-card h3 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.spa-head { font-size: 20px; font-weight: 700; margin: 6px 0 2px; font-variant-numeric: tabular-nums; }
+.spa-sub { color: var(--muted); font-size: 13px; line-height: 1.5; margin-top: 2px; }
+.spa-sub a { color: var(--link); }
+.spa-tip { margin-top: 8px; padding: 8px 10px; border-left: 3px solid var(--warn); background: var(--panel-2); border-radius: 4px; font-size: 13px; line-height: 1.5; }
+.spa-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.spa-chip { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; font-size: 13px; white-space: nowrap; }
+.spa-chip b { color: var(--accent); }
+.spa-tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+.spa-tag-warn { color: var(--warn); border-color: var(--warn); }
+.spa-table-wrap { overflow-x: auto; }
+.spa-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 14px; }
+.spa-table th, .spa-table td { text-align: left; padding: 6px; border-top: 1px solid var(--border); vertical-align: middle; }
+.spa-table th { color: var(--muted); font-weight: 500; font-size: 12px; }
+.spa-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.spa-table tr.spa-best td { color: var(--accent); font-weight: 600; }
+.spa-table tr.spa-off td { color: var(--faint); }
+.spa-table td .spa-chips { margin: 0; }
+@media (max-width: 600px) {
+  .spa-head { font-size: 18px; }
+  .spa-table { font-size: 13px; }
+  .spa-table th, .spa-table td { padding: 5px 4px; }
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -2681,11 +2506,14 @@ table.rs-table {
   display: flex; gap: 16px; align-items: center; justify-content: space-between;
   margin: 18px 0 10px;
 }
-.idd-toggle {
+.idd-toggle, .mu-toggle {
   display: inline-flex; align-items: center; gap: 7px;
   color: var(--muted); font-size: 12px; cursor: pointer; user-select: none;
 }
-.idd-toggle input { margin: 0; }
+.idd-toggle input, .mu-toggle input { margin: 0; }
+.mu-types { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.mu-types-label { color: var(--muted); font-size: 12px; }
+.mu-types .mu-toggle { white-space: nowrap; }
 .idd-table-wrap {
   overflow-x: auto; background: var(--panel);
   border: 1px solid var(--border); border-radius: 8px;
@@ -2839,32 +2667,6 @@ table.rs-table {
   .sc-breakdown { display: grid; grid-template-columns: 1fr; }
   .sc-op { display: none; }
   .sc-card select { width: 100%; }
-}
-
-/* Daily Profit — inline "reset to market" link beside the wage override */
-.dp-linkbtn { background: none; border: 0; padding: 0 0 0 4px; font: inherit; font-size: 12px;
-              color: var(--accent); cursor: pointer; text-decoration: underline; }
-.dp-linkbtn:hover { filter: brightness(1.15); }
-.dp-linkbtn.dp-hide { display: none; }
-
-/* ── v0.27 pause (see V027_PAUSED in js/shared.js) ───────────────── */
-.view.is-paused > :not(.v027-paused) { display: none; }
-.v027-paused {
-  max-width: 640px; margin: 32px auto;
-  padding: 20px 24px;
-  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-}
-.v027-paused h2 { margin: 0 0 8px; font-size: 18px; color: var(--warn); }
-.v027-paused p { margin: 0 0 12px; color: var(--muted); font-size: 14px; line-height: 1.6; }
-.v027-paused .btn-primary { margin-top: 4px; }
-.tool-card.is-paused, .stg-tab.is-paused { opacity: 0.55; }
-.tool-card.is-paused:hover { opacity: 0.8; }
-@media (prefers-contrast: more) { .tool-card.is-paused, .stg-tab.is-paused, .tool-card.is-paused:hover { opacity: 1; } }
-.v027-pill {
-  display: inline-block; vertical-align: middle;
-  margin-left: 6px; padding: 1px 8px;
-  border: 1px solid var(--warn); border-radius: 999px;
-  color: var(--warn); font-size: 12px; font-weight: 500;
 }
 
 /* ── Employee Training (#training) ───────────────────────────────── */
@@ -3706,8 +3508,12 @@ html[data-theme="light"] #site-footer { --footer-former-1: #8995a5; --footer-for
 .fb-setup-fields label { width: 132px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
 .fb-setup-fields input[type="number"] { width: 110px; font-size: 15px; padding: 5px 8px; font-variant-numeric: tabular-nums; }
 .fb-setup-fields select { font-size: 13px; padding: 6px 8px; }
-/* The battle's four fields as two columns at every width, never three and one. */
+/* The battle's fields as two columns at every width, never three and one; the unit type spans both. */
 .fb-setup-grid { display: grid; grid-template-columns: repeat(2, 132px); }
+.fb-setup-fields label.fb-unit-type { grid-column: 1 / -1; width: auto; }
+.fb-setup-fields .fb-unit-type select { width: 280px; max-width: 100%; }
+.fb-field-hint { font-size: 11px; line-height: 1.35; color: var(--muted); }
+.fb-field-hint:empty { display: none; }
 .fb-setup-card .fb-controls { margin: 10px 0 0; }
 .fb-setup-card .fb-note { font-size: 12px; margin: 8px 0 0; }
 .fb-setup-active { grid-column: 1 / -1; margin: 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }

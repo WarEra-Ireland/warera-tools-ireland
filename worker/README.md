@@ -20,12 +20,15 @@ exceptions, both refused before a key is picked:
 - **Mutations** (anything but GET/HEAD) get a 405. They would act on the
   accounts that own the pooled keys.
 - **Account-scoped procedures** get a 403: `getMe`, `getMine` and `getMy*` in any
-  namespace (`employee.getMyEmployees`, `manager.getMyJob`…) and all of
-  `employeeEvent.*`. They answer for whoever owns the key, so through the pool
-  they'd leak the key owners' data, a different account per request. Tools that
-  need a player's own data (the training page's events view) call
-  `api2.warera.io` straight from the browser with the player's key, which the
-  game API allows cross-origin.
+  namespace (`employee.getMyEmployees`, `manager.getMyJob`…), all of
+  `employeeEvent.*` and `userFavoriteGif.*`, and the inventory calls that take
+  no input (`inventory.getManageableInventories`, `…EntitiesIds`,
+  `inventory.equippedItems`). They answer for whoever owns the key, so through
+  the pool they'd leak the key owners' data, a different account per request.
+  The game itself refuses API keys on most other account calls ("API tokens
+  cannot access this endpoint"). Tools that need a player's own data (the
+  training page's events view) call `api2.warera.io` straight from the browser
+  with the player's key, which the game API allows cross-origin.
 `shared.js` reads tRPC's own error envelope and keys its retry
 logic off the HTTP status, so rewriting it would break it.
 
@@ -85,7 +88,7 @@ Most read endpoints are public - `country.getAllCountries`, `country.getCountryB
 and `search.searchAnything` all answer unauthenticated. The rest return
 `{"error":{"message":"API token required","code":-32001}}` with HTTP 401.
 Known token-gated endpoints in use here: `transaction.getPaginatedTransactions`
-(wealth/tax logs). `worker.getWorkers` (clock-in wages) was removed in v0.27
+(the wealth log). `worker.getWorkers` (clock-in wages) was removed in v0.27
 and now returns 404. The new `work.getStatsByCompany` / `work.getStatsByUserId`
 are token-gated but readable. At the v0.27 launch the employee endpoints refused tokens
 with 403 "API tokens cannot access this endpoint"; on 2026-10-27 they were opened
@@ -124,8 +127,8 @@ NEW="https://your-new-worker.workers.dev"
 grep -rl "$OLD" --include='*.js' --include='*.py' . | xargs sed -i "s|$OLD|$NEW|g"
 ```
 
-That covers `js/shared.js` (`API_BASE`) and the two log scripts
-(`wealth_log.py`, `tax_log.py`).
+That covers `js/shared.js` (`API_BASE`) and the wealth log script
+(`wealth_log.py`).
 
 ## Local development
 

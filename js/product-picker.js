@@ -2,8 +2,8 @@
  *  TOP PRODUCTS
  *
  *  What each company earns now, and what it would earn making something
- *  else. Built for v0.27, laid out like the old
- *  Daily Profit tool: projected income, profit by product, your companies.
+ *  else. Built for v0.27: projected income, profit by product, your
+ *  companies.
  *
  *  Output comes from three sources, all in production points (PP):
  *
@@ -59,33 +59,9 @@ const ProductPickerTool = (() => {
   const PRICE_SAMPLE_TRADES = 100;
   const PRICE_MAX_AGE_MS = 24 * 3600 * 1000;
   const CHANGE_ITEM_COST_FALLBACK = 5;
-  const MGMT_PCT_PER_POINT = 2;
   const CORE_REGION_PCT = 5;
   const WAGE_EXPECTATION_MIN = 70;
   const WAGE_EXPECTATION_MAX = 130;
-
-  const ITEMS = {
-    cookedFish: { name: 'Cooked Fish',      file: 'cookedFish.png', fb: '🍣' },
-    steak:      { name: 'Steak',            file: 'steak.png',      fb: '🥩' },
-    bread:      { name: 'Bread',            file: 'bread.png',      fb: '🍞' },
-    fish:       { name: 'Fish',             file: 'fish.png',       fb: '🐟' },
-    livestock:  { name: 'Livestock',        file: 'livestock.png',  fb: '🐄' },
-    grain:      { name: 'Grain',            file: 'grain.png',      fb: '🌾' },
-    cocain:     { name: 'Pill',             file: 'cocain.png',     fb: '💊' },
-    coca:       { name: 'Mysterious Plant', file: 'coca.png',       fb: '🌿' },
-    heavyAmmo:  { name: 'Heavy Ammo',       file: 'heavyAmmo.png',  fb: '💥' },
-    ammo:       { name: 'Ammo',             file: 'ammo.png',       fb: '🔫' },
-    lightAmmo:  { name: 'Light Ammo',       file: 'lightAmmo.png',  fb: '•' },
-    lead:       { name: 'Lead',             file: 'lead.png',       fb: '⚫' },
-    steel:      { name: 'Steel',            file: 'steel.png',      fb: '🏗️' },
-    iron:       { name: 'Iron',             file: 'iron.png',       fb: '⛓️' },
-    concrete:   { name: 'Concrete',         file: 'concrete.png',   fb: '🧱' },
-    limestone:  { name: 'Limestone',        file: 'limestone.png',  fb: '🪨' },
-    oil:        { name: 'Oil',              file: 'oil.png',        fb: '⛽' },
-    petroleum:  { name: 'Petroleum',        file: 'petroleum.png',  fb: '🛢️' },
-    paper:      { name: 'Paper',            file: 'paper.png',      fb: '📄' },
-    wood:       { name: 'Wood',             file: 'wood.png',       fb: '🪵' },
-  };
 
   const $username   = document.getElementById('pp-username');
   const $go         = document.getElementById('pp-go');
@@ -111,17 +87,6 @@ const ProductPickerTool = (() => {
   let companySort = { key: 'company', dir: 1 };
 
   const pp_trpc = (endpoint, input) => trpc(endpoint, input, { retry: true });
-
-  async function resolveUser(username) {
-    const needle = username.trim().toLowerCase();
-    const search = await pp_trpc('search.searchAnything', { searchText: username });
-    const ids = (search?.userIds || []).slice(0, 10);
-    if (!ids.length) throw new Error(`No user found matching "${username}"`);
-    const profiles = await trpcManyValues('user.getUserLite', ids.map(userId => ({ userId })));
-    const exact = profiles.find(u => u && typeof u.username === 'string' && u.username.toLowerCase() === needle);
-    if (!exact) throw new Error(`No exact match for "${username}"`);
-    return exact;
-  }
 
   /**
    * Volume-weighted average price per item over its latest trades, all
@@ -197,7 +162,7 @@ const ProductPickerTool = (() => {
     const managerUsers = await trpcManyValues('user.getUserLite', managerIds.map(userId => ({ userId })));
     const managerName = Object.fromEntries(managerIds.map((id, i) => [id, managerUsers[i]?.username]));
     const regionById = Object.fromEntries(regions.filter(Boolean).map(r => [r._id, r]));
-    // Each region's country, for income tax and the regional bonus (switch model only).
+    // Each region's country, for employee tax (switch model only).
     const countryIds = includeSpecialisations ? [...new Set(regions.filter(Boolean).map(r => r.country).filter(Boolean))] : [];
     const countries = await trpcManyValues('country.getCountryById', countryIds.map(countryId => ({ countryId })));
     const countryById = Object.fromEntries(countryIds.map((id, i) => [id, countries[i]]).filter(([, c]) => c));
@@ -210,7 +175,7 @@ const ProductPickerTool = (() => {
         company,
         region: regionById[company.region] || null,
         corePct: regionById[company.region]?.initialCountry === full.country ? CORE_REGION_PCT : 0,
-        aePP: aeLevels[company.activeUpgradeLevels?.automatedEngine]?.stats?.dailyProd || 0,
+        aePP: EconomyCore.engineDailyProd(aeLevels, company.activeUpgradeLevels?.automatedEngine),
         ...lastFullDay(stats),
         statsMissing: stats == null,
         employees: Array.isArray(rosters[i]) ? rosters[i] : null,
@@ -234,7 +199,7 @@ const ProductPickerTool = (() => {
     return {
       username: full.username, companies: rows, gameItems, codes, prices,
       taxes: country?.taxes || { income: 0, market: 0, manager: 0 },
-      mgmtPct: (full.skills?.management?.total || 0) * MGMT_PCT_PER_POINT,
+      mgmtPct: EconomyCore.managementPct(full.skills?.management?.total),
       ppValue: typeof ppValue === 'number' && ppValue > 0 ? ppValue : null,
       changeItemCost: gameConfig?.company?.changeItemCost ?? CHANGE_ITEM_COST_FALLBACK,
       statsNeedPremium,
@@ -242,15 +207,11 @@ const ProductPickerTool = (() => {
       selfWorkProduction: full.skills?.production?.total ?? null,
       selfWorkEnergyCost: gameConfig?.user?.energyCostPerAction ?? null,
       // What switchModel needs to build Employee Training's snapshot.
-      switchInputs: includeSpecialisations ? { userId: full._id, management: full.skills?.management, energy: full.skills?.energy?.total ?? null,
+      switchInputs: includeSpecialisations ? { userId: full._id, country: full.country || null, homeIncomeTax: country?.taxes?.income, management: full.skills?.management, energy: full.skills?.energy?.total ?? null,
         engineLevels: aeLevels, gameValues, countries: countryById } : null,
       switches: null,
     };
   }
-
-  // Training's management level from the skill record (as employee-training.js reads it).
-  const managementLevel = sk => !sk ? 0 : sk.total == null ? Math.max(0, sk.level || 0)
-    : Math.max(0, sk.total - ((sk.value ?? sk.total) - (sk.level ?? 0)));
 
   /**
    * Each company's best switch on the shared model:
@@ -271,14 +232,12 @@ const ProductPickerTool = (() => {
     if (!(concretePrice > 0)) return { reason: 'Concrete has no recent price, so a switch cannot be costed.' };
     const market = { ppValue: m.ppValue, list, types: Object.fromEntries(m.codes.map(c => [c, m.gameItems[c].type])), engineLevels: S.engineLevels,
       gameMargin: S.gameValues ? EC.gameMargins(m.gameItems, S.gameValues, m.ppValue) : {}, concretePrice, changeItemCost: m.changeItemCost };
-    const team = { userId: S.userId, username: m.username, management: managementLevel(S.management), energy: S.energy, toolLog,
-      companies: m.companies.map(c => {
-        const country = S.countries[c.region?.country] || null;
-        return { company: c.company, rosterMissing: !c.employees, region: c.region,
-          employees: (c.employees || []).filter(e => !e.leftAt).map(e => ({ ...e, traits: EC.currentTraits(e.traits) })),
-          engineBonus: (computeProductionBonus(country, c.region, c.company.itemCode)?.total || 0) / 100,
-          incomeTax: country?.taxes?.income };
-      }) };
+    // The user as far as the team reads it: no bar reading, so a day's
+    // trainings are a full bar's.
+    const user = { _id: S.userId, username: m.username, country: S.country, skills: { management: S.management, energy: { total: S.energy } } };
+    const team = EconomySnapshot.teamOf({ user, homeIncomeTax: S.homeIncomeTax, toolLog,
+      companies: m.companies.map(c => ({ company: c.company, employees: c.employees || null, region: c.region,
+        incomeTax: (S.countries[c.region?.country] || null)?.taxes?.income })) });
     let raw = null;
     try { raw = JSON.parse(localStorage.getItem(`tr-assignments-v1:${S.userId}`) || 'null'); } catch { /* storage blocked: defaults */ }
     const { errors, snapshot } = EA.snapshotOf(team, market, EA.sanitize(raw).settings, now);
@@ -290,18 +249,7 @@ const ProductPickerTool = (() => {
   }
 
   /** Sale price, input cost and margin per PP, or null. */
-  function margin(m, code) {
-    const it = m.gameItems[code];
-    const sale = m.prices[code]?.price;
-    if (!it?.productionPoints || sale == null) return null;
-    let inputs = 0;
-    for (const [input, qty] of Object.entries(it.productionNeeds || {})) {
-      const p = m.prices[input]?.price;
-      if (p == null) return null;
-      inputs += qty * p;
-    }
-    return { sale, inputs, perPP: (sale - inputs) / it.productionPoints };
-  }
+  const margin = (m, code) => EconomyCore.marginPerPP(code, m.gameItems, c => m.prices[c]?.price ?? null);
 
   const outputPP = c => c.aePP + c.empPP + c.selfPP;
   const costDay = c => c.wage + c.managerDay;
@@ -504,22 +452,21 @@ const ProductPickerTool = (() => {
     };
   }
 
-  /** One full energy bar spent on the best-margin product already owned. */
+  /**
+   * One full energy bar spent on the best-margin product already owned and
+   * priced (the shared self-work rule: a product that loses money isn't worked).
+   */
   function selfWorkProjection(m) {
     const energy = m.selfWorkEnergy, production = m.selfWorkProduction, cost = m.selfWorkEnergyCost;
     if (![energy, production, cost].every(Number.isFinite) || energy < 0 || production < 0 || cost <= 0) return null;
-    let best = null;
-    for (const c of m.companies) {
-      const mg = margin(m, c.company.itemCode);
-      if (!mg) return null;
-      if (!best || mg.perPP > best.perPP) best = { company: c.company, perPP: mg.perPP };
-    }
+    const codes = [...new Set(m.companies.map(c => c.company.itemCode).filter(Boolean))];
+    const best = EconomyCore.bestProduct(codes, code => margin(m, code)?.perPP ?? null);
     if (!best) return null;
     const actions = Math.floor(energy / cost);
-    const pp = actions * production;
+    const { pp, income } = EconomyCore.selfWork({ works: actions, production, perPP: best.margin });
     // Every company making the best product earns the same per self-work.
-    const companies = m.companies.map(c => c.company).filter(c => c.itemCode === best.company.itemCode);
-    return { energy, cost, actions, pp, profit: pp * best.perPP, company: best.company, companies };
+    const companies = m.companies.map(c => c.company).filter(c => c.itemCode === best.item);
+    return { energy, cost, actions, pp, profit: income, company: companies[0], companies };
   }
 
   function renderIncome() {
@@ -903,7 +850,8 @@ const ProductPickerTool = (() => {
     steps.reset();
     try {
       steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
-      const user = await resolveUser(username);
+      const user = await resolveUsername(username);
+      if (!user) throw new Error(`No War Era user found with username "${username}".`);
       enforceIrishOnly(user.country, user.username);
       steps.setStep(1, 'done', { count: `→ ${user.username}` });
       model = await loadModel(user, steps.setStep, { includeSpecialisations: true });
@@ -934,7 +882,7 @@ const ProductPickerTool = (() => {
   RecentPlayers.mount(document.getElementById('pp-recent'), u => { $username.value = u; run(); });
 
   return {
-    ITEMS, tradePrices, margin, loadModel, productRows, companyPlan, switchModel, incomeSummary, selfWorkProjection,
+    tradePrices, margin, loadModel, productRows, companyPlan, switchModel, incomeSummary, selfWorkProjection,
     /**
      * Called by the router (or the home shell) whenever the view becomes
      * active. Re-runs only when ?u= differs from the loaded name.

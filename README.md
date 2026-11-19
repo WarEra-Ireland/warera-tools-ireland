@@ -52,8 +52,6 @@ js/
   clockin.js      Manager Check-In Monitor
   softcap.js      Gear Softcap Advisor
   buddy-finder.js Buddy Finder (public)
-  profit-core.js  Daily Profit economics + model loader (shared with the dashboard)
-  daily-profit.js Daily Profit calculator
   product-picker.js Top products (best product per company, v0.27)
   employee-core.js  Training card value model, no DOM (also runs in Node)
   employee-model.js Loads the employee model (WASM) on the page and in the planner worker
@@ -70,7 +68,6 @@ js/
   wealth.js       Wealth tracker
   donation-draw.js Ireland Donation Draw
   mu.js           Irish Military Units
-  buddy.js        Buddy System Monitor (encrypted, MoE password)
   battle-orders.js Battle Orders (encrypted, MoD password)
   router.js       Loaded last. Hash routing + view switching.
 images/           Item icons used by the advisor and clock-in tools
@@ -151,7 +148,7 @@ Mixed-endpoint batching isn't supported; a `Promise.all` over several different 
 
 This depends on the Worker's `Access-Control-Expose-Headers` — the rate-limit headers reach the browser but stay invisible to `fetch()` unless they're listed there. Drop that and the tools still retry, just blind, on a fixed fallback wait.
 
-**Caching.** Two independent mechanisms sit behind `trpc`. *In-flight dedupe* is always on and shares one promise between identical concurrent calls. The *resolved cache* is opt-in via `setTrpcCache(true)`, holds values for 90s, and skips endpoints in `TRPC_VOLATILE` (`transaction.getPaginatedTransactions`, `worker.getWorkers`, `manager.getByCompanyId`).
+**Caching.** Two independent mechanisms sit behind `trpc`. *In-flight dedupe* is always on and shares one promise between identical concurrent calls. The *resolved cache* is opt-in via `setTrpcCache(true)`, holds values for 90s, and skips endpoints in `TRPC_VOLATILE` (`transaction.getPaginatedTransactions`, `manager.getByCompanyId`).
 
 The resolved cache is **per item, not per request**. A batched result is stored under the key each input would have had as a scalar call, so the two share freely in both directions: a 100-user batch fills the cache for a later single lookup, and an overlapping list only fetches the difference. Order and chunk boundaries don't matter, and a failed item no longer stops its neighbours being cached — only fulfilled items are stored, so a 404 is never cached and stuck for 90s. Entries are evicted on read when stale and capped at `TRPC_CACHE_MAX_ENTRIES`, since nothing else sweeps them.
 
@@ -226,7 +223,7 @@ One limitation, stated in the tool's how-to: `totalAfterSoftCap` is the only val
 
 ### Buddy Finder (`buddy-finder.js`)
 
-A self-service tool for the Irish buddy pool. Distinct from the MoE-only Buddy System Monitor, which is an admin oversight dashboard.
+A self-service tool for the Irish buddy pool.
 
 Buddies are not reciprocal pairs. Any Irish player can have a buddy managing each of their companies, while managing just one company themselves. A buddy is any Irish manager, whatever the wage. Every other company is an open slot, including one with a foreign manager.
 
@@ -244,9 +241,9 @@ The tool incrementally caches only the required public transaction fields in ver
 
 Winner history is also versioned in `localStorage` and keyed by the exact normalized start, end, and minimum. Winners cannot repeat for that filter set until the operator explicitly resets the draw. Search, sorting, row expansion, and the ineligible-donor toggle affect only the audit table, never the random pool. Selection uses `crypto.getRandomValues()` with rejection sampling rather than `Math.random()`.
 
-### Buddy System Monitor (`buddy.js`) and Battle Orders (`battle-orders.js`)
+### Battle Orders (`battle-orders.js`)
 
-Both are password-encrypted (see Access control). Buddy System Monitor is the MoE-facing oversight version of Buddy Finder: it tracks every reciprocal employment pair across the Irish economy and flags strays and mismatches. Battle Orders is an MoD-facing live battle tracker with MU order compliance and a Discord push for commanders. Their gate code is public; the tool logic lives inside the encrypted payload.
+Password-encrypted (see Access control). Battle Orders is an MoD-facing live battle tracker with MU order compliance and a Discord push for commanders. Its gate code is public; the tool logic lives inside the encrypted payload.
 
 ### Fighting Build Optimiser (`fighting-build.js`)
 
@@ -259,12 +256,6 @@ Opening the tool restores a matching saved search paused, with its original pric
 Only one search is retained per browser origin. Run IDs prevent older tabs and workers from overwriting its checkpoints. Older writes cannot roll a seed back to a smaller depth.
 
 The footer under a finished search lists what it covered and its model, search and input fingerprint. "Download search inputs" saves the frozen snapshot with each seed's completed rounds (`fighting-replay.js`); "Replay a search…" (also offered before a player is loaded) runs each seed to exactly those rounds and confirms the evaluated count and kept builds match the file. A changed fingerprint or a different model or search version is reported before and after replaying, not refused. A replay, and any change made while viewing one, saves nothing in IndexedDB, so the player's own saved search is untouched; "Back to your search" restores it. Builds saved while replaying are marked as shared by the file's player. The file includes that player's profile and staff.
-
-### Daily Profit (`daily-profit.js`)
-
-Estimates a player's daily profit across their companies and employees: engine vs staff throughput, wages, fidelity, daily/weekly missions, case sales, and per-product net margins (with country tax and production-bonus lookups). The economic model was validated formula-by-formula against Adro's spreadsheet — direct questions about the model go to Adro.
-
-> **v0.27:** the model's inputs (`worker.getWorkers`, `workOffer.*`, fidelity, self-work tax, Entrepreneurship, deposits) are gone. Employee wages are now set by the employee and paid hourly, so the model needs rebuilding.
 
 ### Wealth tracker (`wealth.js`)
 
@@ -294,13 +285,12 @@ Endpoints currently in use, for reference:
 search.searchAnything
 user.getUserLite, user.getById (+ fallbacks), user.getUsersByCountry
 company.getCompanies, company.getById
-worker.getWorkers, workOffer.getWorkOffersPaginated   (removed in v0.27, now 404)
 transaction.getPaginatedTransactions
 mu.getManyPaginated
 region.getRegionsObject
 country.getCountryById, country.getAllCountries
 gameConfig.getGameConfig
-party.getById, itemTrading.getPrices
+itemTrading.getPrices
 ```
 
 ## Access control
@@ -309,18 +299,18 @@ There are two separate mechanisms. Don't confuse them.
 
 **Irish-only gate.** Personal tools (advisor, clock-in, buddy-finder) call `enforceIrishOnly` to block non-Irish users. Append `?bypass=1` to the hash for admin or debugging. The MU tool doesn't gate; it filters MUs down to Irish ones instead.
 
-**Password-encrypted tools.** Buddy System Monitor (`#buddy`, MoE), and Battle Orders (`#battle-orders`, MoD) ship their entire tool (CSS, HTML, JS) as an AES-encrypted blob in the source. The page is useless without the password, so the sensitive logic never reaches an unauthorised browser in readable form. (Caveat: the plaintext payload sources — `bo-payload.js`, `buddy-payload.js` — are also committed, so this only holds if the repo is private; see `.gitignore`.)
+**Password-encrypted tools.** Battle Orders (`#battle-orders`, MoD) ships its entire tool (CSS, HTML, JS) as an AES-encrypted blob in the source. The page is useless without the password, so the sensitive logic never reaches an unauthorised browser in readable form. (Caveat: the plaintext payload source, `bo-payload.js`, is also committed, so this only holds if the repo is private; see `.gitignore`.)
 
-### How the encrypted tools work
+### How the encrypted tool works
 
 - Blob format: base64 of `salt(16) || iv(12) || AES-GCM-256 ciphertext`.
 - Key derivation: PBKDF2-SHA-256, 200000 iterations.
 - On correct password, the gate decrypts the blob and injects it as a `<script>` tag, which mounts the real tool.
-- The blob lives in the `BO_ENCRYPTED_PAYLOAD` / `BUDDY_ENCRYPTED_PAYLOAD` constant at the top of the respective gate file.
+- The blob lives in the `BO_ENCRYPTED_PAYLOAD` constant at the top of the gate file.
 
-To set up or rotate a password: encrypt the tool's payload file with the standalone `encrypt.html` generator (it is payload-agnostic and works for both tools), then paste the resulting base64 string as the constant value. Until the constant is filled in, the gate shows "payload not configured yet" and does nothing.
+To set up or rotate a password: encrypt the tool's payload file with the standalone `encrypt.html` generator (it is payload-agnostic), then paste the resulting base64 string as the constant value. Until the constant is filled in, the gate shows "payload not configured yet" and does nothing.
 
-The gate code itself (`buddy.js`, `battle-orders.js`) is plain and public. Only the payload is secret.
+The gate code itself (`battle-orders.js`) is plain and public. Only the payload is secret.
 
 ## Styling conventions
 

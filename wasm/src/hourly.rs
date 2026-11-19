@@ -343,3 +343,106 @@ pub fn hourly(t: Trait, x: &mut dyn HourlyEffects) -> f64 {
         }
     }
 }
+
+/// How many times the Automated Engine's own output an employee holding
+/// `traits` adds while working beside `coworkers` coworkers, by the trait
+/// table above: 1 for Talks to Machines alone (the engine's output
+/// doubles), 0 otherwise. Only the coworker count is read; the rest of the
+/// situation is the default.
+pub fn engine_share(traits: &[Trait], coworkers: f64) -> f64 {
+    let situation = Situation { coworkers, ..Situation::default() };
+    let mut x = EngineCount { situation: &situation, engines: 0.0 };
+    for &t in traits.iter().filter(|&&t| has_hourly(t)) {
+        hourly(t, &mut x);
+    }
+    x.engines
+}
+
+/// The pass `engine_share` runs: it counts the engine's output and nothing else.
+struct EngineCount<'a> {
+    situation: &'a Situation,
+    engines: f64,
+}
+
+impl HourlyEffects for EngineCount<'_> {
+    fn situation(&self) -> &Situation {
+        self.situation
+    }
+    fn held(&self) -> bool {
+        true
+    }
+    fn male_coworkers(&self) -> f64 {
+        0.0
+    }
+    fn happiness_loss(&self) -> f64 {
+        0.0
+    }
+    fn arg(&self) -> Option<&str> {
+        None
+    }
+    fn age(&self) -> f64 {
+        0.0
+    }
+    fn tenure_days(&self) -> f64 {
+        0.0
+    }
+    fn employed_days(&self) -> f64 {
+        0.0
+    }
+    fn own_luck(&self) -> f64 {
+        0.0
+    }
+    fn production(&mut self, _: f64) -> f64 {
+        0.0
+    }
+    fn output_percent(&mut self, _: f64) -> f64 {
+        0.0
+    }
+    fn happiness(&mut self, _: f64) -> f64 {
+        0.0
+    }
+    fn responsibility(&mut self, _: f64) -> f64 {
+        0.0
+    }
+    fn luck(&mut self, _: f64) -> f64 {
+        0.0
+    }
+    fn toolboxes(&mut self, _: f64) -> f64 {
+        0.0
+    }
+    fn wage(&mut self, _: f64) -> f64 {
+        0.0
+    }
+    fn raise(&mut self, _: f64) -> f64 {
+        0.0
+    }
+    fn team_happiness(&mut self, _: f64) -> f64 {
+        0.0
+    }
+    fn team_production(&mut self, _: f64) -> f64 {
+        0.0
+    }
+    fn engine(&mut self) -> f64 {
+        self.engines += 1.0;
+        0.0
+    }
+    fn quick_study(&mut self) -> f64 {
+        0.0
+    }
+    fn stat(&mut self, _: StatArgument, _: f64) -> f64 {
+        0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn talks_to_machines_doubles_the_engine_only_alone() {
+        assert_eq!(engine_share(&[TalksToMachines], 0.0), 1.0);
+        assert_eq!(engine_share(&[TalksToMachines], 1.0), 0.0);
+        assert_eq!(engine_share(&[Loner, Handy], 0.0), 0.0);
+        assert_eq!(engine_share(&[], 0.0), 0.0);
+    }
+}

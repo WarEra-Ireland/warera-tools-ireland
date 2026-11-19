@@ -25,7 +25,7 @@
  */
 // Loads its dependencies with the query it was loaded with: a ?w= one, so
 // these URLs never meet the page's own ?v= ones with different contents.
-importScripts(...['sp-advisor-core.js', 'fighting-core.js', 'fighting-search.js', 'fighting-progress.js']
+importScripts(...['skill-rules.js', 'economy-core.js', 'fighting-core.js', 'fighting-search.js', 'fighting-progress.js']
   .map(f => f + self.location.search));
 
 const SLICE_MS = 100;  // work between checks for a stop message

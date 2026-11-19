@@ -1,57 +1,36 @@
-/* ═══════════════════════════════════════════════════════════════════
- *  MY DASHBOARD  (powers the standalone #dashboard view)
+/* --- My Dashboard (the #dashboard view) ---
  *
- *  A single-glance overview of the tools an Irish player uses most,
- *  styled after the personal warera-toie dashboard: columns of
- *  detailed cards (drag a card's handle to move it; the layout is saved),
- *  each with per-row breakdowns, status pills and a link out to the full
- *  tool.
+ *  One page of cards that sums up the player tools, each card with its own
+ *  rows, status pills and an Open link to the full tool. Cards sit in
+ *  columns; drag a card's handle to move it, and the layout is saved.
  *
- *    🏭 Migration  — every company with its current region/bonus/tax and
- *                    a verdict ("✓ Best placed" or "→ Country · +X%")
- *    🎯 Products   — the most profitable product, how many companies make
- *                    it, and the top three by margin (ProductPickerTool)
- *    🎓 Training   — energy and the actions it covers, today's training
- *                    progress, what's waiting (hands, replacements,
- *                    mismatches) and the top three energy actions
- *                    (EmployeeTrainingTool.summary)
- *    📋 Managers    — how many managers are inactive, a status bar, and the
- *                    inactive and unknown ones listed (active ones folded)
- *    📈 Daily Profit— simplified projected income broken into rows
- *                    (companies + salary only — missions, case sales and
- *                    deductions are conditional, so they belong to the full
- *                    tool at #profit, which has controls for them)
- *    💰 Wealth      — current total, 7-day delta, gradient area chart
- *    🤝 Buddy       — buddies, open slots and players free to manage
- *    🪖 Military Unit— Irish-MU status; join CTA if not in one
+ *    Migration          every company with its region, bonus and tax, and a
+ *                       verdict ("Best placed" or "Country · +X%")
+ *    Top products       the most profitable product, how many companies make
+ *                       it, and the top three by margin
+ *    Employee Training  energy and what it covers, today's trainings, what's
+ *                       waiting and the top energy actions
+ *    Managers           how many managers are inactive, with the inactive and
+ *                       unknown ones listed
+ *    Wealth Trend       current total, change over the range, area chart
+ *    Buddy Finder       buddies, open slots and players free to manage
+ *    Military Unit      the player's unit, or a prompt to join one
  *
- *  This page is deliberately NOT linked from the home view — reached only
- *  via #dashboard (or #dashboard?u=<name>).
+ *  A paused tool's card is hidden. Each card loads through its full tool
+ *  (AdvisorTool.loadPlacements, ClockInTool.loadRows,
+ *  EmployeeTrainingTool.summary, BuddyFinderTool.loadBuddyPool, ...), so
+ *  the numbers agree with it. Cards fill independently and each owns its
+ *  error state, so one failure never blanks the page.
  *
- *  Reuse: the economic model (production-bonus maths, net-per-PP pricing,
- *  salary modelling) is ported from js/daily-profit.js. Managers load via
- *  ClockInTool.loadRows, and the Migration card calls
- *  AdvisorTool.loadPlacements, so the numbers agree with the full tools
- *  for everything this page actually shows.
- *
- *  Cards fill independently — cheap ones (Wealth, MU) land within a
- *  second; the heavy economy load (Migration + Profit) lands last. Each
- *  card owns its error state, so one failure never blanks the page.
- *
- *  Access: Irish-citizens-only via enforceIrishOnly (shared.js),
- *  honouring ?bypass=1.
- * ═══════════════════════════════════════════════════════════════════ */
+ *  Access: Irish citizens only (enforceIrishOnly), lifted by ?bypass=1.
+ */
 const DashboardTool = (() => {
-  const { FIDELITY_DAY1_PCT, FIDELITY_DAY5_PCT, META, ICON_FILE, skill, resolveUsername } = ProfitCore;
-
-  const itemName = (code) => META[code]?.name || code || '—';
+  const itemName = (code) => ITEMS[code]?.name || code || '—';
   function iconHtml(code) {
-    const f = ICON_FILE[code];
+    const f = ITEMS[code]?.file;
     if (!f) return `<span class="dash-ic">📦</span>`;
     return `<span class="dash-ic"><img src="images/${f}" alt="" onerror="this.parentElement.textContent='📦'"></span>`;
   }
-
-  // Production-bonus model lives in shared.js (computeProductionBonus).
 
   /* ── DOM ─────────────────────────────────────────────────────────── */
   const $username = document.getElementById('dash-username');
@@ -102,7 +81,6 @@ const DashboardTool = (() => {
     { key: 'products',  icon: '🎯', title: 'Top products', href: '#products' },
     { key: 'training',  icon: '🎓', title: 'Employee Training', href: '#training' },
     { key: 'clockin',   icon: '📋', title: 'Managers',      href: '#clockin' },
-    { key: 'profit',    icon: '📈', title: 'Daily Profit',  href: '#profit'  },
     { key: 'wealth',    icon: '💰', title: 'Wealth Trend',  href: '#wealth'  },
     { key: 'buddy',     icon: '🤝', title: 'Buddy Finder',  href: '#buddy-finder' },
     { key: 'mu',        icon: '🪖', title: 'Military Unit', href: '#mu'      },
@@ -294,7 +272,7 @@ const DashboardTool = (() => {
   function renderScaffold(username) {
     const u = encodeURIComponent(username);
     const tpl = document.createElement('template');
-    tpl.innerHTML = CARDS.filter(c => !isPaused(c.href.slice(1))).map(c => `
+    tpl.innerHTML = CARDS.map(c => `
       <section class="dash-card" id="dash-card-${c.key}" data-card="${c.key}">
         <header class="dash-card-head">
           <button type="button" class="dash-drag" title="Drag to move this card (or focus and use the arrow keys)" aria-label="Move the ${escapeHtml(c.title)} card">⠿</button>
@@ -565,14 +543,14 @@ const DashboardTool = (() => {
         : ' You are free to manage a company for someone.';
       const status = n
         ? `<div class="dash-statline">${pill(`🤝 ${n} ${n === 1 ? 'buddy' : 'buddies'}`, 'ok')}</div>`
-        : `<div class="dash-note">${pill('No buddies', 'muted')}<span>You could use some buddies${mine.companies > 1 ? `, one for each of your ${mine.companies} companies` : ''}.${job}</span></div>`;
+        : `<div class="dash-note">${pill('No buddies', 'muted')}<span>You could use some buddies${mine.openSlots > 1 ? `, one for each of your ${mine.openSlots} ${mine.disabled ? 'active ' : ''}companies` : ''}.${job}</span></div>`;
       const free = roster.filter(p => p.id !== full._id && ManagerCore.canManage(p)).sort(ManagerCore.rankRoster);
       const row = (p, i) => `<div class="dash-row">
           <div class="dash-row-main">
             <div class="dash-row-title"><span class="dash-rank">${i + 1}</span><a href="${GAME_BASE}/user/${escapeHtml(p.user._id)}" target="_blank" rel="noopener"><strong>${escapeHtml(p.user.username)}</strong></a></div>
             <span class="dash-top-v">${ManagerCore.points(p.user)}<small> points</small></span>
           </div>
-          <div class="dash-sub small">${p.openSlots} of ${p.companies} manager job${p.companies === 1 ? '' : 's'} available</div>
+          <div class="dash-sub small">${p.openSlots} of ${p.companies} manager job${p.companies === 1 ? '' : 's'} available${p.disabled ? ` · ${p.disabled} disabled` : ''}</div>
         </div>`;
       const list = free.length
         ? `<div class="dash-top"><div class="dash-top-h">Free to manage<span>${free.length} player${free.length === 1 ? '' : 's'}, most jobs available first</span></div><div class="dash-rows">${free.slice(0, 3).map(row).join('')}</div></div>`
@@ -647,99 +625,12 @@ const DashboardTool = (() => {
     } catch (e) { setError('clockin', `Couldn't load managers: ${e.message}`); }
   }
 
-  /* ── Heavy shared load: economy (Profit + Migration) ─────────────── */
-  async function fillEconomy(full, companiesP, workersP) {
-    try {
-      const companyList = await companiesP;
-      if (!companyList?.items?.length) {
-        setBody('profit', lead('No companies', 'You own no companies to project profit from.'));
-        return;
-      }
-
-      const model = await ProfitCore.loadModel(full, { companyList, workersData: workersP, fullUser: full });
-      const { companies, countryById, regionsByCountry } = model;
-      if (!companies.length) {
-        setBody('profit', lead('No active companies', 'All your companies are disabled.'));
-        return;
-      }
-
-      // ── Profit ──
-      // Rows are the full tool's product table at its defaults (no what-ifs).
-      const rows = ProfitCore.buildRows(model);
-      // Headline: today's output, i.e. each product's Actual.
-      const companiesIncome = rows.reduce((sum, r) => sum + (r.actual ?? 0), 0);
-      // Companies + salary only, on purpose. Mission money and case sales are
-      // conditional on what you actually completed and sold, and this card has
-      // no controls to say otherwise — the full tool does, so it owns them.
-      // The card would rather understate than assert income you can't correct.
-      const total = companiesIncome + model.salaryDaily;
-
-      // Top products: the full tool's Total max — every engine plus your
-      // staff on that product at its best-bonus region, each hire costed at
-      // no less than the market wage. A loss-making staff contribution is
-      // floored at 0.
-      const topProducts = rows.filter(r => r.totalMax != null)
-        .sort((a, b) => b.totalMax - a.totalMax).slice(0, 3);
-      const hasStaff = model.employees.length > 0 || model.selfPPbase > 0;
-
-      const incRow = (label, value, sub) =>
-        `<div class="dash-inc"><span class="dash-inc-l">${escapeHtml(label)}</span><span class="dash-inc-v">₿${fmtK(value)}</span><span class="dash-inc-s">${escapeHtml(sub)}</span></div>`;
-      // One short line per product so it stays readable on a phone; the full
-      // breakdown sits in the row's tooltip for desktop.
-      const topRow = (r, i) => {
-        const where = r.country
-          ? `${escapeHtml(r.country.name)} · ${pct(r.bonus)} bonus`
-          : 'No bonus region';
-        // What to offer a hire there: the market net wage grossed up for that
-        // country's income tax — the same wage the ₿/day projection charges.
-        const wage = r.lowWage == null ? ''
-          : ` · wage ${r.lowWage.toFixed(3)}${r.tax != null ? ` (${r.tax}% tax)` : ''}`;
-        // Can a new hire at that wage pay for themselves here?
-        const verdict = r.employeeProfitDay1 == null ? ''
-          : r.employeeProfitDay1 >= 0 ? pill('✅ Hire profitable', 'ok')
-          : r.employeeProfitDay5 >= 0 ? pill('🟡 Hire profitable by day 5', 'warn')
-          : pill('❌ Hire unprofitable', 'loss');
-        const sale = ProfitCore.price(model, r.code);
-        const detail = [
-          r.region ? `Best region: ${r.region.name}` : null,
-          r.employeeProfitDay1 == null ? null
-            : `New hire (${fmtK(model.genericWorker.basePP)} base PP) at wage ${r.lowWage.toFixed(3)}, tested at ${FIDELITY_DAY1_PCT}% fidelity on day 1 and ${FIDELITY_DAY5_PCT}% by day 5`,
-          `Sells ₿${sale.toFixed(3)} · margin ₿${(sale - ProfitCore.rawCostOf(model, r.code)).toFixed(3)}/item · ₿${r.netPP.toFixed(4)}/PP`,
-          `Engines ₿${fmtK(r.maxCompany)}${hasStaff ? ` + staff ₿${fmtK(Math.max(r.maxEmployee, 0))}` : ''}`,
-        ].filter(Boolean).join('\n');
-        return `<div class="dash-row top" title="${escapeHtml(detail)}">
-          <div class="dash-row-main">
-            <div class="dash-row-title"><span class="dash-rank">${i + 1}</span>${iconHtml(r.code)} <strong>${escapeHtml(itemName(r.code))}</strong>${r.makesIt ? ' ' + pill('You make this', 'ok') : ''}</div>
-            <span class="dash-top-v">₿${fmtK(r.totalMax)}<small>/day</small></span>
-          </div>
-          <div class="dash-sub small">${where}${wage}</div>
-          ${verdict ? `<div class="dash-hire">${verdict}</div>` : ''}
-        </div>`;
-      };
-      setNote('profit', `${companies.length} compan${companies.length === 1 ? 'y' : 'ies'}`);
-      setBody('profit', `
-        <div class="dash-lead">₿${fmtK(total)}<small>/day</small></div>
-        <div class="dash-sub">Companies and salary. Missions and case sales live in the full tool, where you can tick what you actually did.</div>
-        <div class="dash-inc-list">
-          ${incRow('Companies', companiesIncome, `${companies.length} active, current output`)}
-          ${incRow('Salary', model.salaryDaily, model.salaryCount ? `~${model.salaryWorksPerDay.toFixed(0)} works/day × ${model.salaryAvgPerWork.toFixed(2)} net` : 'no recent wages')}
-        </div>
-        ${topProducts.length ? `
-        <div class="dash-top">
-          <div class="dash-top-h">Most profitable products <span>all your output, market wages</span></div>
-          <div class="dash-rows">${topProducts.map((t, i) => topRow(t, i)).join('')}</div>
-        </div>` : ''}`);
-    } catch (e) {
-      setError('profit', `Couldn't load economy: ${e.message}`);
-    }
-  }
-
   /* ── Card: Top products ── (most profitable product, from the full
    *  tool's own loader and maths so the two can't disagree) ─────────── */
   async function fillProducts(full) {
     try {
       const PP = ProductPickerTool;
-      const name = code => PP.ITEMS[code]?.name || code;
+      const name = code => ITEMS[code]?.name || code;
       const model = await PP.loadModel(full);
       const { rows } = PP.productRows(model);
       const ranked = rows.filter(r => r.mg);
@@ -781,7 +672,6 @@ const DashboardTool = (() => {
     } catch (e) { setError('products', `Couldn't load products: ${e.message}`); }
   }
 
-  /* ── Card: Migration ── (companies outside Irish core regions) ────── */
   /* ── Card: Employee Training ──
    *  Loads through the Training page itself (EmployeeTrainingTool.summary),
    *  so its numbers match the page's Overview and opening it is instant.
@@ -854,27 +744,32 @@ const DashboardTool = (() => {
       </div>`);
   }
 
+  // Companies not in a core region the player's country holds, through the
+  // Migration Advisor's loader so both agree.
   async function fillMigration(full) {
     try {
-      const { placements } = await AdvisorTool.loadPlacements(full._id);
+      const { placements, home } = await AdvisorTool.loadPlacements(full._id, full.country);
       if (!placements.length) {
         setBody('migration', lead('No companies', 'Buy a company first.'));
         return;
       }
       setNote('migration', `${placements.length} compan${placements.length === 1 ? 'y' : 'ies'}`);
+      const homeName = escapeHtml(home?.name || 'your country');
       const away = placements.filter(p => p.status !== 'home');
       if (!away.length) {
-        setBody('migration', `<div class="dash-statline"><span class="dash-pos">🇮🇪 All ${placements.length} compan${placements.length === 1 ? 'y is' : 'ies are'} home in Irish core regions</span></div>`);
+        setBody('migration', `<div class="dash-statline"><span class="dash-pos">${flag(home?.code)} All ${placements.length} compan${placements.length === 1 ? 'y is' : 'ies are'} home in ${homeName}'s core regions</span></div>`);
         return;
       }
-      const foreignTax = away.reduce((sum, p) => sum + (p.status === 'abroad' ? p.taxPaid || 0 : 0), 0);
+      const foreignTax = placements.reduce((sum, p) => sum + (p.taxAbroad || 0), 0);
       const row = p => {
         const c = p.company;
         const where = `${escapeHtml(p.side.region?.name || '—')}${p.side.country ? ' · ' + escapeHtml(p.side.country.name) : ''}`;
-        const verdict = p.status === 'abroad'
-          ? `<span class="dash-verdict move">→ Ireland<b>${pct(p.gain)} output</b></span>`
-          : `<span class="dash-verdict move">→ Irish core region<b>${pct(p.gain)} output</b></span>`;
-        const tax = p.status === 'abroad' && p.taxPaid > 0 ? ` · ₿${fmtK(p.taxPaid)} tax abroad (7d)` : '';
+        const verdict = !p.homeSide
+          ? '<span class="dash-verdict">No core region to move to</span>'
+          : p.status === 'abroad'
+          ? `<span class="dash-verdict move">→ ${homeName}<b>${pct(p.gain)} output</b></span>`
+          : `<span class="dash-verdict move">→ core region<b>${pct(p.gain)} output</b></span>`;
+        const tax = p.taxAbroad > 0 ? ` · ₿${fmtK(p.taxAbroad)} tax abroad (7d)` : '';
         return `<div class="dash-row mig">
           <div class="dash-row-main">
             <div class="dash-row-title">${iconHtml(c.itemCode)} <strong>${escapeHtml(c.name || itemName(c.itemCode))}</strong>${p.freeMove ? ' ' + pill('Free move', 'ok') : ''}</div>
@@ -886,7 +781,7 @@ const DashboardTool = (() => {
       const who = away.length === 1 ? '1 company is' : `${away.length} companies are`;
       setBody('migration', `
         <div class="dash-warn">${pill('⚠ Bring it home', 'warn')}
-          <span>${who} outside Irish core regions${foreignTax > 0 ? `, and about <strong>₿${fmtK(foreignTax)}</strong> of wage tax went abroad this week` : ''}.</span></div>
+          <span>${who} not in a core region ${homeName} holds${foreignTax > 0 ? `, and about <strong>₿${fmtK(foreignTax)}</strong> of employee tax went abroad this week` : ''}.</span></div>
         <div class="dash-rows">${away.map(row).join('')}</div>`);
     } catch (e) { setError('migration', `Couldn't load companies: ${e.message}`); }
   }
@@ -928,13 +823,12 @@ const DashboardTool = (() => {
       RecentPlayers.remember(full.username);   // verified canonical name → recent chips
       renderScaffold(full.username);
 
-      // The economy card still depends on the removed worker API.
       fillClockin(full);
       fillWealth(full);
       fillMU(full);
       fillMigration(full);
       fillProducts(full);
-      if (!isPaused('training')) fillTraining(full);
+      fillTraining(full);
       fillBuddy(full);
     } catch (e) {
       $grid.innerHTML = '';

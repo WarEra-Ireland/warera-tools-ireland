@@ -46,8 +46,8 @@ const EMPLOYEE_TRAIT_TEXT = {
   patriot: { name: 'Patriot', when: '+2 Production and +10 happiness in a core region of their home country' },
   homesick: { name: 'Homesick', when: '−2 Production and −10 happiness outside their home country' },
   expat: { name: 'Expat', when: '+2 Production outside their home country' },
-  taxShy: { name: 'Tax Shy', when: '−1% output per income tax percentage point, capped at −30%' },
-  statist: { name: 'Statist', when: '+6 happiness when income tax is at least 20%' },
+  taxShy: { name: 'Tax-shy', when: '−1% output per employee tax percentage point, capped at −30%' },
+  statist: { name: 'Statist', when: '+6 happiness when employee tax is at least 20%' },
   greedy: { name: 'Greedy', when: 'wage +20%' },
   modest: { name: 'Modest', when: 'wage −15%' },
   climber: { name: 'Climber', when: 'wage expectation +0.02 per week employed' },
@@ -59,7 +59,7 @@ const EMPLOYEE_TRAIT_TEXT = {
   gambler: { name: 'Gambler', when: '+3 Luck, −15% output' },
   luckyCharm: { name: 'Lucky Charm', when: 'coworkers +3 Luck' },
   jinx: { name: 'Jinx', when: 'coworkers −2 Luck' },
-  recruiter: { name: 'Recruiter', when: '+1 candidate slot', note: 'more candidates to hire from' },
+  recruiter: { name: 'Recruiter', when: '+1 candidate slot', note: 'hiring in a company that is not planned cannot be valued' },
   trainer: { name: 'Trainer', when: 'coworkers +2 trainings a day', note: 'additional coworker training requires a roster and energy budget' },
 };
 

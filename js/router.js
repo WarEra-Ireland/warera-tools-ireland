@@ -34,8 +34,8 @@
 (() => {
   const VALID = new Set([
     'home', 'community', 'gov', 'mu', 'buddy-finder', 'donation-draw',
-    'advisor', 'clockin', 'softcap', 'products', 'training', 'profit', 'profit-dev', 'wealth', 'buddy', 'battle-orders',
-    'fighting-build', 'dashboard', 'roster', 'tax', 'tax-dev', 'factory-tax',
+    'advisor', 'clockin', 'softcap', 'products', 'training', 'wealth', 'battle-orders',
+    'fighting-build', 'dashboard', 'roster',
   ]);
   const LANDING = new Set(['dashboard', 'home', 'community', 'gov']);
   const DEFAULT_VIEW = 'dashboard';
@@ -53,18 +53,12 @@
     softcap: GearSoftcapTool,
     products: ProductPickerTool,
     training: EmployeeTrainingTool,
-    profit: DailyProfitTool,
     'fighting-build': FightingBuildTool,
-    'profit-dev': DailyProfitDevTool,
     wealth: WealthMonitorTool,
     'donation-draw': IrelandDonationDrawTool,
-    buddy: BuddySystemGate,
     'battle-orders': BattleOrdersGate,
     dashboard: DashboardTool,
     roster: RosterTool,
-    tax: IrishTaxGate,
-    'tax-dev': IrishTaxDevTool,
-    'factory-tax': IrishFactoryTaxTool,
   };
 
   function parseRoute(hash = location.hash) {
@@ -122,7 +116,7 @@
     const isLanding = LANDING.has(name);
     $backLink.hidden = isLanding;
     $backLink.setAttribute('href',
-      (name === 'buddy' || name === 'battle-orders' || name === 'donation-draw') ? '#gov' : '#dashboard');
+      (name === 'battle-orders' || name === 'donation-draw') ? '#gov' : '#dashboard');
     if ($tabs) {
       $tabs.hidden = !isLanding;
       $tabs.querySelectorAll('.tab').forEach(t =>
@@ -130,7 +124,7 @@
     }
 
     const tool = tools[name];
-    if (tool && !isHeld(name) && typeof tool.activate === 'function') {
+    if (tool && typeof tool.activate === 'function') {
       const activate = () => {
         try { tool.activate(params); }
         catch (e) { console.error(`Failed to activate ${name}:`, e); }
@@ -146,7 +140,7 @@
   // thread activate once it is ready: the .wasm loads after the router runs.
   // Only the latest navigation activates, so a quick switch away and back
   // doesn't activate twice.
-  const MODEL_VIEWS = new Set(['training', 'products', 'fighting-build']);
+  const MODEL_VIEWS = new Set(['training', 'products', 'fighting-build', 'sp-advisor']);
   let activation = 0;
   function modelFailed(name) {
     const view = document.querySelector(`.view[data-view="${name}"]`);
@@ -163,7 +157,7 @@
   // shows the same player. Removing the active player leaves none active.
   const PLAYER_VIEWS = new Set([
     'dashboard', 'home', 'advisor', 'clockin', 'softcap', 'products', 'training',
-    'profit', 'profit-dev', 'wealth', 'buddy-finder', 'fighting-build',
+    'wealth', 'buddy-finder', 'fighting-build', 'sp-advisor',
   ]);
   function withActivePlayer(r) {
     if (!PLAYER_VIEWS.has(r.view) || r.params.get('u')) return;
@@ -194,7 +188,6 @@
   });
 
   hoistProxy({ reload: false });
-  pauseViews();
 
   const initial = parseRoute();
   upgradeLegacy(initial);

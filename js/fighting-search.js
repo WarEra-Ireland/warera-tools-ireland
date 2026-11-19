@@ -14,7 +14,9 @@
  *  a proof of optimality.
  */
 const FightingSearch = (() => {
-  const Core = typeof module !== 'undefined' && module.exports ? require('./fighting-core.js') : FightingCore;
+  const inNode = typeof module !== 'undefined' && module.exports;
+  const Core = inNode ? require('./fighting-core.js') : FightingCore;
+  const Skills = inNode ? require('./skill-rules.js') : SkillRules;
   const SEARCH_VERSION = 'search-8';
 
   // The skills the model reads; anything else would waste points.
@@ -108,7 +110,7 @@ const FightingSearch = (() => {
   const slim = ({ id, strategy, result: { figures, complete, stale, pilled } }) =>
     ({ id, strategy, result: { figures, complete, stale, pilled } });
 
-  const cost = (level) => level * (level + 1) / 2;
+  const cost = Skills.costToReachLevel;
   const bonusLevels = (snapshot) => snapshot.config.prestigeSkillBonusLevels ?? 1;
   const prestigeLevels = (snapshot, k) => (snapshot.profile.prestigeBoosts?.[k] || 0) * bonusLevels(snapshot);
 

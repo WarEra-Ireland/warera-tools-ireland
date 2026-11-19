@@ -29,10 +29,10 @@
  */
 const EmployeeTrainingTool = (() => {
   const EC = EmployeeCore;
-  const STAT = { production: 'Production', responsibility: 'Responsibility', luck: 'Luck' };
+  const STAT = { production: 'Production', responsibility: 'Happiness', luck: 'Luck' };
   const STAT_SHORT = { production: 'Prod', responsibility: 'Happiness', luck: 'Luck' };
-  // The game shows Responsibility as the lasting happiness it gives, not as
-  // a stat: 3 happiness a point.
+  // The game shows Responsibility as the lasting happiness it gives (its
+  // Personal morale), not as a stat: 3 happiness a point.
   const respHappiness = n => EmployeeModel.CFG.respHappiness * n;
   const statShown = (k, n) => k === 'responsibility' ? respHappiness(n) : n;
   const statGainText = (k, n) => k === 'responsibility' ? `+${respHappiness(n)} happiness` : `+${n} ${STAT[k] || k}`;
@@ -168,34 +168,19 @@ const EmployeeTrainingTool = (() => {
     ]);
     const items = config?.items || {};
     const codes = Object.keys(items).filter(c => items[c]?.productionPoints);
-    const pages = await trpcManyValues('transaction.getPaginatedTransactions', codes.map(itemCode => ({
+    // Scraps are no company's product, but a dismantled tool gives them:
+    // their price is the least a toolbox is worth.
+    const traded = [...codes, 'scraps'];
+    const pages = await trpcManyValues('transaction.getPaginatedTransactions', traded.map(itemCode => ({
       transactionType: 'trading', itemCode, limit: EC.PRICE_TRADES.sample,
     })), { fresh: true });
     const now = Date.now();
     const price = {};
     pages.forEach((page, i) => {
       const value = EC.tradePrice(page?.items, now);
-      if (value != null) price[codes[i]] = value;
+      if (value != null) price[traded[i]] = value;
     });
-    const list = codes.flatMap(code => {
-      if (price[code] == null || !(ppValue > 0)) return [];
-      let inputs = 0;
-      for (const [need, n] of Object.entries(items[code].productionNeeds || {})) {
-        if (price[need] == null) return [];
-        inputs += n * price[need];
-      }
-      const perPP = (price[code] - inputs) / items[code].productionPoints;
-      return [{ code, perPP, ratio: perPP / ppValue }];
-    }).sort((a, b) => b.ratio - a.ratio);
-    const types = Object.fromEntries(codes.map(c => [c, items[c].type]));
-    const rarity = Object.fromEntries(codes.map(c => [c, items[c].rarity]));
-    // The game's own prices, only for the "Game:" line that repeats its card profit.
-    const gameMargin = gameValues && ppValue > 0 ? EC.gameMargins(items, gameValues, ppValue) : {};
-    return { ppValue: ppValue > 0 ? ppValue : null, list, types, rarity, gameMargin, engineLevels: config?.upgradesConfig?.automatedEngine?.levels || {},
-      // Manager pricing: Management levels → points, and the market's rate band per point.
-      managementLevels: config?.skills?.management?.levels || null, managerRates: ManagerCore.rateBand(wageStats, config?.skills?.management?.levels),
-      // Product switches: the concrete a switch takes, priced at recent trades.
-      concretePrice: price.concrete ?? null, changeItemCost: config?.company?.changeItemCost ?? 5 };
+    return EconomySnapshot.marketOf({ config, ppValue, price: c => price[c] ?? null, gameValues, wageStats });
   }
   let marketPending = false;
   function refreshMarket() {
@@ -228,7 +213,7 @@ const EmployeeTrainingTool = (() => {
   const handKinds = r => [...EC.NUMERIC_CARDS[r], ...(TRAIT_KINDS[r] || []), { card: 'mentoring' }];
   const traitName = code => EC.TRAIT[code]?.name || words(code);
   const traitDescription = code => (EC.TRAIT[code]?.when || 'Effect unknown for this trait.')
-    .replace(/\bProd\b/g, 'Production').replace(/\bResp\b/g, 'Responsibility');
+    .replace(/\bProd\b/g, 'Production');
   function traitHelp(code, label = escapeHtml(traitName(code)), extra = '') {
     return help(label, `${escapeHtml(traitDescription(code))}${extra ? ` ${escapeHtml(extra)}` : ''}`, true);
   }
@@ -271,7 +256,7 @@ const EmployeeTrainingTool = (() => {
   const companyLabel = company => `${companyName(company)} · ${productName(company.itemCode || '?')}`;
   function productIcon(code) {
     const name = escapeHtml(productName(code || '?'));
-    const file = ProductPickerTool.ITEMS[code]?.file;
+    const file = ITEMS[code]?.file;
     return file ? `<img class="tr-product-icon" src="images/${escapeHtml(file)}" alt="${name}" title="${name}" width="22" height="22">` : name;
   }
   const companyLabelHtml = company => `${escapeHtml(companyName(company))} · ${productIcon(company.itemCode)}`;
@@ -469,12 +454,6 @@ const EmployeeTrainingTool = (() => {
       <button type="button" class="tr-pick-step" data-step="1" aria-label="Next employee">›</button>`;
   }
 
-  // The owner's Management level for training card odds, as the game reads
-  // it: the skill's total less its value at level 0 (level 10 with value and
-  // total 11 reads as 10).
-  const managementLevel = sk => !sk ? 0 : sk.total == null ? Math.max(0, sk.level || 0)
-    : Math.max(0, sk.total - ((sk.value ?? sk.total) - (sk.level ?? 0)));
-
   // An employee in their company as the rules read them, { employee,
   // context }: the keep session's (EmployeePlanner.keepSession), so the
   // calculator, card jobs, the feed and the keep step read the same
@@ -619,7 +598,7 @@ const EmployeeTrainingTool = (() => {
   function quoteDetail(q) {
     if (q.value === null) return q.note || 'Not priced.';
     const plans = q.outcomes.length ? [...new Set(q.outcomes.map(o => o.plan.description))].join(' / ') : q.plan.description;
-    return `Here ${signedPP(q.stay)} PP; rearranged ${signedPP(q.value)} PP, of which ${signedPP(q.value - q.stay)} from rearranging. Assumes ${plans}. ${q.note || (q.forecast ? 'Forecast of future training.' : '')}`;
+    return `Here ${signedPP(q.stay)} PP; rearranged ${signedPP(q.value)} PP, of which ${signedPP(q.value - q.stay)} from rearranging. Assumes ${plans}. ${q.leftOut ? `${traitName(q.leftOut)} not counted. ` : ''}${q.note || (q.forecast ? 'Forecast of future training.' : '')}`;
   }
 
   // Positive habits a card's new traits would rule out of every future hand
@@ -643,8 +622,21 @@ const EmployeeTrainingTool = (() => {
     return `<div class="tr-gc-note tr-warn" title="These habits conflict with a trait this card gives, so no later training can offer them. The values are what each would be worth to ${escapeHtml(input.who)} as a habit now. The card value above leaves this out; the career simulation below counts it.">Blocks ${names} in future hands</div>`;
   }
 
+  // Why Recruiter adds nothing for the selected employee: where they work,
+  // or (`planned`) only in the plan around the card, which may move them
+  // and counts no seat that opens after a fixed horizon.
+  function recruiterIdleText(pair, planned = false) {
+    const horizon = assignments?.cardSettings().horizon;
+    const why = planned ? (horizon && horizon !== 'career' ? `no seat opens in the next ${horizon} days, the planner's horizon` : `no seat opens before ${input.who} retires once the plan's moves are made`)
+      : findEmployee(input.pick)?.entry.company.disabledAt ? 'the company is disabled' : `no seat opens before ${input.who} retires`;
+    return pair ? `Recruiter adds nothing: ${why}` : why[0].toUpperCase() + why.slice(1);
+  }
+
   // Each slot's card with its value and, for traits rolled on gain, the
-  // outcomes. Unpriced cards have value null.
+  // outcomes. Unpriced cards have value null. Two new habits with one trait
+  // priced has that trait's value, the least it is worth, and names the
+  // other in `leftOut`. `idle`: the card gives Recruiter where it adds
+  // nothing in the employee's company.
   function pricedHand(e, ctx) {
     if (plannedTool(input.pick)) ctx = withTool(ctx);
     // Decoded once for the hand's cards (EC.subject).
@@ -659,7 +651,10 @@ const EmployeeTrainingTool = (() => {
         const t = EC.TRAIT[c.card === 'mentoring' ? c.to : c.code] || null;
         // A Wild Card's spread, for the verdict (rearranged quotes carry their own outcomes).
         const spread = c.card === 'wildCard' ? EC.wildCardOutcomes(subject) : null;
-        return { slot, c, value, outcomes: tv?.outcomes || [], spread, note: t?.unpriced, when: t?.when, blocks: blockedHabits(c, subject) };
+        const leftOut = c.card === 'habitPair' && value !== null ? c.codes.find(code => EC.traitValue(code, subject).value === null) ?? null : null;
+        // Recruiter is worth 0 where no seat opens while the employee works.
+        const idle = (c.code === 'recruiter' || (c.codes || []).includes('recruiter')) && EC.traitValue('recruiter', subject).value === 0;
+        return { slot, c, value, leftOut, idle, outcomes: tv?.outcomes || [], spread, note: t?.unpriced, when: t?.when, blocks: blockedHabits(c, subject) };
       }).filter(Boolean);
     } finally { subject.free(); }
     const cards = rows.map(x => x.c);
@@ -673,7 +668,7 @@ const EmployeeTrainingTool = (() => {
     const group = shown.result?.groups[0];
     if (shown.status === 'done') rows.forEach((row, i) => {
       const q = group.quotes[i];
-      Object.assign(row, q, { note: q.note || row.note, detail: quoteDetail(q) });
+      Object.assign(row, q, { leftOut: q.leftOut ?? null, note: q.note || row.note, detail: quoteDetail(q) });
     });
     rows.pricing = batch;
     rows.baseline = shown.status === 'done' ? group.baseline?.key ?? null : null;
@@ -710,8 +705,8 @@ const EmployeeTrainingTool = (() => {
   const GAMBLE_SHARE = 0.25;
 
   // The card to take, or a line saying why there's none yet. It also says
-  // when the pick is a gamble against a sure card, and which cards it left
-  // out because they can't be priced.
+  // when the pick is a gamble against a sure card, what a pair's value
+  // leaves out, and which cards it left out because they can't be priced.
   function verdict(hand) {
     if (!hand.length) return { best: null, html: '' };
     if (hand.pricing?.status === 'pending' && !hand.provisional) return { best: null, html: '' };
@@ -736,6 +731,10 @@ const EmployeeTrainingTool = (() => {
       }
       const unpriced = [...new Set(outcomes.filter(o => o.unpriced).map(o => traitName(o.arg)))];
       if (unpriced.length) notes.push(`Its outcomes include ${unpriced.length > 1 ? `${unpriced.slice(0, -1).join(', ')} and ${unpriced.at(-1)}` : unpriced[0]}, counted as zero because their effects aren't priced.`);
+    }
+    for (const x of ranked.filter(x => x.leftOut)) {
+      const kept = x.c.codes.find(code => code !== x.leftOut), effect = EC.TRAIT[x.leftOut]?.when;
+      notes.push(`${escapeHtml(cardName(x.c))} counts ${escapeHtml(traitName(kept))} only. ${escapeHtml(traitName(x.leftOut))}${effect ? ` (${escapeHtml(effect)})` : ''} comes on top${x === best ? '' : ', so weigh it yourself if the cards are close'}.`);
     }
     // Negotiation below the wage floor isn't offered, so it isn't left out.
     for (const x of hand.filter(x => x.value === null && x.c.card !== 'negotiation')) {
@@ -834,6 +833,11 @@ const EmployeeTrainingTool = (() => {
     return `<div class="tr-hand-view" style="--tier: var(--tr-${input.hand.rarity})">${hand.map(x => {
       const isBest = best && x.slot === best.slot;
       const daily = x.value === null ? null : perDayText(x.value, hand.days);
+      const leftOut = x.leftOut ? `${escapeHtml(traitName(x.leftOut))} not counted` : '';
+      // A lone Recruiter card can be worth something after a move, or
+      // nothing only in the plan around it.
+      const idle = x.idle ? (x.c.card === 'habitPair' || x.value === 0 ? escapeHtml(recruiterIdleText(x.c.card === 'habitPair')) : '')
+        : x.c.code === 'recruiter' && x.value === 0 ? escapeHtml(recruiterIdleText(false, true)) : '';
       const groups = listed(x);
       const values = random(x).map(o => o.value);
       const split = groups.length ? `<div class="tr-split">${groups.map(g =>
@@ -849,8 +853,10 @@ const EmployeeTrainingTool = (() => {
         ${blockedText(x.blocks)}</div>
         <div class="tr-gc-value">
           ${x.value === null ? `<div class="tr-gc-pp muted">not priced</div><div class="tr-gc-note">${escapeHtml(x.note || 'depends on the trait')}</div>`
-            : `<div class="tr-gc-pp${x.value < 0 ? ' neg' : ''}"${x.detail ? ` title="${escapeHtml(x.detail)}"` : ''}><span class="tr-gc-num">${values.length ? '≈ ' : ''}${daily || `${signedPP(x.value)} PP`}</span>${values.length ? ' <em>avg</em>' : ''}</div>
+            : `<div class="tr-gc-pp${x.value < 0 ? ' neg' : ''}"${x.detail ? ` title="${escapeHtml(x.detail)}"` : ''}>${leftOut ? '<em>at least</em> ' : ''}<span class="tr-gc-num">${values.length ? '≈ ' : ''}${daily || `${signedPP(x.value)} PP`}</span>${values.length ? ' <em>avg</em>' : ''}</div>
                ${daily ? `<div class="tr-gc-note">${signedPP(x.value)} PP</div>` : ''}
+               ${leftOut ? `<div class="tr-gc-note">${leftOut}</div>` : ''}
+               ${idle ? `<div class="tr-gc-note">${idle}</div>` : ''}
                ${gameDailyText(x.c)}
                ${split}${groups.length ? '' : bar}`}
         </div>
@@ -1195,7 +1201,7 @@ const EmployeeTrainingTool = (() => {
       ${hand.length ? refineLine(hand) : ''}
       ${v.html}
       ${hand.length ? `<div class="tr-hand-row">${handCards(hand, v.best)}
-        ${help('What the card values mean', `Each value is the extra profit per day the card adds, at the PP money value, averaged over the employee's remaining working days. Below it are the production points the card adds before retirement, counting coworkers and moves between your companies. ${escapeHtml(hand.scope)} Wild card averages every eligible trait equally, excluding held traits, conflicts, gender mismatches and partner traits, plus +${EmployeeModel.CFG.wildCardStatGain} to each stat equally. Wages use hired and trained Production; Negotiation reduces wage expectation before Greedy or Modest applies. "Game" is the daily profit the game shows on the card: today's change only, at the market price, so it differs from the career average.`)}</div>
+        ${help('What the card values mean', `Each value is the extra profit per day the card adds, at the PP money value, averaged over the employee's remaining working days. Below it are the production points the card adds before retirement, counting coworkers and moves between your companies. ${escapeHtml(hand.scope)} Wild card averages every eligible trait equally, excluding held traits, conflicts, gender mismatches and partner traits, plus +${EmployeeModel.CFG.wildCardStatGain} to each stat equally. Recruiter counts one more candidate each time a seat opens in the company before the employee retires (a seat that is empty now, or a coworker's when they retire), and is worth 0 when none does. Two new habits with a trait that can't be priced, such as Trainer when you have no energy to train, shows the other trait's value as "at least". Wages use hired and trained Production; Negotiation reduces wage expectation before Greedy or Modest applies. ${toolboxHelp()} "Game" is the daily profit the game shows on the card: today's change only, at the market price, so it differs from the career average.`)}</div>
       ${careerPanel()}` : ''}
       ${warnings.length ? `<ul class="tr-facts">${warnings.map(w => `<li class="tr-warn">${w}</li>`).join('')}</ul>` : ''}`;
   }
@@ -1234,17 +1240,6 @@ const EmployeeTrainingTool = (() => {
   }
 
   // --- Your employees ---
-  async function resolveUser(username) {
-    const needle = username.trim().toLowerCase();
-    const search = await trpc('search.searchAnything', { searchText: username }, { retry: true });
-    const ids = (search?.userIds || []).slice(0, 10);
-    if (!ids.length) throw new Error(`No user found matching "${username}"`);
-    const profiles = await trpcManyValues('user.getUserLite', ids.map(userId => ({ userId })));
-    const exact = profiles.find(u => u && typeof u.username === 'string' && u.username.toLowerCase() === needle);
-    if (!exact) throw new Error(`No exact match for "${username}"`);
-    return exact;
-  }
-
   /* The account's tools from its transaction log (EmployeeAssignments.toolLogOf).
    * Only tool rows are kept, saved per account, so later loads fetch just the
    * pages newer than the last. Toolbox openings filter by item; dismantling,
@@ -1299,7 +1294,8 @@ const EmployeeTrainingTool = (() => {
 
   async function loadTeam(username) {
     steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
-    const lite = await resolveUser(username);
+    const lite = await resolveUsername(username);
+    if (!lite) throw new Error(`No War Era user found with username "${username}".`);
     enforceIrishOnly(lite.country, lite.username);
     const user = await trpc('user.getUserById', { userId: lite._id }, { retry: true });
     steps.setStep(1, 'done', { count: user.username });
@@ -1345,7 +1341,8 @@ const EmployeeTrainingTool = (() => {
       }),
     ]);
     const regionById = Object.fromEntries(regionIds.map((id, i) => [id, regions[i]]));
-    const countryIds = [...new Set(regions.filter(Boolean).map(r => r.country).filter(Boolean))];
+    // The companies' countries and the owner's own.
+    const countryIds = [...new Set([...regions.filter(Boolean).map(r => r.country), user.country].filter(Boolean))];
     // Managers' names and citizenship: an Irish manager is a buddy.
     const contractOf = i => managers[i]?.status === 'fulfilled' ? managers[i].value || null : undefined;
     const managerIds = [...new Set(companies.map((_, i) => contractOf(i)?.user).filter(Boolean))];
@@ -1359,29 +1356,14 @@ const EmployeeTrainingTool = (() => {
     const incomeTax = Object.fromEntries(countryIds.map((id, i) => [id, taxes[i]?.taxes?.income]));
     steps.setStep(3, 'done', { sub: '', count: `${rosters.reduce((n, roster) => n + (roster?.length || 0), 0)} employees` });
     steps.setStep(4, 'done', { sub: profitSub, count: '' });
-    return {
-      userId: user._id,
-      reciprocal,
-      toolLog: await toolLog,
-      totalProfit,
-      username: user.username,
-      management: managementLevel(user.skills?.management),
-      energy: user.skills?.energy?.total ?? null,
-      // The bar as read now; energyNow() adds what regenerates after.
-      energyBar: { value: user.skills?.energy?.currentBarValue ?? null, max: user.skills?.energy?.total ?? null,
-        regen: user.skills?.energy?.hourlyBarRegen ?? 0, at: Date.now() },
-      companies: companies.map((company, i) => ({ company,
-        employees: (Array.isArray(rosters[i]) ? rosters[i] : []).filter(e => !e.leftAt).map(e => ({ ...e, traits: EC.currentTraits(e.traits) })), rosterMissing: !Array.isArray(rosters[i]),
-        estimate: estimates[i] || null, region: regionById[company.region] || null,
-        engineBonus: (computeProductionBonus(taxes[countryIds.indexOf(regionById[company.region]?.country)], regionById[company.region], company.itemCode)?.total || 0) / 100,
-        incomeTax: incomeTax[regionById[company.region]?.country],
-        // An inactive manager (offline 3 days) gives no bonus, whatever the contract says.
-        managerPct: contractOf(i) === undefined ? null : contractOf(i)?.isInactive ? 0 : contractOf(i)?.productionBonusPercent || 0,
-        manager: contractOf(i),
+    const team = EconomySnapshot.teamOf({ user, homeIncomeTax: incomeTax[user.country], toolLog: await toolLog,
+      companies: companies.map((company, i) => ({ company, employees: rosters[i], region: regionById[company.region] || null,
+        incomeTax: incomeTax[regionById[company.region]?.country], manager: contractOf(i),
+        estimate: estimates[i] || null,
         managerUser: managerUser[contractOf(i)?.user] || null,
         managerOffer: offers[i]?.status === 'fulfilled' ? offers[i].value || null : undefined,
-        productionPerPoint: pointValues[i]?.productionPerPoint ?? null })),
-    };
+        productionPerPoint: pointValues[i]?.productionPerPoint ?? null })) });
+    return { ...team, reciprocal, totalProfit };
   }
 
   // What the calculator's text shows of an employee, from the API: `base`
@@ -1458,8 +1440,8 @@ const EmployeeTrainingTool = (() => {
     const rows = team.companies.filter(entry => !entry.rosterMissing).flatMap(entry => entry.employees
       .filter(emp => canAct(emp, entry) && (emp.potentialMax || 0) - (emp.potential || 0) > 0).map(emp => trainRow(emp, entry)));
     rows.sort((a, b) => (b.ready - a.ready) || (b.value - a.value));
-    // A hire's trainings count above what the energy earns training.
-    const alt = altFrom(rows).value;
+    // A hire's trainings count above what the energy earns otherwise.
+    const alt = energyValue().value;
     for (const entry of team.companies) {
       if (!entry.company.disabledAt && !entry.rosterMissing && entry.employees.length < headcountCap(entry.company)) rows.push(hireRow(entry, alt));
     }
@@ -1897,7 +1879,7 @@ const EmployeeTrainingTool = (() => {
         const failed = r.kind === 'train' && batch.result.groups[jobs.findIndex(j => j.subjectId === r.emp._id)];
         return { ...r, basis: failed ? `current-company fallback: ${failed.reason}` : 'current-company hire estimate' };
       });
-      const alt = altFrom(feedMemo.rows).value;
+      const alt = energyValue().value;
       feedMemo.rows = feedMemo.rows.map(r => r.kind === 'hire' ? hireRow(r.entry, alt) : r)
         .sort((a, b) => (b.ready - a.ready) || b.value - a.value);
       feedMemo.published = true;
@@ -1908,19 +1890,16 @@ const EmployeeTrainingTool = (() => {
     return feedMemo.rows;
   }
 
-  // What 10 energy earns elsewhere, in PP. With more trainings than a full
-  // energy bar covers, energy is the limit, so it's the last training the
-  // bar would fund; otherwise the least valuable training; with no team
-  // loaded, a typical employee's. Self-work sets it instead when it pays more.
-  const energyValue = () => altFrom(feedRows());
+  // What 10 energy earns elsewhere today, in PP, and where it goes: today's
+  // point of energyCurve. Energy is kept for the trainings when they come up
+  // and the rest goes to your own work, so it's the last training a day's
+  // energy funds when trainings outnumber it, otherwise self-work.
+  // { value, from }, value 0 with no team loaded.
+  const energyValue = () => energyCurve().length ? energyMemo.today : { value: 0, from: 'self-work' };
 
-  // Energy actions a day: what the bar regenerates in 24 hours, set by the
-  // Energy skill; a full bar when the rate isn't known.
-  function dailyActions() {
-    const regen = team?.energyBar?.regen;
-    if (regen > 0) return Math.max(1, Math.floor(regen * 24 / 10));
-    return team?.energy ? Math.max(1, Math.floor(team.energy / 10)) : null;
-  }
+  // Energy actions a day, the same daily energy the Assignments planner
+  // shares among its learners.
+  const dailyActions = () => EmployeeAssignments.dailyTrainings(team);
 
   // What 10 energy earns elsewhere on each day from today, for the
   // trainings Second Wind adds (EmployeeCore context energyValue). Each day
@@ -1941,18 +1920,24 @@ const EmployeeTrainingTool = (() => {
       .filter(emp => canAct(emp, entry) && (emp.potentialMax || 0) - (emp.potential || 0) > 0).map(emp => {
         const { employee: e, context: ctx } = modelOf(emp, { coworkers: false, energy: [] });
         return { value: EC.trainingOutlook({ ...e, potentialMax: emp.potentialMax }, ctx, { depth: 0 }).value,
-          rate: emp.trainingsPerDay || 1, left: emp.potentialMax - (emp.potential || 0), days: EC.workingDays(e) };
+          rate: emp.trainingsPerDay || 1, left: emp.potentialMax - (emp.potential || 0), days: EC.workingDays(e), name: emp.name };
       }));
     const budget = dailyActions() ?? Infinity;
-    const floor = Math.max(0, selfWorkValue()?.value ?? 0);
+    const self = selfWorkValue();
+    const floor = Math.max(0, self?.value ?? 0);
     const curve = [];
+    let today = null;
     for (let d = 0; ; d++) {
       const units = learners.flatMap(l => Array(Math.max(0, Math.min(l.rate, l.left - l.rate * d)))
-        .fill(l.days > d ? l.value * (l.days - d) / l.days : 0)).sort((a, b) => b - a);
-      curve.push(Math.max(floor, units.length > budget ? units[budget - 1] : floor));
+        .fill({ value: l.days > d ? l.value * (l.days - d) / l.days : 0, name: l.name }));
+      const { last, marginal } = EconomyCore.spendEnergy({ actions: budget, trainings: units, selfWork: floor });
+      if (d === 0) today = last && last.value > floor
+        ? { value: last.value, from: `training ${last.name}, the last training a day's energy pays for` }
+        : { value: floor, from: self?.from || 'self-work' };
+      curve.push(marginal);
       if (!units.length) break;
     }
-    energyMemo = { key, curve };
+    energyMemo = { key, curve, today };
     return curve;
   }
   function energyText() {
@@ -1960,25 +1945,6 @@ const EmployeeTrainingTool = (() => {
     if (!curve.length) return '';
     const later = curve.at(-1) !== curve[0] ? `, ${signedPP(curve.at(-1))} PP once your team's training potential runs out` : '';
     return `Second Wind's extra trainings count only what they add over what their energy would earn that day: ${signedPP(curve[0])} PP per 10 energy now${later}.`;
-  }
-  // A typical employee's next training depends only on management, and
-  // every render asks for it while no training is ready.
-  const typicalOutlooks = new Map();
-  const typicalOutlook = management => {
-    if (!typicalOutlooks.has(management)) typicalOutlooks.set(management, EC.trainingOutlook({}, { management }).value);
-    return typicalOutlooks.get(management);
-  };
-  function altFrom(rows) {
-    const trains = rows.filter(r => r.kind === 'train' && r.ready && !pendingHand(r.emp)).sort((a, b) => b.value - a.value);
-    const self = selfWorkValue();
-    let best;
-    if (!trains.length) best = { value: typicalOutlook(team?.management ?? 0), from: 'a typical employee\'s next training' };
-    else {
-      const bar = dailyActions() ?? trains.length;
-      const r = trains[Math.min(bar, trains.length) - 1];
-      best = { value: r.value, from: `training ${r.emp.name}, ${bar < trains.length ? 'the last training a day\'s energy pays for' : 'your least valuable training'}` };
-    }
-    return self && self.value > best.value ? self : best;
   }
 
   // What 10 energy of your own work earns at your best-margin company, in
@@ -2207,7 +2173,7 @@ const EmployeeTrainingTool = (() => {
     }
     const prefs = prefsHtml(hirePrefs(entry), `What to look for in ${escapeHtml(companyName(entry.company))}`);
     $recruit.innerHTML = `
-      ${help('How candidates are valued', `<p>Each candidate is worth their output after wages until retirement, plus their trait, their trainings and what they change for the coworkers' traits. The happiness on the card is 50 plus 3 for each point of Responsibility, and lasts. Each point of happiness above 50 adds 1% to output.</p><p>Wage expectation is the coloured % on the card. Enter it, the wage, or both; either is enough. Wage expectation is the better clue to the hidden trait, so enter it when you can.</p><p>The trait and potential show only after hire. The trait is the average roll, weighted by how likely each trait is and by what the wage expectation says: above +30% the trait is likely one that raises the wage, such as Greedy, and below −30% Modest. Gendered traits roll only for the candidate's gender, and Misogynist, Man Hater, Girl Power and Band of Brothers count the coworkers of each gender. Potential is averaged from 3 to 10. Each training counts only what it earns beyond the same 10 energy spent elsewhere.</p><p>The verdict compares your best candidate with who you'd likely get from a new set, allowing for how long each would hold the slot. It says to reroll or wait when a new set is likely to do better by more than it costs.</p>`)}
+      ${help('How candidates are valued', `<p>Each candidate is worth their output after wages until retirement and the toolboxes their Luck finds, plus their trait, their trainings and what they change for the coworkers' traits. ${toolboxHelp()} The happiness on the card lasts: what it has above 50 is their Personal morale, which never wears off. Each point of happiness above 50 adds 1% to output.</p><p>Wage expectation is the coloured % on the card. Enter it, the wage, or both; either is enough. Wage expectation is the better clue to the hidden trait, so enter it when you can.</p><p>The trait and potential show only after hire. The trait is the average roll, weighted by how likely each trait is and by what the wage expectation says: above +30% the trait is likely one that raises the wage, such as Greedy, and below −30% Modest. Gendered traits roll only for the candidate's gender, and Misogynist, Man Hater, Girl Power and Band of Brothers count the coworkers of each gender. Potential is averaged from 3 to 10. Each training counts only what it earns beyond the same 10 energy spent elsewhere.</p><p>The verdict compares your best candidate with who you'd likely get from a new set, allowing for how long each would hold the slot. It says to reroll or wait when a new set is likely to do better by more than it costs.</p>`)}
       ${prefs}
       <div class="tr-recruit-top">
         <label class="tr-field" for="tr-r-company"><span>Hiring into</span><select id="tr-r-company" data-r="company">${companyOpts}</select></label>
@@ -2265,7 +2231,7 @@ const EmployeeTrainingTool = (() => {
   function keepRows() {
     if (!team || !market?.ppValue || taken.size) return [];
     const feed = feedRows();
-    const alt = altFrom(feed).value;
+    const alt = energyValue().value;
     const pricer = prepareCardPricing();
     const key = JSON.stringify(['keep', objectId(team), objectId(market), feedMemo.revision, feedMemo.published, alt, todayUtc(), plannerSettings(), pricer.generation]);
     if (keepMemo.key === key) return keepMemo.rows;
@@ -2321,7 +2287,7 @@ const EmployeeTrainingTool = (() => {
     const key = JSON.stringify([objectId(t), objectId(m), todayUtc(), settings]);
     if (keepSessionMemo.key !== key) {
       const prepared = EmployeeAssignments.snapshotOf(t, m, settings);
-      keepSessionMemo = { key, errors: prepared.errors,
+      keepSessionMemo = { key, errors: prepared.errors, toolboxValue: prepared.snapshot?.toolboxValue || 0,
         session: prepared.snapshot ? EmployeePlanner.keepSession({ ...prepared.snapshot, ppValue: m.ppValue }) : null };
     }
     return keepSessionMemo;
@@ -2329,6 +2295,13 @@ const EmployeeTrainingTool = (() => {
   const plannerSettings = () => assignments?.cardSettings() || EmployeeAssignments.sanitize(null).settings;
   // The session for the team and prices loaded now.
   const keepSession = () => team && market?.ppValue ? keepSessionOf(team, market, plannerSettings()).session : null;
+  // For the help texts: what a toolbox counts as on every tab, with the
+  // money it comes to for the workforce loaded now.
+  function toolboxHelp() {
+    const value = team && market?.ppValue ? keepSessionOf(team, market, plannerSettings()).toolboxValue : 0;
+    return `Luck finds toolboxes while an employee works. A toolbox counts as what its tool would earn in your companies, or as what the tool's scraps sell for when that is more${
+      value > 0 ? `: ${value.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} money now` : ''}.`;
+  }
   // Panes left undrawn while hidden, drawn when opened.
   const stalePanes = new Set();
   const paneHidden = name => !!$shell.querySelector(`[data-pane="${name}"]`)?.hidden;
@@ -2447,7 +2420,7 @@ const EmployeeTrainingTool = (() => {
       ? `${plural(act.length, 'employee')} marked Fire or Replace.${top && top !== r ? ` Most worth ${fireOnly(top) ? 'firing' : 'replacing'}: <button type="button" class="tr-link" data-go-tab="keep" data-go-emp="${top.emp._id}">${escapeHtml(top.emp.name)}</button> (${keepVerdict(top) === 'fire' ? escapeHtml(fireWhy(top)) : `a new set beats them ${odds(top.chance)} of the time`}).` : ''}`
       : `Nobody needs replacing. The closest is ${rows[0] === r ? 'this employee' : `<button type="button" class="tr-link" data-go-tab="keep" data-go-emp="${rows[0].emp._id}">${escapeHtml(rows[0].emp.name)}</button>`}: a new set beats them ${odds(rows[0].chance)} of the time.`;
     $fire.innerHTML = `
-      ${help('How this is worked out', `<p><strong>Keeping</strong> counts what the employee will still earn you before retirement: their work after wages, their traits, their trainings left, and what their traits do for coworkers.</p><p><strong>Replacing</strong> counts the best candidate you'd likely pick from a new set, less the 10 energy a hire costs. Firing costs nothing else.</p><p>Both sides allow for how long each person holds the slot. Someone who retires sooner frees it sooner for the next hire, so a long career is only worth what it earns above that.</p><p><strong>Replace</strong>: a new set beats them at least 2 times in 3. <strong>Close</strong>: at least 1 time in 3. <strong>Fire</strong>: they cost more than they earn. <strong>Fire later</strong>: they earn more than they cost until a set day, often when a coworker retires, and less after it, so firing them that day beats both firing them now and keeping them.</p>`)}
+      ${help('How this is worked out', `<p><strong>Keeping</strong> counts what the employee will still earn you before retirement: their work after wages, the toolboxes they find, their traits, their trainings left, and what their traits do for coworkers. ${toolboxHelp()}</p><p><strong>Replacing</strong> counts the best candidate you'd likely pick from a new set, less the 10 energy a hire costs. Firing costs nothing else.</p><p>Both sides allow for how long each person holds the slot. Someone who retires sooner frees it sooner for the next hire, so a long career is only worth what it earns above that.</p><p><strong>Replace</strong>: a new set beats them at least 2 times in 3. <strong>Close</strong>: at least 1 time in 3. <strong>Fire</strong>: they cost more than they earn. <strong>Fire later</strong>: they earn more than they cost until a set day, often when a coworker retires, and less after it, so firing them that day beats both firing them now and keeping them.</p>`)}
       ${rows.pending ? `<div class="tr-refine" role="status"><span>Updating for your latest change…</span>${EmployeeAssignments.busyBar()}</div>`
         : '<div class="tr-refine is-done" role="status"><span>Up to date.</span><div class="tr-refine-bar" aria-hidden="true"></div></div>'}
       <div class="tr-verdict tr-keep-${v}"><span class="tr-verdict-take">${VERDICT[v]}${v === 'close' ? ' call' : ''}</span><small>${why}</small>
@@ -2519,7 +2492,7 @@ const EmployeeTrainingTool = (() => {
     const name = `Candidate ${LETTERS[best.i]}`;
     // Waiting a day leaves the slot empty for a day.
     const rerollNet = fresh.best - rerollCost, waitNet = fresh.best - fresh.rate;
-    // Where the 10 energy goes instead: "training Ana, your least valuable training" → "training Ana".
+    // Where the 10 energy goes instead: "training Ana, the last training a day's energy pays for" → "training Ana".
     const elsewhere = escapeHtml(alt.from.split(',')[0]);
     let take, why;
     if (best.v.total < alt.value) {
@@ -2551,7 +2524,7 @@ const EmployeeTrainingTool = (() => {
     next: ['Next training value', r => r.next?.value, -1],
     left: ['Trainings left', r => r.left, -1],
     production: ['Production', r => r.prod, -1],
-    responsibility: ['Lasting happiness', r => r.emp.breakdown?.responsibility?.total ?? r.emp.base?.responsibility ?? 0, -1],
+    responsibility: ['Personal morale', r => r.emp.breakdown?.responsibility?.total ?? r.emp.base?.responsibility ?? 0, -1],
     luck: ['Luck', r => r.emp.breakdown?.luck?.total ?? r.emp.base?.luck ?? 0, -1],
     traits: ['Number of traits', r => (r.emp.traits || []).length, -1],
     age: ['Age, youngest first', r => r.emp.age, 1],
@@ -2573,11 +2546,15 @@ const EmployeeTrainingTool = (() => {
 
   const sentence = code => { const w = words(code); return w[0] + w.slice(1).toLowerCase(); };
   // A happiness contribution's cause, as the game's breakdown names it.
+  const HAPPINESS_CAUSE = {
+    responsibility: 'Personal morale', incomeTax: 'Employee tax', managerCare: 'Cared for by manager',
+    recentlyMoved: 'Moved recently', event: 'Event', storageFull: 'Storage full', unpaid: 'Unpaid',
+    regionAttacked: 'Region under attack',
+  };
   function happinessCause(c) {
     if (c.revealed === false) return 'Hidden trait';
     if (c.reason === 'trait' && c.code) return traitName(c.code);
-    return { responsibility: 'Responsibility', incomeTax: 'Income tax', managerCare: 'Manager care', recentlyMoved: 'Recently moved', event: 'Employee event' }[c.reason]
-      || sentence(c.reason || 'other');
+    return HAPPINESS_CAUSE[c.reason] || sentence(c.reason || 'other');
   }
 
   // Happiness from the employee record: the value, what moves it, and
@@ -2643,7 +2620,7 @@ const EmployeeTrainingTool = (() => {
           <span class="tr-badges">${flagsOf(emp, entry, verdicts, topTrain)}</span></td>
         <td data-label="Age" class="num">${emp.age}<small>${toRetire > 0 ? `${plural(toRetire, 'day')} left` : 'retiring'}</small></td>
         <td data-label="Prod" class="num">${stat(emp, 'production')}</td>
-        <td data-label="Lasting happiness" class="num">${stat(emp, 'responsibility')}</td>
+        <td data-label="Personal morale" class="num">${stat(emp, 'responsibility')}</td>
         <td data-label="Luck" class="num">${stat(emp, 'luck')}</td>
         <td data-label="Trainings"><span class="tr-emp-pips" title="${emp.potential || 0} used of ${emp.potentialMax || 0}">${Array.from({ length: emp.potentialMax || 0 }, (_, k) => `<i${k < (emp.potential || 0) ? ' class="used"' : ''}></i>`).join('')}</span>
           <small>${emp.potential || 0} used, ${left} left${status ? ` · ${status}` : ''}</small></td>
@@ -2662,7 +2639,7 @@ const EmployeeTrainingTool = (() => {
         <span class="tr-muted" role="status">${plural(shown.length, 'employee')} shown</span>
       </div>
       <div class="tr-emps-wrap"><table class="tr-emps">
-        <thead><tr>${[['name', 'Employee'], ['age', 'Age', 1], ['production', 'Prod', 1], ['responsibility', 'Lasting happiness', 1], ['luck', 'Luck', 1], ['left', 'Trainings'],
+        <thead><tr>${[['name', 'Employee'], ['age', 'Age', 1], ['production', 'Prod', 1], ['responsibility', 'Personal morale', 1], ['luck', 'Luck', 1], ['left', 'Trainings'],
           ['next', 'Next training', 1], ['traits', 'Traits'], ['happiness', 'Happiness'], ['profit', 'Profit / day', 1]].map(([key, label, num]) => {
             const on = empView.sort === key, dir = EMP_SORTS[key][2] * (empView.flip ? -1 : 1);
             return `<th scope="col"${num ? ' class="num"' : ''} aria-sort="${on ? (dir > 0 ? 'ascending' : 'descending') : 'none'}"><button type="button" class="tr-emps-sort" data-emp-sort="${key}">${label}${on ? `<span aria-hidden="true">${dir > 0 ? '▲' : '▼'}</span>` : ''}</button></th>`;

@@ -1,9 +1,10 @@
 /*
  *  FIGHTING INPUT SNAPSHOT  (the fighting build optimiser's only fetcher)
- *  load(username) fetches the profile, game config, country taxes, the
- *  player's companies with their employees and managers, and market
- *  prices; buildSnapshot(raw) turns those raw responses into
- *  one frozen snapshot with fetch timestamps. fighting-core.js evaluates
+ *  load(username) fetches the profile and the player's unit, game config,
+ *  country taxes, the economy (EconomySnapshot: companies, employees,
+ *  managers, product prices) and market prices; buildSnapshot(raw) turns
+ *  those raw responses into one frozen snapshot with fetch timestamps,
+ *  the companies valued by the employee model. FightingCore evaluates
  *  builds against the snapshot and never fetches during a run.
  *
  *  Currently equipped gear is no baseline for the search: it turns over
@@ -12,17 +13,18 @@
  */
 const FightingSnapshot = (() => {
   const inNode = typeof module !== 'undefined' && module.exports;
-  // Employee output and the manager market are Employee Training's rules.
-  const Employees = inNode ? require('./employee-core.js') : EmployeeCore;
-  const Managers = inNode ? require('./manager-core.js') : ManagerCore;
+  // Companies, employees and trainings are valued by the employee model.
+  const Economy = inNode ? require('./economy-snapshot.js') : EconomySnapshot;
 
   const DEFAULT_SETTINGS = {
     // Shared battle conditions, applied alike to every candidate.
     battleBonus: 0.60,
+    unitType: null,          // 'paramilitary' | 'stateArmy' | 'privateMercenary'; null = the player's unit's
+    underContract: false,    // a Private Mercenary's higher cap
     rankDamagePct: null,     // military rank damage %; null = the profile's
     bountyPer1000: 0,        // coins per 1,000 damage
     muHelpHealthPerDay: 0,   // the player's own estimate; adds health only above zero
-    incomeToggles: { production: true, employees: true, manager: true, bounty: true, cases: true, scrap: true },
+    incomeToggles: { production: true, employees: true, manager: true, bounty: true, league: true, unitLeague: true, cases: true, scrap: true },
     // A manager job's pay per Management point an hour; null = the market average.
     managerRate: null,
     freshnessHours: 24,      // market prices older than this are stale
@@ -107,7 +109,10 @@ const FightingSnapshot = (() => {
     };
   }
 
-  function profileOf(u, skillNames, equipped) {
+  // A unit without a type is Paramilitary, as is a player in no unit.
+  const unitTypeOf = (unit) => unit?.type || 'paramilitary';
+
+  function profileOf(u, skillNames, equipped, unit) {
     const perSkill = (field) => Object.fromEntries(skillNames.map(k => [k, u.skills?.[k]?.[field] || 0]));
     return {
       userId: u._id, username: u.username, countryId: u.country ?? null,
@@ -117,9 +122,12 @@ const FightingSnapshot = (() => {
       // The real spendable total, not level × 4.
       ordinarySkillBudget: u.leveling?.totalSkillPoints ?? 0,
       prestigeBoosts: perSkill('prestige'),
-      // Flat skill bonuses from the country's strategic resources, which
-      // the game adds to a skill's value whatever its level.
+      // Flat skill bonuses from the alliance's (or a country without one's)
+      // strategic resources, which the game adds to a skill's value whatever
+      // its level. A Private Mercenary's profile has none.
       strategicBoosts: perSkill('strategic'),
+      // The unit's type when it loaded; unknown (null) if it didn't.
+      unitType: u.mu ? (unit ? unitTypeOf(unit.data) : null) : unitTypeOf(null),
       currentSkills: perSkill('level'),
       equipped: equippedOf(equipped?.data),
     };
@@ -132,7 +140,7 @@ const FightingSnapshot = (() => {
   // falling back to the game's price when a book is empty.
   const refreshable = (p) => fromBook(p) || p.source === AVERAGE;
 
-  // Lowest ask, else the highest bid — the same rule as Daily Profit.
+  // Lowest ask, else the highest bid.
   // Trading orders carry no market tax: a buy of 1,000 light ammo at 0.202
   // took exactly 202 from the balance (tested 2026-10-19).
   const orderPrices = (orders) => (orders || []).map(o => o?.price).filter(p => typeof p === 'number');
@@ -182,83 +190,45 @@ const FightingSnapshot = (() => {
     })).sort((a, b) => a.price - b.price);
   }
 
-  const finite = (x) => typeof x === 'number' && Number.isFinite(x);
+  // A league prize: money, Cases (case1) and Elite Cases (case2); null
+  // for an unpaid place.
+  const prizeOf = (p) => p ? { money: p.money || 0, case1: p.case1 || 0, case2: p.case2 || 0 } : null;
 
-  // An employee as the build's Management can change them: output an hour
-  // before bonuses, the bonus without the owner's Management or the
-  // manager (happiness, tool, specialization, traits, events, core
-  // region), and the hourly wage. Output an hour is Production ÷ 4 ×
-  // (1 + bonus), Production being hired, trained and trait points together
-  // (Employee Training's model; the API's estimate matches it).
-  function employeeOf(e) {
-    const contributions = e?.productionBonus?.contributions || [];
-    const owned = contributions.filter(c => c.source === 'management' || c.source === 'manager')
-      .reduce((sum, c) => sum + (c.percent || 0), 0);
-    const total = e?.productionBonus?.total;
-    const production = e?.breakdown?.production?.total;
-    const baseOutput = finite(production) ? production / Employees.CFG.outputDivisor
-      : finite(e?.estimate?.production) && finite(total) ? e.estimate.production / (1 + total / 100) : null;
-    return { id: e?._id ?? null, name: e?.name ?? null, baseOutput,
-             otherBonusPct: finite(total) ? total - owned : null, wage: finite(e?.wage) ? e.wage : null };
+  // The player's weekly league group (league.getUserLeague): when the week
+  // ends, each rival's damage so far, and the group's prize per place,
+  // its level bonus included. null outside a group.
+  function leagueOf(r, userId) {
+    const d = r?.data;
+    if (!d?.league || !Array.isArray(d.rows) || !d.weekEndsAt) return null;
+    return { fetchedAt: iso(r.fetchedAt), weekEndsAt: iso(d.weekEndsAt), multiplier: d.league.multiplier ?? null,
+             rivals: d.rows.filter(x => x.user !== userId).map(x => x.points || 0),
+             prizes: (d.placeRewards || []).map(prizeOf) };
   }
 
-  // A hired manager: the bonus they give each employee and their pay. An
-  // inactive manager (offline for days) gives neither (manager-core.js).
-  function managerOf(contract) {
-    if (!contract?._id && !contract?.user) return null;
-    return { bonusPct: finite(contract.productionBonusPercent) ? contract.productionBonusPercent : 0,
-             hourlyWage: finite(contract.hourlyWage) ? contract.hourlyWage : 0, inactive: !!contract.isInactive };
-  }
-
-  // Products and their inputs at Employee Training's price, the average of
-  // their latest trades (EmployeeCore.tradePrice), as of each fetch.
-  function productPricesOf(trades) {
-    const out = {};
-    for (const [code, page] of Object.entries(trades || {})) {
-      const list = listOf(page?.data);
-      const value = Employees.tradePrice(list, Date.parse(page.fetchedAt));
-      if (value == null) continue;
-      out[code] = { value, fetchedAt: iso(page.fetchedAt),
-        tradeDate: iso(list.reduce((m, t) => (t?.createdAt > m ? t.createdAt : m), '') || null),
-        taxBasis: 'untaxed', source: 'recent trades' };
-    }
-    return out;
-  }
-
-  // Company income inputs: what every item needs to make and sells for
-  // (for margins), each of the player's companies as it runs today, and
-  // what a manager job pays a point. A company whose roster didn't load
-  // has employees null.
-  function productionOf(raw, gameConfig) {
-    if (!raw.companies?.data) return null;
-    const items = {};
-    for (const [code, it] of Object.entries(gameConfig.items || {})) {
-      if (it?.productionPoints > 0) items[code] = { productionPoints: it.productionPoints, productionNeeds: { ...(it.productionNeeds || {}) } };
-    }
-    const companies = listOf(raw.companies.data).filter(r => r?.company?._id).map(({ company: c, employees, manager }) => ({
-      id: c._id, name: c.name || null, item: c.itemCode || null, disabled: !!c.disabledAt,
-      engineLevel: c.activeUpgradeLevels?.automatedEngine ?? 0,
-      // Break Room level n holds n employees; a company without it has level 1.
-      breakRoom: c.activeUpgradeLevels?.breakRoom ?? 1,
-      employees: Array.isArray(employees) ? employees.filter(e => e && !e.leftAt).map(employeeOf) : null,
-      manager: managerOf(manager),
-    }));
-    return {
-      fetchedAt: iso(raw.companies.fetchedAt), items, prices: productPricesOf(raw.productTrades), companies,
-      managerRate: Managers.rateBand(raw.managerWageStats?.data, gameConfig.skills?.management?.levels)?.average ?? null,
-    };
+  // The player's unit's league group (muLeague.getMuLeague): its division,
+  // the unit's and the player's damage so far, the other units' damage, and
+  // the unit's prize per place, shared out by damage. null outside the league.
+  function unitLeagueOf(r, muId, userId) {
+    const d = r?.data;
+    const rows = Array.isArray(d?.rows) ? [...d.rows].sort((a, b) => a.rank - b.rank) : [];
+    const own = rows.find(x => x.mu === muId);
+    if (!own || !d.weekEndsAt) return null;
+    return { fetchedAt: iso(r.fetchedAt), weekEndsAt: iso(d.weekEndsAt), division: own.division ?? null,
+             unitPoints: own.points || 0, ownPoints: (d.shares || []).find(x => x.user === userId)?.points || 0,
+             rivals: rows.filter(x => x !== own).map(x => x.points || 0),
+             prizes: rows.map(x => prizeOf(x.pot)) };
   }
 
   /**
-   * raw: { profile, gameConfig, countries, equipped?, companies?, managerWageStats?,
-   *        gamePrices?, orderBooks: { [code]: r }, productTrades?: { [code]: r },
+   * raw: { profile, gameConfig, countries, equipped?, unit?, league?, unitLeague?, companies?, ppValue?,
+   *        managerWageStats?, gamePrices?, orderBooks: { [code]: r }, productTrades?: { [code]: r },
    *        equipmentTrades: { [code]: r } }
-   * where each r is { data, fetchedAt } (equipped and the company inputs may
-   * be null), companies.data is [{ company, employees, manager }] per owned
-   * company (company.getById, employee.getCompanyEmployees and
-   * manager.getByCompanyId), managerWageStats.data is
-   * managerOffer.getWageStats, gamePrices.data itemTrading.getPrices and
-   * productTrades a product's latest trades (transaction.getPaginatedTransactions).
+   * where each r is { data, fetchedAt } (equipped, unit and the company
+   * inputs may be null), unit.data is the player's unit (mu.getById), league.data
+   * league.getUserLeague, unitLeague.data muLeague.getMuLeague for the unit,
+   * gamePrices.data itemTrading.getPrices, and the economy's parts
+   * (companies, ppValue, managerWageStats, productTrades) are
+   * EconomySnapshot.build's.
    */
   function buildSnapshot(raw, settings = {}) {
     const config = configOf(raw.gameConfig.data);
@@ -275,6 +245,7 @@ const FightingSnapshot = (() => {
         prices[code] = { value, fetchedAt: iso(raw.gamePrices.fetchedAt), tradeDate: null, taxBasis: 'untaxed', source: AVERAGE };
       }
     }
+    const economy = Economy.build(raw);
     const fetchTimes = [raw.profile, raw.gameConfig, raw.countries, raw.companies, raw.managerWageStats, raw.gamePrices,
       ...Object.values(raw.orderBooks || {}), ...Object.values(raw.productTrades || {}), ...Object.values(raw.equipmentTrades || {})]
       .map(r => r?.fetchedAt).filter(Boolean).map(iso).sort();
@@ -285,12 +256,15 @@ const FightingSnapshot = (() => {
         profile: iso(raw.profile.fetchedAt), gameConfig: iso(raw.gameConfig.fetchedAt),
         countries: iso(raw.countries.fetchedAt), companies: iso(raw.companies?.fetchedAt),
       },
-      profile: profileOf(raw.profile.data, Object.keys(config.skills), raw.equipped),
+      profile: profileOf(raw.profile.data, Object.keys(config.skills), raw.equipped, raw.unit),
       config,
       countries,
       prices,
       equipment: equipmentOf(raw.equipmentTrades),
-      production: productionOf(raw, raw.gameConfig.data),
+      production: economy.production,
+      trainings: economy.trainings,
+      league: leagueOf(raw.league, raw.profile.data?._id),
+      unitLeague: unitLeagueOf(raw.unitLeague, raw.profile.data?.mu, raw.profile.data?._id),
       settings: mergeSettings(DEFAULT_SETTINGS, settings),
     });
   }
@@ -346,52 +320,42 @@ const FightingSnapshot = (() => {
   // panel: 2 profile & config, 3 companies, employees & managers, 4 market
   // prices (consumables and loot), product and equipment sales.
   async function load(player, { step = () => {} } = {}) {
-    step(2, 'active', { sub: 'Profile, equipped gear, game config and country taxes' });
-    const [profile, gameConfig, countries, equipped] = await Promise.all([
-      fs_trpc('user.getUserById', { userId: player._id }).then(stamped),
+    step(2, 'active', { sub: 'Profile, unit, league boards, equipped gear, game config and country taxes' });
+    let unit = null, unitLeague = null;
+    const [profile, gameConfig, countries, equipped, league] = await Promise.all([
+      fs_trpc('user.getUserById', { userId: player._id }).then(stamped).then(async (p) => {
+        if (p.data?.mu) [unit, unitLeague] = await Promise.all([
+          fs_trpc('mu.getById', { muId: p.data.mu }).then(stamped).catch(() => null),
+          fs_trpc('muLeague.getMuLeague', { muId: p.data.mu }).then(stamped).catch(() => null),
+        ]);
+        return p;
+      }),
       fs_trpc('gameConfig.getGameConfig', {}).then(stamped),
       fs_trpc('country.getAllCountries', {}).then(stamped),
       fs_trpc('inventory.fetchCurrentEquipment', { userId: player._id }).then(stamped).catch(() => null),
+      fs_trpc('league.getUserLeague', { userId: player._id }).then(stamped).catch(() => null),
     ]);
     step(2, 'done');
 
-    step(3, 'active', { sub: 'Your companies, their employees and managers, and manager pay' });
-    const list = await fs_trpc('company.getCompanies', { userId: player._id, perPage: 100 }).catch(() => null);
-    const ids = list ? listOf(list) : null;
-    let companies = null;
-    if (ids) {
-      const byCompany = ids.map(companyId => ({ companyId }));
-      const [records, rosters, managers] = await Promise.all([
-        trpcManyValues('company.getById', byCompany),
-        trpcManyValues('employee.getCompanyEmployees', byCompany),
-        trpcManyValues('manager.getByCompanyId', byCompany),
-      ]);
-      // A company that didn't load at all is left out; a missing roster
-      // leaves its employees unknown.
-      companies = stamped(records.map((company, i) => company && { company, employees: rosters[i], manager: managers[i] }).filter(Boolean));
-    }
-    const managerWageStats = await fs_trpc('managerOffer.getWageStats', {}).then(stamped).catch(() => null);
-    step(3, 'done', { count: companies ? `${companies.data.length} companies` : 'unavailable' });
+    step(3, 'active', { sub: 'Your companies, their employees and managers, product prices and manager pay' });
+    const economy = await Economy.load(player, { profile, gameConfig, countries });
+    step(3, 'done', { count: economy.companies ? `${economy.companies.data.length} companies` : 'unavailable' });
 
     const items = Object.entries(gameConfig.data?.items || {});
     const orderBookCodes = items.filter(([code, it]) => isFood(it) || isAmmo(it) || isPill(it) || LOOT_CODES.includes(code)).map(([code]) => code);
-    const productCodes = items.filter(([, it]) => it.productionPoints > 0).map(([code]) => code);
     const gear = items.filter(([, it]) => isEquipment(it)).map(([code]) => code);
-    step(4, 'active', { sub: 'Consumable and loot order books, recent product and equipment sales' });
-    const [books, sales, gamePrices, trades] = await Promise.all([
+    step(4, 'active', { sub: 'Consumable and loot order books, recent equipment sales' });
+    const [books, gamePrices, trades] = await Promise.all([
       trpcManyValues('tradingOrder.getTopOrders', orderBookCodes.map(itemCode => ({ itemCode }))),
-      trpcManyValues('transaction.getPaginatedTransactions',
-        productCodes.map(itemCode => ({ transactionType: 'trading', itemCode, limit: Employees.PRICE_TRADES.sample }))),
       fs_trpc('itemTrading.getPrices', {}).then(stamped).catch(() => null),
       trpcManyValues('transaction.getPaginatedTransactions',
         gear.map(itemCode => ({ transactionType: 'itemMarket', itemCode, limit: TRADE_SAMPLES }))),
     ]);
-    step(4, 'done', { count: `${new Set([...orderBookCodes, ...productCodes, ...gear]).size} items` });
+    step(4, 'done', { count: `${new Set([...orderBookCodes, ...gear]).size} items` });
 
     return buildSnapshot({
-      profile, gameConfig, countries, equipped, companies, managerWageStats, gamePrices,
+      ...economy, equipped, unit, league, unitLeague, gamePrices,
       orderBooks: stampedBy(orderBookCodes, books),
-      productTrades: stampedBy(productCodes, sales),
       equipmentTrades: stampedBy(gear, trades),
     });
   }

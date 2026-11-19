@@ -11,11 +11,11 @@
  *  algorithm, which is why every result carries the combat label.
  */
 const FightingCore = (() => {
-  // The cost curve and prestige effective levels are the Skill Point
-  // Advisor's rules; don't fork them.
+  // The cost curve, prestige effective levels and the economy's day are
+  // shared rules; don't fork them.
   const inNode = typeof module !== 'undefined' && module.exports;
-  const SkillRules = inNode
-    ? require('./sp-advisor-core.js') : { costToReachLevel, effectiveLevel, skillValueAtLevel };
+  const Skills = inNode ? require('./skill-rules.js') : SkillRules;
+  const Economy = inNode ? require('./economy-core.js') : EconomyCore;
 
   const SLOTS = ['weapon', 'helmet', 'chest', 'gloves', 'pants', 'boots'];
   const HOURS_PER_DAY = 24;
@@ -33,17 +33,40 @@ const FightingCore = (() => {
     epic: { base: 54, bonus: 108 }, legendary: { base: 162, bonus: 324 }, mythic: { base: 486, bonus: 972 },
   };
   const BATTLE_BONUS_DEFAULT = 0.60;
+  // What a unit's type changes here (client unit-type effects): a Private
+  // Mercenary's battle bonuses are capped, higher under contract, and it gets
+  // no nationality bonuses, strategic resources included. Its other doubled
+  // or added bonuses are part of the battle bonus the player types.
+  const UNIT_TYPES = {
+    paramilitary:     { label: 'Paramilitary',      cap: null, strategic: true },
+    stateArmy:        { label: 'State Army',        cap: null, strategic: true },
+    privateMercenary: { label: 'Private Mercenary', cap: 0.70, capUnderContract: 0.75, strategic: false },
+  };
   // Bumped whenever a formula changes what a strategy evaluates to.
-  const MODEL_VERSION = 'fighting-model-8';
+  const MODEL_VERSION = 'fighting-model-14';
+
+  // The unit type a run plans for: the setting, else the player's unit's.
+  const unitTypeOf = (snapshot) => [snapshot.settings?.unitType, snapshot.profile.unitType].find(t => UNIT_TYPES[t]) || 'paramilitary';
+  function battleBonusCap(snapshot) {
+    const t = UNIT_TYPES[unitTypeOf(snapshot)];
+    return t.cap == null ? null : snapshot.settings?.underContract ? t.capUnderContract : t.cap;
+  }
+  // The battle bonus builds use: the setting, held to the unit type's cap.
+  function battleBonusOf(snapshot) {
+    const cap = battleBonusCap(snapshot), bonus = snapshot.settings.battleBonus;
+    return cap == null ? bonus : Math.min(bonus, cap);
+  }
+  const strategicBoostsOf = (snapshot) => UNIT_TYPES[unitTypeOf(snapshot)].strategic ? snapshot.profile.strategicBoosts || {} : {};
 
   function effectiveSkills(snapshot, ordinary) {
     const out = {};
+    const boosts = strategicBoostsOf(snapshot);
     for (const [name, table] of Object.entries(snapshot.config.skills)) {
       const o = ordinary[name] || 0;
       const p = snapshot.profile.prestigeBoosts?.[name] || 0;
-      const level = SkillRules.effectiveLevel(o, p, snapshot.config.prestigeSkillBonusLevels ?? 1);
-      const strategic = snapshot.profile.strategicBoosts?.[name] || 0;
-      out[name] = { ordinary: o, prestige: p, level, strategic, value: SkillRules.skillValueAtLevel(table.values, level) + strategic };
+      const level = Skills.effectiveLevel(o, p, snapshot.config.prestigeSkillBonusLevels ?? 1);
+      const strategic = boosts[name] || 0;
+      out[name] = { ordinary: o, prestige: p, level, strategic, value: Skills.skillValueAtLevel(table.values, level) + strategic };
     }
     return out;
   }
@@ -141,217 +164,80 @@ const FightingCore = (() => {
   // Income streams in ledger order. Each is disjoint: materials, wages and
   // manager pay sit inside a stream's net figure and are never deducted again.
   const STREAMS = [
-    { id: 'production', label: 'Engines and self-work' },
+    { id: 'production', label: 'Engines, trainings and self-work' },
     { id: 'employees',  label: 'Employees after wages and managers' },
     { id: 'manager',    label: 'Your manager job' },
     { id: 'bounty',     label: 'Bounty' },
+    { id: 'league',     label: 'Weekly league', prizeCases: true },
+    { id: 'unitLeague', label: 'Unit league', prizeCases: true },
     { id: 'cases',      label: 'Cases', saleProceeds: true },
     { id: 'scrap',      label: 'Scrap', saleProceeds: true },
   ];
   // Every player can run two companies before any company skill; a build
   // never runs fewer.
-  const MIN_COMPANIES = 2;
+  const MIN_COMPANIES = Economy.MIN_COMPANIES;
   const streamEnabled = (snapshot, id) => snapshot.settings.incomeToggles?.[id] !== false;
 
   const skillValueOf = (skills, k) => skills[k]?.value || 0;
 
-  // The owner's Management and a hired manager each add this many percent
-  // to every employee's output bonus per point (client config
-  // managementBonusPercentPerLevel), with no cap on either or both
-  // together: live rosters show 24% + 24% (2026-11-08).
-  const MANAGEMENT_PCT_PER_POINT = 2;
-  const ENERGY_PER_ACTION = 10;
-  const median = (xs) => {
-    if (!xs.length) return null;
-    const s = [...xs].sort((a, b) => a - b), mid = s.length >> 1;
-    return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
-  };
-
-  // Money per production point of an item at Employee Training's prices,
-  // the average of recent trades: (sale price − inputs) ÷ productionPoints.
-  // null when anything is unpriced.
-  const productPrice = (snapshot, code) => snapshot.production?.prices?.[code]?.value ?? null;
-  function marginPerPP(snapshot, code) {
-    const it = snapshot.production?.items?.[code];
-    const sale = productPrice(snapshot, code);
-    if (!(it?.productionPoints > 0) || sale == null) return null;
-    let inputs = 0;
-    for (const [input, qty] of Object.entries(it.productionNeeds || {})) {
-      const p = productPrice(snapshot, input);
-      if (p == null) return null;
-      inputs += qty * p;
-    }
-    return (sale - inputs) / it.productionPoints;
-  }
-  const engineDailyProd = (snapshot, level) => snapshot.config.upgradesConfig?.automatedEngine?.levels?.[level]?.stats?.dailyProd || 0;
-
   /*
-   *  What a build's skills don't change, worked out once per snapshot: each
-   *  owned company's margin, engine output and staff, the product self-work
-   *  and new companies make, and the median company a new one copies.
-   *
-   *  Self-work and new companies make the best-margin product among the
-   *  enabled companies (the market's best when there are none), so they
-   *  don't depend on which companies a build keeps.
+   *  League prizes. A board is this week's group: the rivals' damage so far
+   *  and the prize per place (null unpaid). Each rival keeps their pace so
+   *  far for the rest of the week, and the build deals a week of its daily
+   *  damage. Prize cases are valued at market, as loot is.
    */
-  const prepared = new WeakMap();
-  function preparedProduction(snapshot) {
-    if (prepared.has(snapshot)) return prepared.get(snapshot);
-    const production = snapshot.production;
-    let out = null;
-    if (production) {
-      const companies = production.companies.map(c => ({ ...c, margin: c.item ? marginPerPP(snapshot, c.item) : null,
-        enginePP: c.disabled ? 0 : engineDailyProd(snapshot, c.engineLevel) }));
-      const enabled = companies.filter(c => !c.disabled);
-      const best = (codes) => codes.map(code => ({ item: code, margin: marginPerPP(snapshot, code) }))
-        .filter(t => t.margin != null).sort((a, b) => b.margin - a.margin || a.item.localeCompare(b.item))[0] || null;
-      const target = best([...new Set(enabled.map(c => c.item).filter(Boolean))]) || best(Object.keys(production.items));
-      const engineLevel = Math.round(median(enabled.map(c => c.engineLevel)) ?? 1);
-      const template = {
-        engineLevel, enginePP: engineDailyProd(snapshot, engineLevel),
-        slots: Math.max(1, Math.round(median(enabled.map(c => c.breakRoom)) ?? 1)),
-        // Every current employee, as a new company's hire might be (no manager).
-        employees: enabled.flatMap(c => c.employees || []),
-      };
-      // Prices the income rests on, for staleness.
-      const codes = new Set(target ? [target.item] : []);
-      for (const c of enabled) if (c.item) codes.add(c.item);
-      for (const code of [...codes]) Object.keys(production.items[code]?.productionNeeds || {}).forEach(k => codes.add(k));
-      out = { companies, target, template, priceCodes: [...codes] };
-    }
-    prepared.set(snapshot, out);
-    return out;
+  const WEEK_MS = 7 * HOURS_PER_DAY * HOUR_MS;
+  // How far into its week a board was read (at least an hour), in days, and
+  // what a pace so far is multiplied by for the whole week.
+  function weekPace(board) {
+    const elapsed = Math.min(WEEK_MS, Math.max(HOUR_MS, WEEK_MS - (Date.parse(board.weekEndsAt) - Date.parse(board.fetchedAt))));
+    return { days: elapsed / (HOURS_PER_DAY * HOUR_MS), scale: WEEK_MS / elapsed };
+  }
+  const PRIZE_CASES = ['case1', 'case2'];
+  const prizeValue = (snapshot, prize) => prize == null ? 0
+    : PRIZE_CASES.some(code => prize[code] > 0 && priceOf(snapshot, code) == null) ? null
+    : prize.money + PRIZE_CASES.reduce((sum, code) => sum + (prize[code] > 0 ? prize[code] * priceOf(snapshot, code) : 0), 0);
+  const placeAmong = (rivals, scale, week) => 1 + rivals.filter(p => p * scale > week).length;
+
+  // The weekly league: the build's place in the player's group.
+  function weeklyLeague(snapshot, dailyDamage) {
+    const board = snapshot.league;
+    if (!board) return { amount: 0 };
+    const { days, scale } = weekPace(board), week = 7 * dailyDamage;
+    const place = placeAmong(board.rivals, scale, week);
+    const prize = board.prizes[place - 1] ?? null, value = prizeValue(snapshot, prize);
+    return { place, of: board.rivals.length + 1, week, days, prize, amount: value == null ? null : value / 7 };
   }
 
-  // An employee a day at an output bonus: PP made, and money after wages.
-  function employeeDay(e, bonusPct, margin) {
-    if (e.baseOutput == null || e.otherBonusPct == null || e.wage == null) return null;
-    const outputPP = HOURS_PER_DAY * e.baseOutput * (1 + (e.otherBonusPct + bonusPct) / 100);
-    return { outputPP, wage: HOURS_PER_DAY * e.wage, contribution: outputPP * margin - HOURS_PER_DAY * e.wage };
-  }
-
-  /*
-   *  One company a day at the owner's Management bonus. Employees who'd
-   *  lose money are let go (their wage is the game's, so firing is the only
-   *  lever). A hired manager adds their bonus to every employee for a fixed
-   *  hourly pay; one who costs more than they add is let go.
-   *  An inactive manager gives no bonus and accrues no pay (manager-core.js).
-   *  A disabled company produces nothing and pays nobody.
-   */
-  function companyDay(c, ownerPct) {
-    const base = { id: c.id, name: c.name, item: c.item, margin: c.margin, disabled: c.disabled, engineLevel: c.engineLevel };
-    if (c.disabled) return { ...base, value: 0, engineIncome: 0, employeesIncome: 0, enginePP: 0, staff: [], manager: null };
-    if (c.margin == null || c.employees == null) return { ...base, value: null, engineIncome: null, employeesIncome: null, enginePP: c.enginePP, staff: [], manager: null };
-    const run = (managerPct) => {
-      const staff = c.employees.map(e => ({ id: e.id, name: e.name, ...employeeDay(e, ownerPct + managerPct, c.margin) }));
-      const unknown = staff.some(e => e.contribution == null);
-      for (const e of staff) e.kept = e.contribution > 0;
-      return { staff, amount: unknown ? null : staff.reduce((sum, e) => sum + (e.kept ? e.contribution : 0), 0) };
-    };
-    let result = run(0), manager = null;
-    if (c.manager) {
-      if (c.manager.inactive) manager = { bonusPct: 0, pay: 0, adds: 0, kept: true, inactive: true };
-      else {
-        const withManager = run(c.manager.bonusPct);
-        const pay = HOURS_PER_DAY * c.manager.hourlyWage;
-        const adds = withManager.amount == null || result.amount == null ? null : withManager.amount - result.amount;
-        const kept = adds != null && adds > pay;
-        manager = { bonusPct: c.manager.bonusPct, pay, adds, kept, inactive: false };
-        if (kept) result = withManager;
-      }
-    }
-    const employeesIncome = result.amount == null ? null : result.amount - (manager?.kept ? manager.pay : 0);
-    const engineIncome = c.enginePP * c.margin;
-    return { ...base, value: employeesIncome == null ? null : engineIncome + employeesIncome,
-             engineIncome, employeesIncome, enginePP: c.enginePP, staff: result.staff, manager };
-  }
-
-  /*
-   *  The company count is the companies skill's capacity, built and run.
-   *  Owned companies run as they are today (product, engine, Break Room,
-   *  roster, manager), at this build's Management bonus. With fewer places
-   *  than companies the least profitable are left out; each place beyond
-   *  them is a new company like the median one: its engine level and Break
-   *  Room, each place an employee earning what the median current one
-   *  would there, making the self-work product. Construction is free.
-   */
-  function companyPortfolio(snapshot, skills) {
-    const count = Math.max(MIN_COMPANIES, Math.floor(skillValueOf(skills, 'companies')));
-    const prep = preparedProduction(snapshot);
-    const unknown = { capacity: count, count, owned: 0, kept: [], dropped: [], newCompanies: 0, newCompany: null,
-                      target: prep?.target || null, engineIncome: null, employeesIncome: null };
-    if (!prep) return unknown;
-    const ownerPct = MANAGEMENT_PCT_PER_POINT * skillValueOf(skills, 'management');
-    const rows = prep.companies.map(c => companyDay(c, ownerPct));
-    if (rows.some(r => !r.disabled && r.value == null)) return { ...unknown, owned: rows.length };
-    const order = rows.map((r, i) => i).sort((a, b) => rows[b].value - rows[a].value || a - b);
-    const keptSet = new Set(order.slice(0, count));
-    const kept = rows.filter((r, i) => keptSet.has(i)), dropped = rows.filter((r, i) => !keptSet.has(i));
-    const newCompanies = Math.max(0, count - rows.length);
-    let newCompany = null;
-    if (newCompanies && prep.target) {
-      const { template, target } = prep;
-      const days = template.employees.map(e => employeeDay(e, ownerPct, target.margin)?.contribution).filter(x => x != null);
-      const perEmployee = days.length ? Math.max(0, median(days)) : 0;
-      newCompany = { engineLevel: template.engineLevel, slots: template.slots, perEmployee, hired: days.length > 0,
-                     engineIncome: template.enginePP * target.margin, employeesIncome: template.slots * perEmployee };
-    }
-    if (newCompanies && !newCompany) return { ...unknown, owned: rows.length };
-    const sum = (key) => kept.reduce((s, r) => s + r[key], 0) + newCompanies * (newCompany?.[key] || 0);
-    return { capacity: count, count, owned: rows.length, kept, dropped, newCompanies, newCompany, target: prep.target,
-             engineIncome: sum('engineIncome'), employeesIncome: sum('employeesIncome') };
-  }
-
-  // Company valuation depends only on these skills and the snapshot, and
-  // dominates evaluation time, so a search reuses it per snapshot.
-  const PORTFOLIO_SKILLS = ['companies', 'management'];
-  const portfolios = new WeakMap();
-  function cachedPortfolio(snapshot, skills) {
-    let bySkills = portfolios.get(snapshot);
-    if (!bySkills) portfolios.set(snapshot, bySkills = new Map());
-    const key = PORTFOLIO_SKILLS.map(k => skillValueOf(skills, k)).join(',');
-    if (!bySkills.has(key)) {
-      if (bySkills.size >= 1024) bySkills.delete(bySkills.keys().next().value);
-      bySkills.set(key, companyPortfolio(snapshot, skills));
-    }
-    return bySkills.get(key);
-  }
-
-  // The owner's energy spent on self-work: 10 energy a work, each making
-  // the Production skill's value in PP of the self-work product (no bonus).
-  // Energy regenerates a tenth of the bar an hour. A product that loses
-  // money isn't worked.
-  function selfWork(snapshot, skills) {
-    const target = preparedProduction(snapshot)?.target;
-    const cost = snapshot.config.energyCostPerAction || ENERGY_PER_ACTION;
-    const worksPerDay = HOURS_PER_DAY / snapshot.config.regenDividedBy * skillValueOf(skills, 'energy') / cost;
-    const outputPP = worksPerDay * skillValueOf(skills, 'production');
-    return { worksPerDay, outputPP, item: target?.item ?? null, margin: target?.margin ?? null,
-             income: target ? outputPP * Math.max(0, target.margin) : null };
-  }
-
-  // The player's own manager job: their Management points at a rate per
-  // point an hour (the market average unless set), after their country's
-  // manager tax. Manager jobs open at a player level.
-  function managerJob(snapshot, skills) {
-    const points = skillValueOf(skills, 'management');
-    const openAt = snapshot.config.managerJobLevel;
-    if (openAt != null && (snapshot.profile.level ?? 0) < openAt) return { points, rate: null, taxPct: 0, openAt, income: 0, locked: true };
-    const rate = snapshot.settings.managerRate ?? snapshot.production?.managerRate ?? null;
-    const taxPct = snapshot.countries?.[snapshot.profile.countryId]?.taxes?.manager || 0;
-    return { points, rate, taxPct, openAt, locked: false,
-             income: rate == null ? null : HOURS_PER_DAY * points * rate * (1 - taxPct / 100) };
+  // The unit league: the unit's place with the build's damage added to the
+  // other members' pace, and the player's share of its prize by damage.
+  function unitLeague(snapshot, dailyDamage) {
+    const board = snapshot.unitLeague;
+    if (!board) return { amount: 0 };
+    const { days, scale } = weekPace(board), week = 7 * dailyDamage;
+    const unitWeek = Math.max(0, board.unitPoints - board.ownPoints) * scale + week;
+    const place = placeAmong(board.rivals, scale, unitWeek);
+    const share = unitWeek > 0 ? week / unitWeek : 0;
+    const prize = board.prizes[place - 1] ?? null, value = prizeValue(snapshot, prize);
+    return { place, of: board.rivals.length + 1, division: board.division, week, unitWeek, share, days, prize,
+             amount: value == null ? null : value * share / 7 };
   }
 
   const muHelp = (snapshot) => Math.max(0, snapshot.settings.muHelpHealthPerDay || 0);
 
   function labels(snapshot, equipment, companies, pilled) {
-    const bonusPct = Math.round(snapshot.settings.battleBonus * 1000) / 10;
+    const pct = (x) => Math.round(x * 1000) / 10;
+    const typed = snapshot.settings.battleBonus, used = battleBonusOf(snapshot);
+    const unit = UNIT_TYPES[unitTypeOf(snapshot)];
+    const type = `${unit.label}${snapshot.settings.underContract && unit.cap != null ? ' under contract' : ''}`;
+    const forType = unit === UNIT_TYPES.paramilitary ? '' : ` for a ${type}`;
     const out = [
       { id: 'combat-model', text: 'Combat modifier order, soft caps and health rounding are estimates from captured config and client code; the server algorithm is not exposed.' },
-      { id: 'battle-bonus', text: snapshot.settings.battleBonus === BATTLE_BONUS_DEFAULT
-        ? `Battle-damage bonus of ${bonusPct}% (accepted default, editable).`
-        : `Battle-damage bonus of ${bonusPct}% (your setting; the accepted default is ${BATTLE_BONUS_DEFAULT * 100}%).` },
+      { id: 'battle-bonus', text: used < typed
+        ? `Battle-damage bonus of ${pct(used)}%: your ${pct(typed)}% is capped at ${pct(used)}% for a ${type}.`
+        : typed === BATTLE_BONUS_DEFAULT
+        ? `Battle-damage bonus of ${pct(used)}%${forType} (accepted default, editable).`
+        : `Battle-damage bonus of ${pct(used)}%${forType} (your setting; the accepted default is ${BATTLE_BONUS_DEFAULT * 100}%).` },
     ];
     if (equipment.length) out.push({ id: 'wear', text: 'Equipment durability and wear follow client bookkeeping; server breakage is unverified.' });
     if (equipment.length && streamEnabled(snapshot, 'scrap')) {
@@ -363,23 +249,42 @@ const FightingCore = (() => {
     if (muHelp(snapshot) > 0) {
       out.push({ id: 'mu-help', text: `Military-unit help of ${muHelp(snapshot)} health a day is your own estimate, not verified game evidence.` });
     }
-    const strategic = Object.entries(snapshot.profile.strategicBoosts || {}).filter(([, v]) => v > 0);
+    const strategic = Object.entries(strategicBoostsOf(snapshot)).filter(([, v]) => v > 0);
     if (strategic.length) {
-      out.push({ id: 'strategic', text: `Skill values include today's strategic-resource bonuses (${strategic.map(([k, v]) => `+${v} ${k}`).join(', ')}), which follow your country's resources.` });
+      out.push({ id: 'strategic', text: `Skill values include today's strategic-resource bonuses (${strategic.map(([k, v]) => `+${v} ${k}`).join(', ')}), which follow your alliance's resources (your country's without an alliance).` });
+    } else if (!unit.strategic && Object.values(snapshot.profile.strategicBoosts || {}).some(v => v > 0)) {
+      out.push({ id: 'strategic', text: 'Strategic-resource bonuses are left out: a Private Mercenary gets none.' });
+    }
+    if (streamEnabled(snapshot, 'league') && snapshot.league) {
+      out.push({ id: 'league', text: `The weekly league place assumes your group's rivals keep their pace of the first ${weekPace(snapshot.league).days.toFixed(1)} days of this week, and groups are drawn again each week. Prize cases are valued as estimated sale proceeds.` });
+    }
+    if (streamEnabled(snapshot, 'unitLeague') && snapshot.unitLeague) {
+      out.push({ id: 'unit-league', text: `The unit league place and your share assume your unit's other members and the other units keep their pace of the first ${weekPace(snapshot.unitLeague).days.toFixed(1)} days of this week. Prize cases are valued as estimated sale proceeds.` });
     }
     const production = streamEnabled(snapshot, 'production'), employees = streamEnabled(snapshot, 'employees');
-    if (production && companies.selfWork.outputPP > 0) {
-      out.push({ id: 'self-work', text: 'Self-work spends all your energy; energy spent training or hiring employees is counted as self-work, which it would otherwise earn.' });
+    if (production && (companies.selfWork.outputPP > 0 || companies.trainings.count > 0)) {
+      out.push({ id: 'self-work', text: companies.trainings.count > 0
+        ? `Your energy pays first for ${companies.trainings.count} training${companies.trainings.count === 1 ? '' : 's'} a day, each counted at what it adds over the employee's working life (as Employee Training's energy value counts it), and the rest goes to self-work. Hiring isn't counted.`
+        : "Self-work spends all your energy: no employee's next training is worth more than a self-work. Hiring isn't counted." });
     }
     if ((production || employees) && snapshot.production) {
       out.push({ id: 'product-prices', text: 'Products and their inputs are priced at the average of their latest trades over the past day, as in Employee Training.' });
     }
     if (employees && companies.owned > 0) {
-      out.push({ id: 'roster', text: "Employees are valued as they are today (bonuses, events, tools, specialization and wages); this build's Management changes only its own bonus. Anyone who would lose money is let go, and so is a manager who costs more than they add." });
+      out.push({ id: 'roster', text: "Employees are valued with Employee Training's employee model for a day at this build's Management: their traits, happiness, tools, wages and toolboxes. Anyone whose leaving earns the company more is let go, and so is a manager who costs more than they add." });
+      if (companies.kept.some(c => c.alone != null)) {
+        out.push({ id: 'engine-alone', text: 'Where one employee earns more working alone (Talks to Machines doubles the engine, Loner adds 100% to their own output), the others are let go.' });
+      }
+      if (companies.kept.some(c => c.notPlanned)) {
+        out.push({ id: 'not-planned', text: "Some companies are ones Employee Training doesn't plan (hover the note for why); they are valued the same way, but the model may miss something there." });
+      }
+    }
+    if ((production || employees) && companies.kept.some(c => c.turnedOn)) {
+      out.push({ id: 'turned-on', text: 'A company place beyond your working companies turns your best disabled company back on: its engine and its own staff, valued like the others.' });
     }
     if ((production || employees) && companies.newCompany) {
       const n = companies.newCompanies, c = companies.newCompany;
-      out.push({ id: 'new-companies', text: `${n} new compan${n === 1 ? 'y copies' : 'ies copy'} your median company: engine level ${c.engineLevel} and ${c.slots} employee${c.slots === 1 ? '' : 's'}${c.hired ? ' each earning what your median employee would there' : ' (no employees to copy, so none)'}, making the self-work product. Building ${n === 1 ? 'it' : 'them'} is free.` });
+      out.push({ id: 'new-companies', text: `${n} new compan${n === 1 ? 'y copies' : 'ies copy'} your median company: engine level ${c.engineLevel} and ${c.slots} employee${c.slots === 1 ? '' : 's'}${c.hired ? ' each earning what your median employee would there, by the employee model' : ' (no employees to copy, so none)'}, making the self-work product. Building ${n === 1 ? 'it' : 'them'} is free.` });
     }
     const job = companies.managerJob;
     if (streamEnabled(snapshot, 'manager') && !job.locked && job.rate != null) {
@@ -427,7 +332,7 @@ const FightingCore = (() => {
     const critDamage = stat('criticalDamages') + Math.max(0, stat('criticalChance') - 100) * OVERFLOW_FACTOR;
     const ammoPct = ammo ? (config.items[ammo]?.percentAttack || 0) : 0;
     const attack = (stat('attack') + Math.max(0, stat('precision') - 100) * OVERFLOW_FACTOR)
-      * (1 + ammoPct / 100) * attackMultiplier * (1 + (settings.rankDamagePct ?? profile.rankDamagePct ?? 0) / 100) * (1 + settings.battleBonus);
+      * (1 + ammoPct / 100) * attackMultiplier * (1 + (settings.rankDamagePct ?? profile.rankDamagePct ?? 0) / 100) * (1 + battleBonusOf(snapshot));
     const damagePerAttack = attack * ((1 - hitChance) * MISS_DAMAGE + hitChance * (1 + critChance * critDamage / 100));
 
     // Wear: the weapon loses one state per attack, armour only when the
@@ -465,24 +370,25 @@ const FightingCore = (() => {
 
   const INCOME_SKILLS = ['companies', 'production', 'management', 'energy'];
 
-  // The company streams at a build's skills: engines plus self-work, staff
-  // after wages and managers, and the player's own manager job.
+  // The economy's amounts each company stream adds up.
+  const ECONOMY_STREAMS = { production: ['engines', 'selfWork', 'trainings'], employees: ['employees'], manager: ['managerJob'] };
+  const economySkills = (skills) => Object.fromEntries(INCOME_SKILLS.map(k => [k, skillValueOf(skills, k)]));
+  const sumAmounts = (amounts, keys) => sumOrNull(keys.map(k => amounts[k]));
+
+  // The company streams at a build's skills (the shared economy day):
+  // engines plus self-work, staff after wages and managers, and the
+  // player's own manager job.
   function companyIncome(snapshot, skills) {
-    const portfolio = cachedPortfolio(snapshot, skills);
-    const work = selfWork(snapshot, skills), job = managerJob(snapshot, skills);
+    const day = Economy.day(snapshot, economySkills(skills));
     return {
-      companies: { ...portfolio, selfWork: work, managerJob: job },
-      amounts: {
-        production: portfolio.engineIncome == null || work.income == null ? null : portfolio.engineIncome + work.income,
-        employees: portfolio.employeesIncome,
-        manager: job.income,
-      },
+      companies: { ...day.companies, selfWork: day.selfWork, trainings: day.trainings, managerJob: day.managerJob },
+      amounts: Object.fromEntries(Object.entries(ECONOMY_STREAMS).map(([id, keys]) => [id, sumAmounts(day.amounts, keys)])),
     };
   }
 
   function incomeAtSkills(snapshot, skills) {
-    const { amounts } = companyIncome(snapshot, skills);
-    return sumOrNull(Object.entries(amounts).filter(([k]) => streamEnabled(snapshot, k)).map(([, v]) => v));
+    const count = Object.entries(ECONOMY_STREAMS).flatMap(([id, keys]) => streamEnabled(snapshot, id) ? keys : []);
+    return Economy.day(snapshot, economySkills(skills), { count }).total;
   }
 
   function incomeForSkills(snapshot, ordinary) {
@@ -644,7 +550,7 @@ const FightingCore = (() => {
   function evaluateStrategy(snapshot, strategy, context = null) {
     const { config, settings, profile } = snapshot;
     const skills = context ? context.skills(strategy.skills || {}) : effectiveSkills(snapshot, strategy.skills || {});
-    const spent = Object.values(skills).reduce((s, k) => s + SkillRules.costToReachLevel(k.ordinary), 0);
+    const spent = Object.values(skills).reduce((s, k) => s + Skills.costToReachLevel(k.ordinary), 0);
     const issues = skillPointIssues(snapshot, skills, spent);
     const skillStats = {};
     for (const [name, s] of Object.entries(skills)) skillStats[name] = s.value;
@@ -697,9 +603,12 @@ const FightingCore = (() => {
       : Object.entries(counts).reduce((sum, [code, n]) => sum + (n && n * priceOf(snapshot, code)), 0);
 
     const { companies, amounts: company } = companyIncome(snapshot, skills);
+    const leagues = { weekly: weeklyLeague(snapshot, dailyDamage), unit: unitLeague(snapshot, dailyDamage) };
     const amounts = {
       ...company,
       bounty: dailyDamage * Math.max(0, settings.bountyPer1000 || 0) / 1000,
+      league: leagues.weekly.amount,
+      unitLeague: leagues.unit.amount,
       cases: marketValue(cases),
       scrap: marketValue({ scraps }),
     };
@@ -707,7 +616,11 @@ const FightingCore = (() => {
     const dailyBalance = dailyFightingCost == null ? null
       : sumOrNull([...ledger.filter(r => r.enabled).map(r => r.amount), -dailyFightingCost]);
     const consumables = [...new Set(phases.flatMap(p => [p.ammo, p.food]).filter(Boolean))];
+    // The cases in the prizes this build wins.
+    const prizeCodes = [[leagues.weekly, 'league'], [leagues.unit, 'unitLeague']]
+      .filter(([l, id]) => l.prize && streamEnabled(snapshot, id)).flatMap(([l]) => PRIZE_CASES.filter(code => l.prize[code] > 0));
     const missingPrices = [...new Set([
+      ...prizeCodes.filter(code => priceOf(snapshot, code) == null),
       ...equipment.filter(e => e.price == null).map(e => e.code),
       ...consumables.filter(code => buyPriceOf(snapshot, code) == null),
       ...(pill && pillPrice == null ? [pill.code] : []),
@@ -722,7 +635,7 @@ const FightingCore = (() => {
     const stalePrice = context ? entry => context.stale(entry) : entry => isStale(snapshot, entry);
     // Company income rests on the product and input prices of the companies it runs.
     const productionStale = (streamEnabled(snapshot, 'production') || streamEnabled(snapshot, 'employees'))
-      && (preparedProduction(snapshot)?.priceCodes || []).some(code => stalePrice(snapshot.production.prices[code]));
+      && (Economy.prepare(snapshot)?.priceCodes || []).some(code => stalePrice(snapshot.production.prices[code]));
     const summary = {
       figures: { dailyDamage, dailyFightingCost,
         costPer1000Damage: dailyFightingCost == null || !(dailyDamage > 0) ? null : 1000 * dailyFightingCost / dailyDamage,
@@ -730,8 +643,9 @@ const FightingCore = (() => {
       pilled: !!pill,
       effectiveSkills: skills,
       companies,
+      leagues,
       stale: equipment.some(e => stalePrice(e.priceEntry))
-        || [...consumables, ...lootCodes, ...(pill ? [pill.code] : [])].some(code => stalePrice(snapshot.prices[code]))
+        || [...consumables, ...lootCodes, ...prizeCodes, ...(pill ? [pill.code] : [])].some(code => stalePrice(snapshot.prices[code]))
         || !!productionStale,
       complete: missingPrices.length === 0 && missingRarity.length === 0,
       issues,
@@ -744,7 +658,7 @@ const FightingCore = (() => {
       ...equipment.map(e => provenance(snapshot, e.priceEntry, { role: 'equipment', code: e.code, slot: e.slot, stats: e.stats })),
       ...consumables.map(code => provenance(snapshot, snapshot.prices[code], { role: roleOf(code), code })),
       ...(pill ? [provenance(snapshot, snapshot.prices[pill.code], { role: 'pill', code: pill.code })] : []),
-      ...lootCodes.map(code => provenance(snapshot, snapshot.prices[code], { role: 'loot', code })),
+      ...[...new Set([...lootCodes, ...prizeCodes])].map(code => provenance(snapshot, snapshot.prices[code], { role: 'loot', code })),
     ];
     // What the build uses up a day: a round of ammunition per attack, food
     // per hunger point, pills by the schedule, and each item as it wears out.
@@ -795,7 +709,7 @@ const FightingCore = (() => {
     };
   }
 
-  return { SLOTS, MODEL_VERSION, MIN_COMPANIES, INCOME_SKILLS, incomeForSkills, createIncomeEvaluator, createSearchEvaluator, buyCost, evaluateStrategy, effectiveSkills, shoppingList, sameStats, softCapPercent };
+  return { SLOTS, MODEL_VERSION, UNIT_TYPES, unitTypeOf, battleBonusCap, battleBonusOf, MIN_COMPANIES, INCOME_SKILLS, incomeForSkills, createIncomeEvaluator, createSearchEvaluator, buyCost, evaluateStrategy, effectiveSkills, shoppingList, sameStats, softCapPercent };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = FightingCore;

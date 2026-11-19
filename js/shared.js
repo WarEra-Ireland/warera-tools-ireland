@@ -17,9 +17,8 @@
  *  where every hash rewrite keeps it, so the override lasts exactly as long
  *  as it is in the address bar. Deleting it reloads the page without it.
  *
- *  The param is `proxy`, not `worker`: a "worker" in this game is a player
- *  (see worker.getWorkers, clock-in wages), so ?worker=<username> is an easy
- *  thing to type by mistake. Anything that isn't an http(s) URL is ignored
+ *  The param is `proxy`, not `worker`: in this game a "worker" reads as a
+ *  player, so ?worker=<username> is an easy thing to type by mistake. Anything that isn't an http(s) URL is ignored
  *  with a console warning.
  */
 const WORKER_PROD = 'https://warera-proxy.0x5ca1ab1e.workers.dev';
@@ -50,66 +49,74 @@ const GAME_BASE        = 'https://app.warera.io';
 const RARITY_TIERS = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic'];
 const rarityColour = rarity => RARITY_TIERS.includes(rarity) ? `var(--tr-${rarity})` : 'var(--muted)';
 
+// The goods a company can make, by item code: the game's English name, the
+// picture in images/ and an emoji for when it fails to load.
+const ITEMS = {
+  cookedFish: { name: 'Cooked Fish',      file: 'cookedFish.png', fb: '🍣' },
+  steak:      { name: 'Steak',            file: 'steak.png',      fb: '🥩' },
+  bread:      { name: 'Bread',            file: 'bread.png',      fb: '🍞' },
+  fish:       { name: 'Fish',             file: 'fish.png',       fb: '🐟' },
+  livestock:  { name: 'Livestock',        file: 'livestock.png',  fb: '🐄' },
+  grain:      { name: 'Grain',            file: 'grain.png',      fb: '🌾' },
+  cocain:     { name: 'Pill',             file: 'cocain.png',     fb: '💊' },
+  coca:       { name: 'Mysterious Plant', file: 'coca.png',       fb: '🌿' },
+  heavyAmmo:  { name: 'Heavy Ammo',       file: 'heavyAmmo.png',  fb: '💥' },
+  ammo:       { name: 'Ammo',             file: 'ammo.png',       fb: '🔫' },
+  lightAmmo:  { name: 'Light Ammo',       file: 'lightAmmo.png',  fb: '•' },
+  lead:       { name: 'Lead',             file: 'lead.png',       fb: '⚫' },
+  steel:      { name: 'Steel',            file: 'steel.png',      fb: '🏗️' },
+  iron:       { name: 'Iron',             file: 'iron.png',       fb: '⛓️' },
+  concrete:   { name: 'Concrete',         file: 'concrete.png',   fb: '🧱' },
+  limestone:  { name: 'Limestone',        file: 'limestone.png',  fb: '🪨' },
+  oil:        { name: 'Oil',              file: 'oil.png',        fb: '⛽' },
+  petroleum:  { name: 'Petroleum',        file: 'petroleum.png',  fb: '🛢️' },
+  paper:      { name: 'Paper',            file: 'paper.png',      fb: '📄' },
+  wood:       { name: 'Wood',             file: 'wood.png',       fb: '🪵' },
+};
+
 // Canonical Ireland country ID. Shared by the MU tool's citizenship
 // filter and the Irish-only gate on personal tools (clockin, advisor).
+// The unit league's 16 divisions, by `division` index (game config order).
+const LEAGUE_DIVISIONS = [
+  'Bronze III', 'Bronze II', 'Bronze I', 'Silver III', 'Silver II', 'Silver I',
+  'Gold III', 'Gold II', 'Gold I', 'Platinum III', 'Platinum II', 'Platinum I',
+  'Diamond III', 'Diamond II', 'Diamond I', 'Master',
+];
+
 const IRELAND_COUNTRY_ID = '6813b6d446e731854c7ac7fe';
 
-/*
- *  v0.27 pause. War Era v0.27 replaced the player job market with NPC
- *  employees, which broke every tool below. Their
- *  views show a notice instead of activating, and links to them are greyed
- *  out. The notice's "Continue anyway" button runs the tool regardless, for
- *  this page load only. Delete a route from this set once it's rebuilt.
+// --- Build label from skill points ---
+// What a player spent their skill points on, shared by
+// Battle Intel and the MU tool so both label a player the same way. Energy
+// pays for self-work, hiring and training, so it is economy. Loot chance
+// counts for neither side, and a player with fewer than
+// BUILD_MIN_POINTS points in either list gets no label. Only `level` (points
+// spent) counts: on health and hunger, `total` is the bar's size.
+const BUILD_ECONOMY_SKILLS = ['energy', 'companies', 'production', 'management'];
+const BUILD_COMBAT_SKILLS  = ['health', 'hunger', 'attack', 'precision',
+                              'criticalChance', 'criticalDamages', 'armor', 'dodge'];
+const BUILD_COMBAT_PCT  = 70;  // combat share of (combat + economy) at or above: combat
+const BUILD_ECONOMY_PCT = 30;  // at or below: economy; in between: mixed
+const BUILD_MIN_POINTS  = 5;
+
+/**
+ * @param {object} skills  A profile's `skills` (getUserLite / getUserById).
+ * @returns {{kind: 'combat'|'economy'|'mixed'|'unknown', ratio: number|null}}
+ *   `ratio` is the combat share in percent, null when unknown.
  */
-const V027_PAUSED = new Set([
-  'profit', 'profit-dev', 'sp-advisor', 'factory-tax',
-  'buddy', 'tax', 'tax-dev',
-]);
-const isPaused = view => V027_PAUSED.has(view);
-const V027_CONTINUED = new Set();
-// Whether the router/shell should hold the tool back from activating.
-const isHeld = view => isPaused(view) && !V027_CONTINUED.has(view);
-
-// Grey out tool cards and shell tabs that lead to a paused route.
-function markPausedLinks(root = document) {
-  root.querySelectorAll('.tool-card, .stg-tab').forEach(el => {
-    const route = el.dataset.stgTab || el.dataset.prev || (el.getAttribute('href') || '').slice(1).split('?')[0];
-    if (!isPaused(route) || el.classList.contains('is-paused')) return;
-    el.classList.add('is-paused');
-    el.title = 'Paused while it is updated for War Era v0.27';
-    const h3 = el.querySelector('h3');
-    if (h3) h3.insertAdjacentHTML('beforeend', ' <span class="v027-pill">Updating for v0.27</span>');
-  });
+function skillBuild(skills) {
+  const points = keys => keys.reduce((sum, key) => {
+    const level = skills?.[key]?.level;
+    return sum + (typeof level === 'number' && level > 0 ? level : 0);
+  }, 0);
+  const combat = points(BUILD_COMBAT_SKILLS);
+  const economy = points(BUILD_ECONOMY_SKILLS);
+  if (combat + economy < BUILD_MIN_POINTS) return { kind: 'unknown', ratio: null };
+  const ratio = (combat / (combat + economy)) * 100;
+  if (ratio >= BUILD_COMBAT_PCT) return { kind: 'combat', ratio };
+  if (ratio <= BUILD_ECONOMY_PCT) return { kind: 'economy', ratio };
+  return { kind: 'mixed', ratio };
 }
-
-// Swap each paused view's content for a notice. The notice lives inside the
-// view, so it moves with it when the home shell hosts the view.
-function pauseViews() {
-  V027_PAUSED.forEach(view => {
-    const el = document.querySelector(`.view[data-view="${view}"]`);
-    if (!el || el.classList.contains('is-paused')) return;
-    el.classList.add('is-paused');
-    el.insertAdjacentHTML('afterbegin', `<div class="v027-paused">
-      <h2>🔧 Updating for War Era v0.27</h2>
-      <p>This tool is paused. It was built on the old player job market (workers, wages and fidelity), which v0.27 replaced with NPC employees. It'll be back once it's rebuilt for the new system.</p>
-      <p>You can still open it, but expect wrong numbers or parts that fail to load.</p>
-      <button class="btn-primary" type="button" data-v027-continue="${view}">Continue anyway</button>
-    </div>`);
-  });
-  markPausedLinks();
-}
-
-// Unhide the view and re-run the current route, so the router (or the home
-// shell, for tools hosted inside it) activates the tool as normal.
-document.addEventListener('click', e => {
-  const btn = e.target.closest('[data-v027-continue]');
-  if (!btn) return;
-  const view = btn.dataset.v027Continue;
-  V027_CONTINUED.add(view);
-  const el = document.querySelector(`.view[data-view="${view}"]`);
-  if (el) { el.classList.remove('is-paused'); el.querySelector('.v027-paused')?.remove(); }
-  window.dispatchEvent(new HashChangeEvent('hashchange'));
-});
 
 function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, c =>
@@ -475,7 +482,6 @@ function _retryAfterMs(headers) {
 const TRPC_CACHE_TTL_MS = 90_000;
 const TRPC_VOLATILE = new Set([
   'transaction.getPaginatedTransactions',
-  'worker.getWorkers',
   'manager.getByCompanyId',
 ]);
 let _trpcCacheOn = false;
@@ -1079,47 +1085,51 @@ async function trpcManyValues(endpoint, inputs, { fallback = null, ...options } 
 }
 
 /**
- * Enrich full country records with the ruling parties' live Industrialism
- * tiers. country.getCountryById exposes only a rulingParty ID, so resolve the
- * distinct parties in batches and copy ethics.industrialism onto each country
- * where the production-bonus model expects it.
+ * A player's lite profile by exact username, case ignored. The game's search
+ * is fuzzy and ranks other entities too, so the top ten hits are checked for
+ * an exact match; the top hit is never taken on trust.
  *
- * A country with no ruling party remains neutral. Any attempted party lookup
- * failure rejects the whole enrichment so callers cannot present incomplete
- * production recommendations as authoritative. Clear any old value first
- * because country objects may have come from the shared cache.
- *
- * @param {Object<string, Object>} countryById Full country records keyed by ID.
- * @returns {Promise<Object<string, Object>>} The same enriched mapping.
+ * @param {string} username As typed.
+ * @param {Object} [options]
+ * @param {function(number, number, number):void} [options.onProgress] Called
+ *   with (profiles loaded, profiles to load, search matches) as the top hits load.
+ * @param {Object} [options.request] trpc/trpcMany options for both calls
+ *   (timeoutMs, fresh).
+ * @returns {Promise<{user: Object|null, matches: number, profiles: Object[]}>}
+ *   user.getUserLite's profile (null when no player has that name), how many
+ *   players the search matched, and the top hits' profiles that loaded.
  */
-async function enrichCountriesWithIndustrialism(countryById) {
-  const countries = Object.values(countryById || {}).filter(Boolean);
-  const partyIdFor = country => {
-    const party = country?.rulingParty;
-    if (typeof party === 'string') return party;
-    return typeof party?._id === 'string' ? party._id : null;
-  };
+async function lookupUsername(username, { onProgress = null, request = {} } = {}) {
+  const needle = username.trim().toLowerCase();
+  if (!needle) return { user: null, matches: 0, profiles: [] };
+  const search = await trpc('search.searchAnything', { searchText: username }, { retry: true, ...request });
+  const all = search?.userIds || [], ids = all.slice(0, 10);
+  if (!ids.length) return { user: null, matches: 0, profiles: [] };
+  onProgress?.(0, ids.length, all.length);
+  const progress = onProgress && ((done, total) => onProgress(done, total, all.length));
+  const profiles = (await trpcManyValues('user.getUserLite', ids.map(userId => ({ userId })), { ...request, onProgress: progress })).filter(Boolean);
+  const user = profiles.find(u => typeof u.username === 'string' && u.username.toLowerCase() === needle) || null;
+  return { user, matches: all.length, profiles };
+}
 
-  countries.forEach(country => { delete country.industrialism; });
-  const partyIds = [...new Set(countries.map(partyIdFor).filter(Boolean))];
-  const settled = await trpcMany('party.getById',
-    partyIds.map(partyId => ({ partyId })));
-  const failures = settled.filter(result => result.status === 'rejected');
-  if (failures.length) {
-    const detail = failures[0].reason?.message;
-    throw new Error(`Couldn't load ruling-party ethics for ${failures.length} of ${partyIds.length} parties${detail ? `: ${detail}` : ''}`);
+/** lookupUsername's profile alone: the lite profile, or null. */
+async function resolveUsername(username) {
+  return (await lookupUsername(username)).user;
+}
+
+/**
+ * The error for a username lookup that found no exact match: no match at
+ * all, matches whose profiles all failed to load, or the near names found.
+ * `noMatch` is the text for the first.
+ */
+function usernameLookupError(username, { matches, profiles }, noMatch = `No user found matching "${username}".`) {
+  if (!matches) return new Error(noMatch);
+  if (!profiles.length) {
+    return new Error(`Found possible matches for "${username}" but couldn't load any of their profiles. ` +
+      'The data server may be having issues — wait a few seconds and try again.');
   }
-  const parties = settled.map(result => result.value);
-  const tierByPartyId = new Map();
-  parties.forEach((party, index) => {
-    const tier = party?.ethics?.industrialism;
-    if ([-2, -1, 0, 1, 2].includes(tier)) tierByPartyId.set(partyIds[index], tier);
-  });
-  countries.forEach(country => {
-    const tier = tierByPartyId.get(partyIdFor(country));
-    if (tier !== undefined) country.industrialism = tier;
-  });
-  return countryById;
+  const found = profiles.map(u => u.username).filter(Boolean);
+  return new Error(`No exact match for "${username}". Search returned: ${found.slice(0, 5).join(', ')}${found.length > 5 ? '…' : ''}`);
 }
 
 /*
@@ -1297,114 +1307,6 @@ function makeStatus(el) {
     el.textContent = text;
     el.classList.toggle('error', isError);
     el.classList.remove('hidden');
-  };
-}
-
-/* ── Production-bonus model ─────────────────────────────────────────
- *  Single source of truth for the four-component production bonus.
- *  Previously copy-pasted into advisor.js, dashboard.js and
- *  daily-profit.js; the fix in PR #9 had to be applied three times by
- *  hand and missed daily-profit-dev.js entirely. Keep it here.
- *
- *  The component semantics and the asymmetric gating were verified
- *  against many in-game tooltips — see the header comment in
- *  js/advisor.js for the worked examples. Do not change without
- *  re-verifying:
- *
- *    • Strategic + Specialisation fire on an eligible specialised item;
- *      the modifier is +10 at Industrialism +1 or +30 at +2.
- *    • Deposit fires whenever there's an active matching deposit, EXCEPT
- *      when the country specialises in the item AND is industrialist.
- *    • DepositCountry fires only for the four eligible deposit
- *      resources; the modifier is +10 at Industrialism -1 or +30 at -2.
- *
- *  Keep the allowlists separate: industrial specialisation covers 12
- *  goods, agrarian deposits only 4.
- * ─────────────────────────────────────────────────────────────────── */
-const INDUSTRIALISM_SPECIALISATION_ITEMS = new Set([
-  'lightAmmo', 'ammo', 'heavyAmmo', 'concrete', 'steel', 'iron',
-  'limestone', 'petroleum', 'oil', 'lead', 'wood', 'paper',
-]);
-const AGRARIAN_DEPOSIT_ITEMS = new Set(['coca', 'grain', 'livestock', 'fish']);
-const SPECIALISATION_MODIFIER_BY_TIER = { 1: 10, 2: 30 };
-const DEPOSIT_MODIFIER_BY_TIER = { '-1': 10, '-2': 30 };
-const INDUSTRIALISM_LABEL_BY_TIER = {
-  1: 'Industrialist',
-  2: 'Fanatic Industrialist',
-  '-1': 'Agrarian',
-  '-2': 'Fanatic Agrarian',
-};
-
-function isDepositActive(dep) {
-  if (!dep) return false;
-  const now = Date.now();
-  const starts = dep.startsAt ? new Date(dep.startsAt).getTime() : 0;
-  const ends   = dep.endsAt   ? new Date(dep.endsAt).getTime()   : 0;
-  return now >= starts && now <= ends;
-}
-
-function industrialismTier(country) {
-  const tier = country?.industrialism;
-  return [-2, -1, 0, 1, 2].includes(tier) ? tier : 0;
-}
-
-/**
- * Compute the production bonus for a (country, region, item) combination.
- * Returns null if country is unknown.
- *
- * The result is the superset of what the callers need:
- *   strategic / specialisation / deposit / depositCountry
- *                   — the four components, as percentages (advisor's breakdown)
- *   total, tax      — summed bonus % and the country's income tax %
- *   netMult         — (1 + total%) × (1 − tax%), for take-home comparisons
- *   tier, industrialismLabel
- *                   — the country's Industrialism tier and its display name
- *   region, country — echoed back, so callers can carry the winning pair
- *   depositEndsAt   — expiry of the deposit driving the bonus, or null
- *   depositInfo     — { bonus, endsAt, type } for flagging a temporary
- *                     deposit in a table, or null. Note this is an OBJECT,
- *                     unlike the numeric `deposit` component above.
- */
-function computeProductionBonus(country, region, itemCode) {
-  if (!country) return null;
-
-  const isSpecialised = country.specializedItem === itemCode;
-  const tier          = industrialismTier(country);
-
-  // Fanatic Agrarian disables specialization benefits. Such countries
-  // cannot normally retain a specialization, but guard stale API data too.
-  const strategic = isSpecialised && tier !== -2
-    ? (country.strategicResources?.bonuses?.productionPercent || 0)
-    : 0;
-  const specialisation = isSpecialised
-    && INDUSTRIALISM_SPECIALISATION_ITEMS.has(itemCode)
-    ? (SPECIALISATION_MODIFIER_BY_TIER[tier] || 0) : 0;
-
-  const hasDeposit = !!region?.deposit
-    && region.deposit.type === itemCode
-    && isDepositActive(region.deposit)
-    && !(isSpecialised && tier > 0);
-  const deposit        = hasDeposit ? (region.deposit.bonusPercent || 0) : 0;
-  const depositCountry = hasDeposit && AGRARIAN_DEPOSIT_ITEMS.has(itemCode)
-    ? (DEPOSIT_MODIFIER_BY_TIER[tier] || 0) : 0;
-
-  const total   = strategic + specialisation + deposit + depositCountry;
-  const tax     = country.taxes?.income ?? 0;
-  const netMult = (1 + total / 100) * (1 - tax / 100);
-
-  // Surface whether the bonus leans on a temporary regional deposit (these
-  // expire — region.deposit has startsAt/endsAt), so tables can flag it.
-  const depositInfo = hasDeposit
-    ? { bonus: deposit + depositCountry, endsAt: region.deposit.endsAt, type: region.deposit.type }
-    : null;
-
-  return {
-    strategic, specialisation, deposit, depositCountry,
-    total, tax, netMult,
-    tier, industrialismLabel: INDUSTRIALISM_LABEL_BY_TIER[tier] || 'Industrialism',
-    region, country,
-    depositEndsAt: hasDeposit ? region.deposit.endsAt : null,
-    depositInfo,
   };
 }
 

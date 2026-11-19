@@ -139,7 +139,8 @@ pub struct Roster {
     /// `e.specializations[company.product] || 0`, by employee then company.
     specializations: Vec<f64>,
     /// Traits that change no projection of this snapshot: Recruiter without
-    /// a company recruiting, Trainer without trainings beyond one a day.
+    /// a company whose hiring is valued, Trainer without trainings beyond
+    /// one a day.
     idle_traits: TraitSet,
     /// How many employees each company has now.
     current_size: Vec<f64>,
@@ -306,6 +307,7 @@ impl Roster {
         company: usize,
         members: &[LayoutMember],
         gap: Option<Gap>,
+        vacated: Option<f64>,
     ) -> &'p Projected {
         if projector.company != Some(company) {
             projector.calls.call.company = self.companies[company].clone();
@@ -317,6 +319,7 @@ impl Roster {
         call.management = self.management;
         call.toolbox_value = self.toolbox_value;
         call.current_size = self.current_size[company];
+        call.vacated = vacated;
         call.members.clear();
         call.segments.clear();
         for (k, member) in members.iter().enumerate() {
@@ -541,7 +544,9 @@ pub enum QuoteNote {
 }
 
 /// What `quote` worked out: `{ kind, value, stay, outcomes, plan,
-/// coverage, note, unpriced }`.
+/// coverage, note, unpriced }`. On a priced quote `unpriced` is the trait
+/// of "Two new habits" the value leaves out.
+#[derive(Clone)]
 pub struct Quote {
     pub kind: QuoteKind,
     pub value: Option<f64>,
@@ -570,7 +575,7 @@ impl Serialize for Quote {
 
 /// One outcome of a card, priced on its best plan: `{ p, arg, value, stay,
 /// plan }`.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct OutcomeQuote {
     #[serde(rename = "p")]
     pub probability: f64,
@@ -654,7 +659,7 @@ pub struct CardSession {
     allow_moves: bool,
     /// Traits whose display row says unpriced (the facade's list).
     unpriced: TraitSet,
-    /// Whether a planned company is recruiting.
+    /// Whether hiring is valued in a planned company.
     planned_recruitment: bool,
     /// By (subject, each employee's tool): the state's number.
     state_numbers: HashMap<(usize, Vec<Option<usize>>), u32>,
@@ -1236,6 +1241,7 @@ impl Pricer<'_> {
                 group.company,
                 &group.members,
                 gap,
+                None,
             );
             let people = &self.roster().people;
             Rc::new(projection_of(
@@ -1586,6 +1592,21 @@ impl Pricer<'_> {
                     || t.rule().partner && !self.employee.holds(*t)
             }
         };
+        // Two new habits with one trait priced and the other left out: the
+        // priced trait's Habit, the least the pair is worth.
+        if matches!(c.kind, Kind::HabitPair)
+            && let [a, b] = &codes[..]
+            && let Some((kept, left_out)) = match (unpriced_at(a), unpriced_at(b)) {
+                (false, true) => Some((a, b)),
+                (true, false) => Some((b, a)),
+                _ => None,
+            }
+            && rules::left_out_of_pair(left_out)
+        {
+            let card = Card::with_code(Kind::Habit, kept.clone());
+            let q = self.quote(base, &card, self.card_number(&card), pool, baseline)?;
+            return Ok(Quote { unpriced: Some(left_out.clone()), ..(*q).clone() });
+        }
         // The first of the card's codes not priced here.
         let unpriced = codes.iter().find(|c| unpriced_at(c)).cloned();
         let blocked = unpriced.is_some()
@@ -1804,7 +1825,12 @@ impl Retention {
                 line,
             })
             .collect();
-        let projected = roster.project(&mut self.projector, end, company, &members, None);
+        // Without the employee their seat is still theirs, so it opens
+        // when they retire: the company is compared with and without them,
+        // not with a hire in their place.
+        let vacated = (!members.iter().any(|m| m.employee == employee))
+            .then(|| working_days(&roster.people[employee]));
+        let projected = roster.project(&mut self.projector, end, company, &members, None, vacated);
         let projection = projection_of(
             projected,
             members.iter().map(|m| {

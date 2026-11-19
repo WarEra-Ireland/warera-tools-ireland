@@ -45,8 +45,9 @@
  *  price and the item's rolled stat. Reading a page of those per item code
  *  gives a price for each individual roll.
  *
- *  Caveats worth keeping in mind: these are prices people PAID over
- *  roughly the last day, not prices currently listed; and a roll with no recent sales
+ *  Caveats worth keeping in mind: these are prices people PAID in each code's
+ *  last 100 sales (a few hours of trading for most gear, about a day for
+ *  mythic), not prices currently listed; and a roll with no recent sales
  *  is interpolated from its neighbours and flagged as estimated in the UI. cheapestGear()
  *  survives as the fallback for when the market data doesn't load, and uses a heuristic
  *  based around the equipment rarity levels.
@@ -71,7 +72,7 @@ const GearSoftcapTool = (() => {
 
   // Market pricing. An `itemMarket` transaction carries the sale price AND the item's rolled stat,
   // so a page of recent sales per item code provides a price-per-ROLL curve.
-  const PRICE_SAMPLES = 100;              // per item code; ~24h of sales at current volume
+  const PRICE_SAMPLES = 100;              // per item code; hours of sales for most tiers, about a day for mythic
   const PRICE_TTL_MS  = 10 * 60 * 1000;   // prices move; config doesn't
 
   // The two soft-capped stats and the equipment slots that feed each one.

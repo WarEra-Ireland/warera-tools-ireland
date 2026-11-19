@@ -101,7 +101,14 @@ const FightingBuildTool = (() => {
   const coins = (v, dp = 2) => v == null ? '—' : `${v < 0 ? '−' : ''}₿${coinFormat(dp).format(Math.abs(v))}`;
   const signed = (v, dp = 2) => v == null ? '—' : `${v > 0 ? '+' : ''}${coins(v, dp)}`;
   const dmg = (v) => v == null ? '—' : fmtNum(Math.round(v));
-  const itemName = (code) => ProfitCore.META[code]?.name || code;
+  // Damage in millions, for a week's.
+  const dmgM = (v) => `${fmt(v / 1e6, 2)}M`;
+  const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : { 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'}`;
+  // A league prize as the game lists it: money, Elite Cases and Cases.
+  const prizeText = (p, share = 1) => !p ? 'no prize' : [coins(p.money * share, 0),
+    p.case2 ? `${fmt(p.case2 * share, share === 1 ? 0 : 1)} Elite Case${p.case2 * share === 1 ? '' : 's'}` : '',
+    p.case1 ? `${fmt(p.case1 * share, share === 1 ? 0 : 1)} Case${p.case1 * share === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ');
+  const itemName = (code) => ITEMS[code]?.name || code;
   // Gear as the game draws it: the item's own picture on a slot tile
   // tinted by rarity. Armour pictures are per slot, not per tier, so the
   // tint carries the tier; the tile's tooltip and alt text name it.
@@ -153,9 +160,11 @@ const FightingBuildTool = (() => {
   // Skills as the game's skills page lays them out: its two groups and
   // order, each skill in its own colour, levels as a row of segments.
   const SKILL_GROUPS = [
-    ['Fight', ['attack', 'precision', 'criticalChance', 'criticalDamages', 'armor', 'dodge', 'health', 'lootChance', 'hunger']],
     ['Economic', ['energy', 'production', 'companies', 'management']],
+    ['Fight', ['attack', 'precision', 'criticalChance', 'criticalDamages', 'armor', 'dodge', 'health', 'lootChance', 'hunger']],
   ];
+  const SKILL_ORDER = SKILL_GROUPS.flatMap(([, names]) => names);
+  const skillRank = (name) => { const i = SKILL_ORDER.indexOf(name); return i < 0 ? SKILL_ORDER.length : i; };
   const SKILL_COLOUR = { attack: 'orange', precision: 'orange', criticalChance: 'red', criticalDamages: 'red', armor: 'gray',
     dodge: 'gray', health: 'green', lootChance: 'lightgreen', hunger: 'deeporange', energy: 'blue',
     production: 'amber', companies: 'amber', management: 'purple' };
@@ -197,7 +206,7 @@ const FightingBuildTool = (() => {
         <div class="fb-skill-head">${skillIcon(name)}<span class="fb-skill-value">${fmt(s.value, Number.isInteger(s.value) ? 0 : 1)}${SKILL_UNIT[name] || ''}</span>
           <span class="fb-skill-name">${SKILL_LABEL[name]}</span>
           <span class="fb-skill-level">level ${s.level}${prestigeLevels ? ` <span class="fb-tag">+${prestigeLevels} prestige</span>` : ''}${
-            s.strategic ? ` <span class="fb-tag" title="From your country's strategic resources">+${fmt(s.strategic, 0)} strategic</span>` : ''}</span>${change}</div>
+            s.strategic ? ` <span class="fb-tag" title="From your alliance's strategic resources">+${fmt(s.strategic, 0)} strategic</span>` : ''}</span>${change}</div>
         <div class="fb-segs" role="img" aria-label="${SKILL_LABEL[name]} level ${s.level} of ${max}">${segments}</div></div>`;
     };
     return `<div class="fb-skill-groups">${SKILL_GROUPS.map(([title, names]) => `
@@ -314,20 +323,61 @@ const FightingBuildTool = (() => {
 
   const st = () => run?.snapshot.settings || FightingSnapshot.withSettings(market, settings).settings;
 
+  // The unit type picker's options: each type, and a Private Mercenary
+  // under contract, whose cap is higher. The player's own type is marked.
+  const UNIT_CHOICES = [
+    ['paramilitary', 'Paramilitary'], ['stateArmy', 'State Army'],
+    ['privateMercenary', 'Private Mercenary'], ['privateMercenary:contract', 'Private Mercenary, under contract'],
+  ];
+  const unitChoiceOf = (snapshot) => {
+    const type = FightingCore.unitTypeOf(snapshot);
+    return FightingCore.UNIT_TYPES[type].cap != null && snapshot.settings.underContract ? `${type}:contract` : type;
+  };
+  // What the picked type gets, under the battle bonus field.
+  function renderBonusHint() {
+    const el = document.getElementById('fb-bonus-hint');
+    if (!el || !market) return;
+    const snapshot = FightingSnapshot.withSettings(market, settings);
+    const cap = FightingCore.battleBonusCap(snapshot);
+    const used = FightingCore.battleBonusOf(snapshot);
+    const contract = snapshot.settings.underContract ? ', +5% contract' : '';
+    el.textContent = {
+      paramilitary: 'Patriotic, orders, HQ, alliance…',
+      stateArmy: 'Country orders ×2, +5% patriotic and alliance; no unit orders',
+      privateMercenary: `HQ and unit orders ×2${contract}; no country bonuses`,
+    }[FightingCore.unitTypeOf(snapshot)];
+    if (cap != null) el.textContent = `${used < snapshot.settings.battleBonus ? 'Counted as' : 'Up to'} ${fmt(cap * 100, 0)}%: ${el.textContent}`;
+  }
+
   // The two questions answered before each search, the battle and the
   // money, as cards at the top. Drawn once a load, so typing and tabbing
   // through them never loses focus.
   function renderSetup() {
     const s = st();
+    const choice = unitChoiceOf(FightingSnapshot.withSettings(market, settings));
+    const own = market.profile.unitType;
     document.getElementById('fb-setup').innerHTML = `
       <section class="fb-setup-card fb-has-help" data-fb-card="battle">
-        <h3 class="fb-setup-title">The battle</h3>${helpHtml('The battle', `Applied alike to every build. Rank damage
-          starts at your profile's military rank (${fmt(market.profile.rankDamagePct, 1)}%); change it to plan for another
-          rank, or clear it to go back to your profile's. MU help is your own estimate and adds health only above zero.`)}
+        <h3 class="fb-setup-title">The battle</h3>${helpHtml('The battle', `Applied alike to every build. The unit type starts
+          at your unit's, and rank damage at your profile's military rank (${fmt(market.profile.rankDamagePct, 1)}%); change
+          either to plan for another. Picking your unit's type again, or clearing rank damage, goes back to yours.<br><br>
+          <b>Battle-damage bonus</b> is everything your side gets in a battle, rank aside: patriotic 20%, country order 10%,
+          unit order 10%, unit HQ up to 20%, alliance 10% and so on. It depends on your unit's type:<br>
+          • <b>Paramilitary</b>: as listed.<br>
+          • <b>State Army</b>: its country's orders count double, +5% patriotic and alliance bonus, no unit orders.<br>
+          • <b>Private Mercenary</b>: HQ and unit orders count double, +5% under contract; no country bonuses (orders,
+          alliance, patriotic, strategic resources). Its bonus is capped at 70%, 75% under contract.<br><br>
+          <b>Bounty</b> is what a bounty or contract pays per 1,000 damage. Government members fighting for their own
+          country get half, but at least the value of 1 production point per 1,000 damage. A contract pays for at most
+          30M damage.<br><br>
+          MU help is your own estimate and adds health only above zero.`)}
         <div class="fb-setup-fields fb-setup-grid">
+          <label class="fb-unit-type">Unit type<select id="fb-unit-type">${UNIT_CHOICES.map(([value, label]) =>
+            `<option value="${value}" ${value === choice ? 'selected' : ''}>${label}${value === own ? ' (your unit)' : ''}</option>`).join('')}</select></label>
           <label>Rank damage %<input id="fb-rank-damage" type="number" min="0" step="1"
             placeholder="${fmt(market.profile.rankDamagePct, 1)}" value="${s.rankDamagePct ?? market.profile.rankDamagePct ?? ''}"></label>
-          <label>Battle-damage bonus %<input id="fb-battle-bonus" type="number" min="0" step="1" value="${+(s.battleBonus * 100).toFixed(1)}"></label>
+          <label>Battle-damage bonus %<input id="fb-battle-bonus" type="number" min="0" step="1" value="${+(s.battleBonus * 100).toFixed(1)}">
+            <span id="fb-bonus-hint" class="fb-field-hint"></span></label>
           <label>Bounty / 1k damage<input id="fb-bounty" type="number" min="0" step="0.01" value="${s.bountyPer1000}"></label>
           <label>MU help, health / day<input id="fb-mu-help" type="number" min="0" step="1" value="${s.muHelpHealthPerDay}"></label>
         </div>
@@ -379,9 +429,10 @@ const FightingBuildTool = (() => {
   let summaryLedger = false;   // whether the summary was drawn with the ledger shown
   function renderSetupSummary() {
     const s = st();
+    renderBonusHint();
     const locks = Object.entries(s.skillLocks || {}).filter(([, l]) => l != null)
       .map(([k, l]) => `${SKILL_LABEL[k] || k} ${l}${k === 'companies' ? ` (${companyCount(l)} companies)` : ''}`);
-    const incomeOff = Object.entries(s.incomeToggles).filter(([, on]) => !on).map(([k]) => k);
+    const incomeOff = Object.entries(s.incomeToggles).filter(([, on]) => !on).map(([k]) => k.replace(/[A-Z]/g, c => ` ${c.toLowerCase()}`));
     const incomeHtml = `<span>income off</span> ${escapeHtml(incomeOff.join(', '))}`;
     // The income toggles live in the build's ledger, which exists only while a
     // build is shown; until then the chip has nowhere to go.
@@ -403,8 +454,11 @@ const FightingBuildTool = (() => {
       pilled: [`${PILL_ICON}<span>only</span>`, 'Pilled builds only'],
     }[s.pillMode];
     // On a small phone the battle chip wraps: only after a dot, never inside a figure.
+    const planned = FightingSnapshot.withSettings(market, settings);
+    const unitType = FightingCore.unitTypeOf(planned);
     const battle = [`<span>Battle</span>&nbsp;rank&nbsp;${fmt(s.rankDamagePct ?? market.profile.rankDamagePct, 1)}%`,
-      `bonus&nbsp;${fmt(s.battleBonus * 100, 0)}%`, `bounty&nbsp;${coins(s.bountyPer1000, 3)}/1k`, `MU&nbsp;${s.muHelpHealthPerDay}`].join('&nbsp;· ');
+      `bonus&nbsp;${fmt(FightingCore.battleBonusOf(planned) * 100, 0)}%${unitType === 'paramilitary' ? ''
+        : `&nbsp;(${FightingCore.UNIT_TYPES[unitType].label.replace(' ', '&nbsp;')})`}`, `bounty&nbsp;${coins(s.bountyPer1000, 3)}/1k`, `MU&nbsp;${s.muHelpHealthPerDay}`].join('&nbsp;· ');
     document.getElementById('fb-pinned').innerHTML = `
       ${goChip(battle, 'battle')}
       <div class="fb-pin-strip">
@@ -1787,14 +1841,15 @@ const FightingBuildTool = (() => {
       <div class="fb-tile ${cls}"><div class="fb-tile-label">${label}</div>
         <div class="fb-tile-value">${value}</div><div class="fb-tile-sub">${sub}</div></div>`;
     const cost = result.fightingCost;
-    const co = result.companies, work = co.selfWork, job = co.managerJob;
+    const co = result.companies, work = co.selfWork, job = co.managerJob, trained = co.trainings;
     const kept = co.kept.flatMap(c => c.staff.filter(e => e.kept)).length;
     const managers = co.kept.filter(c => c.manager?.kept && !c.manager.inactive).length;
     const places = co.newCompanies ? `your ${co.owned} and ${co.newCompanies} new`
       : co.dropped.length ? `your best ${co.count} of ${co.owned}` : `your ${co.count}`;
     const detail = {
       production: co.engineIncome == null || work.income == null ? 'A product is unpriced or a company did not load.'
-        : `Engines in ${places} companies ${coins(co.engineIncome)} + self-work ${coins(work.income)}: ${fmt(work.worksPerDay, 1)}
+        : `Engines in ${places} companies ${coins(co.engineIncome)}${trained.count ? ` + ${fmt(trained.count, 0)} training${
+            trained.count === 1 ? '' : 's'} ${coins(trained.income)}` : ''} + self-work ${coins(work.income)}: ${fmt(work.worksPerDay, 1)}
            works a day, ${fmtNum(Math.round(work.outputPP))} PP of ${escapeHtml(itemName(work.item))} at ${coins(work.margin, 3)} per PP`,
       employees: co.employeesIncome == null ? 'A product is unpriced or a company did not load.'
         : `${kept} employee${kept === 1 ? '' : 's'} in ${places} companies after wages${
@@ -1805,6 +1860,13 @@ const FightingBuildTool = (() => {
         : job.rate == null ? 'Manager pay unavailable.'
         : `${job.points} Management points × ${coins(job.rate, 4)} an hour${job.taxPct ? `, less ${fmt(job.taxPct, 0)}% manager tax` : ''}`,
       bounty: `${coins(snapshot.settings.bountyPer1000, 3)} per 1,000 damage`,
+      league: !snapshot.league ? 'Not in a league group this week.' : (({ place, of, week, days, prize }) =>
+        `${ordinal(place)} of ${of} in your group: this build's ${dmgM(week)} damage a week against your rivals' pace over
+         the first ${fmt(days, 1)} days · ${prizeText(prize)} a week`)(result.leagues.weekly),
+      unitLeague: !snapshot.unitLeague ? 'Your unit is not in the unit league this week.' : (({ place, of, division, week, unitWeek, share, days, prize }) =>
+        `${ordinal(place)} of ${of} in ${LEAGUE_DIVISIONS[division] || 'its division'}: your ${dmgM(week)} of your unit's ${dmgM(unitWeek)}
+         damage a week (${fmt(share * 100, 1)}%), at its members' pace over the first ${fmt(days, 1)} days · your part of
+         ${prize ? prizeText(prize) : 'no prize'}: ${prizeText(prize, share)} a week`)(result.leagues.unit),
       cases: `${fmt(result.rewards.cases.case1, 2)} case1 + ${fmt(result.rewards.cases.case2, 4)} case2 a day`,
       scrap: result.rewards.scraps == null ? 'Durability or rarity unknown for some gear.'
         : `${fmt(result.rewards.scraps, 1)} scraps a day from worn-out gear`,
@@ -1812,7 +1874,8 @@ const FightingBuildTool = (() => {
     const ledgerRows = result.ledger.map(r => `
       <tr class="${r.enabled ? '' : 'fb-off'}">
         <td><label class="fb-toggle"><input type="checkbox" data-fb-toggle="${r.id}" ${r.enabled ? 'checked' : ''}> ${r.label}</label>${
-          r.saleProceeds ? ' <span class="fb-tag">estimated sale proceeds</span>' : ''}
+          r.saleProceeds ? ' <span class="fb-tag">estimated sale proceeds</span>'
+            : r.prizeCases ? ' <span class="fb-tag">cases as estimated sale proceeds</span>' : ''}
           <div class="fb-detail">${detail[r.id] || ''}</div></td>
         <td class="num">${coins(r.amount)}</td></tr>`).join('');
     // Each company this build runs, its staff and manager, then any it
@@ -1822,10 +1885,14 @@ const FightingBuildTool = (() => {
         <div class="fb-staff-who"><strong>${who}</strong><span class="fb-staff-status">${status}</span></div>${tiles}</div>`;
     const companyHead = (c, status) => `<div class="fb-staff-company ${status ? 'fb-staff-off' : ''}">
         <strong>${escapeHtml(c.name || itemName(c.item))}</strong> <span class="fb-staff-status">${escapeHtml(itemName(c.item))}${
-          c.disabled ? ' · disabled' : ` · engine level ${c.engineLevel}`}${status ? ` · ${status}` : ''}</span>
+          c.disabled && !c.turnedOn ? ' · disabled' : `${c.turnedOn ? ' · turned back on' : ''} · engine level ${c.engineLevel}${c.engineShare ? `, ×${fmt(1 + c.engineShare, 0)} with Talks to Machines` : ''}`}${
+          c.notPlanned ? ` · <span title="${escapeHtml(c.notPlanned)}">not planned in Employee Training</span>` : ''}${
+          status ? ` · ${status}` : ''}</span>
         <span class="fb-staff-value">${coins(c.value)}</span></div>`;
     const companyRows = (c, status = '') => companyHead(c, status) + c.staff.map(e => staffRow(escapeHtml(e.name || 'Employee'),
-        status ? 'left out' : e.kept ? 'kept' : 'let go: loses money',
+        status ? 'left out' : c.alone === e.name ? `kept alone: ${c.engineShare ? 'doubles the engine' : 'earns more alone'}`
+          : e.kept ? 'kept' : e.why === 'others' ? (c.alone ? `let go: ${escapeHtml(c.alone)} works alone` : 'let go: the others earn more without them')
+          : 'let go: loses money',
         `${staffTile('Output / day', `${fmtNum(Math.round(e.outputPP))} PP`)}${staffTile('Wage / day', coins(e.wage))}${
           staffTile('Net / day', coins(e.contribution), e.contribution < 0 ? 'fb-staff-neg' : '')}`, status || !e.kept)).join('')
       + (c.manager ? staffRow(`Manager (+${fmt(c.manager.bonusPct, 0)}%)`,
@@ -1838,7 +1905,7 @@ const FightingBuildTool = (() => {
           ? `${co.newCompany.slots} employee${co.newCompany.slots === 1 ? '' : 's'} each at ${coins(co.newCompany.perEmployee)} a day` : 'no employees'}</span>
         <span class="fb-staff-value">${coins(co.newCompanies * (co.newCompany.engineIncome + co.newCompany.employeesIncome))}</span></div>` : '';
     const staffRows = co.employeesIncome == null ? '' : co.kept.map(c => companyRows(c)).join('')
-      + co.dropped.map(c => companyRows(c, 'left out: over the company count')).join('') + fresh;
+      + co.dropped.map(c => c.disabled ? companyHead(c, 'stays disabled') : companyRows(c, 'left out: over the company count')).join('') + fresh;
     const phaseRows = result.phases.map(p => `
       <tr><td>${PHASE_LABEL[p.phase]}${p.hours && result.pilled ? ` (${p.hours} h)` : ''}</td>
         <td><div class="fb-loadout">${p.equipment.map(gearTile).join('') || 'no gear'}</div></td>
@@ -1897,15 +1964,21 @@ const FightingBuildTool = (() => {
         with no recent sales uses the price you enter in Your build.` })}
       ${fold('ledger', 'Daily ledger', { head: `${money(f.dailyBalance)} ${unit('/day')}`,
         detail: `income ${coins(income)} − fighting cost ${coins(f.dailyFightingCost)}` }, ledger,
-        { help: 'Enabled income minus daily fighting cost. Untick a stream to leave it out (the search reruns).' })}
+        { help: `Enabled income minus daily fighting cost. Untick a stream to leave it out (the search reruns).<br><br>
+          <b>League prizes</b> are paid each Monday. The weekly league places a week of this build's damage in your group,
+          and the unit league adds it to your unit's and pays your share of its prize by damage. Both assume everyone else
+          keeps their pace so far this week, so early in the week they are rough.` })}
       ${staffRows ? fold('staff', 'Companies and employees', { head: `${co.count} ${unit('companies')}`, detail: [
         `${kept} employees`, managers ? `${managers} manager${managers === 1 ? '' : 's'}` : '',
         co.dropped.length ? `${co.dropped.length} left out` : '', co.newCompanies ? `${co.newCompanies} new` : ''].filter(Boolean).join(', ') },
         `<div class="fb-staff">${staffRows}</div>`, { help: `Your companies as they run today, each with its engine,
-        employees and manager. This build's Management sets the bonus you give every employee (2% a point), so output and
-        net figures follow it. Anyone who would lose you money after their wage is let go, and so is a manager who costs
-        more than their bonus adds. With fewer company places than companies, the least profitable are left out; with
-        more, each new company copies your median one and makes your self-work product.` }) : ''}
+        employees and manager, valued as Employee Training values them: a day of output after wages, with traits that depend
+        on coworkers, happiness and the toolboxes Luck finds. This build's Management sets the bonus you give every employee
+        (2% a point), so output and net figures follow it. Anyone whose leaving earns the company more is let go: someone
+        who loses money after their wage, or coworkers of someone who earns more alone (Talks to Machines doubles the
+        engine, Loner adds 100% to their own output). A manager who costs more than their bonus adds is let go too. With fewer
+        company places than companies, the least profitable are left out; with more, each new company copies your median
+        one and makes your self-work product.` }) : ''}
       ${fold('skills', 'Skills', { head: `${result.skillPoints.spent}${unit(`/${result.skillPoints.budget} points`)}` }, skillsBody, { help: `Laid
         out as on the game's skills page. The count is of ordinary skill points; hatched segments are your fixed prestige
         levels, from their own budget. Where a skill differs from today, the change in ordinary level is shown.` })}`;
@@ -1995,14 +2068,14 @@ const FightingBuildTool = (() => {
   }
   function skillEditorHtml(o) {
     const max = Object.fromEntries(o.skills.map(k => [k.name, k.max]));
-    const eff = FightingCore.effectiveSkills(market, edit.skills);
+    const eff = FightingCore.effectiveSkills(FightingSnapshot.withSettings(market, settings), edit.skills);
     return `<div class="fb-skill-groups">${SKILL_GROUPS.map(([title, names]) => {
       const rows = names.filter(n => n in max).map(n => skillRow(n, max[n], eff)).join('');
       return rows ? `<section class="fb-skill-group"><h4>${title}</h4>${rows}</section>` : '';
     }).join('')}</div>`;
   }
 
-  const editPoints = () => Object.values(edit.skills).reduce((t, l) => t + costToReachLevel(+l || 0), 0);
+  const editPoints = () => Object.values(edit.skills).reduce((t, l) => t + SkillRules.costToReachLevel(+l || 0), 0);
   function renderManual() {
     const el = document.getElementById('fb-manual');
     if (!el || !manual) return;
@@ -2117,7 +2190,7 @@ const FightingBuildTool = (() => {
     const o = FightingCompare.manualOptions(market);
     const max = o.skills.find(k => k.name === name)?.max ?? 0;
     const row = document.querySelector(`#fb-manual [data-fb-skill-row="${name}"]`);
-    if (row) row.outerHTML = skillRow(name, max, FightingCore.effectiveSkills(market, edit.skills));
+    if (row) row.outerHTML = skillRow(name, max, FightingCore.effectiveSkills(FightingSnapshot.withSettings(market, settings), edit.skills));
   }
 
   function editManual(t, committed) {
@@ -2404,7 +2477,7 @@ const FightingBuildTool = (() => {
       <td class="num ${f.better === 'a' ? 'fb-better' : ''}">${show(f.a)}</td><td class="num ${f.better === 'b' ? 'fb-better' : ''}">${show(f.b)}</td>
       <td class="num fb-compare-delta">${diff(f.delta)}</td></tr>`; }).join('');
     const lvl = (s) => `${s.level}${s.prestige ? ` <span class="fb-detail">(${s.ordinary} + prestige)</span>` : ''}`;
-    const skills = c.skills.map(k => `<tr class="${k.same ? '' : 'fb-diff'}"><td>${SKILL_LABEL[k.name] || k.name}</td>
+    const skills = [...c.skills].sort((x, y) => skillRank(x.name) - skillRank(y.name)).map(k => `<tr class="${k.same ? '' : 'fb-diff'}"><td>${SKILL_LABEL[k.name] || k.name}</td>
       <td>${lvl(k.a)}</td><td>${lvl(k.b)}</td><td class="num fb-compare-delta">${k.same ? '' : `${k.b.level - k.a.level > 0 ? '+' : ''}${k.b.level - k.a.level}`}</td></tr>`).join('');
     const PHASE = { unpilled: 'Loadout', buff: 'Buff phase', debuff: 'Debuff companion' };
     const cell = (e) => e ? gearCard(e) : '<span class="fb-detail">none</span>';
@@ -2644,7 +2717,7 @@ const FightingBuildTool = (() => {
   }, 30_000);
   document.addEventListener('click', (e) => { if (e.target.closest?.('[data-fb-debuff-refresh]')) loadDebuff(); });
 
-  const modelledSkills = () => SKILL_GROUPS.flatMap(([, names]) => names).filter(k => market.config.skills[k]);
+  const modelledSkills = () => SKILL_ORDER.filter(k => market.config.skills[k]);
   // Every modelled skill locked at the player's current level.
   const currentLocks = () => {
     const current = FightingCore.effectiveSkills(market, market.profile.currentSkills || {});
@@ -2885,6 +2958,11 @@ const FightingBuildTool = (() => {
       // Matching the profile (or blank) follows the profile through refreshes.
       'fb-rank-damage':     () => ({ rankDamagePct: n == null || n === market.profile.rankDamagePct ? null : Math.max(0, n) }),
       'fb-battle-bonus':    () => n == null ? null : { battleBonus: n / 100 },
+      // Picking the player's own type follows their unit through reloads.
+      'fb-unit-type':       () => {
+        const [type, contract] = v.split(':');
+        return { unitType: type === market.profile.unitType ? null : type, underContract: contract === 'contract' };
+      },
       'fb-bounty':          () => ({ bountyPer1000: n ?? 0 }),
       'fb-mu-help':         () => ({ muHelpHealthPerDay: n ?? 0 }),
       'fb-manager-rate':    () => ({ managerRate: n == null ? null : Math.max(0, n) }),
@@ -3146,7 +3224,7 @@ const FightingBuildTool = (() => {
     steps.reset();
     try {
       steps.setStep(1, 'active', { sub: `Searching for "${raw}"` });
-      const player = await ProfitCore.resolveUsername(raw);
+      const player = await resolveUsername(raw);
       if (mine !== loadToken) return;
       if (!player) { steps.markActiveAsError('No user found'); throw new Error(`No War Era user found with username "${raw}".`); }
       enforceIrishOnly(player.country ?? player.countryId, player.username);

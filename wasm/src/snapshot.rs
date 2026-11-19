@@ -10,11 +10,11 @@
 //! What an unknown number (missing, null, NaN or infinite) means is decided
 //! here:
 //! - one that only adds to something (management and the owner's
-//!   Management bonus, toolbox value and training quota; a company's engine
-//!   output, engine bonus, bonus and manager's bonus; a switch's cost; a
-//!   tool's bonus; an employee's trait Production, Luck, Climber raise and
-//!   the happiness a newcomer shares; days saved on a good; a rarity's
-//!   training value) is 0;
+//!   Management bonus, toolbox value, scrap price and training quota; a
+//!   company's engine output, engine bonus, bonus and manager's bonus; a
+//!   switch's cost; a tool's bonus; an employee's trait Production, Luck,
+//!   Climber raise and the happiness a newcomer shares; days saved on a
+//!   good; a rarity's training value) is 0;
 //! - one that may be unknown is `None`: the PP value, the hours, days to
 //!   retirement, trainings left, potential, the game's reported figures and
 //!   wage expectation, the happiness lost over the working life, storage,
@@ -49,7 +49,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use std::rc::Rc;
 
 /// The decoded snapshot.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Snapshot {
     /// `s.days`, and whether it is a whole number (`Number.isInteger`).
     pub days: f64,
@@ -58,9 +58,15 @@ pub struct Snapshot {
     pub hours: Option<f64>,
     pub training_quota: f64,
     pub management: f64,
-    /// The owner's Management bonus, %, as any of their employees gets it.
+    /// The owner's Management bonus, %: their Management points with
+    /// strategic resources, 2% a point.
     pub management_pct: f64,
+    /// The owner's country (their citizenship), interned; 0 when unknown.
+    pub owner_country: u32,
     pub toolbox_value: f64,
+    /// What a scrap sells for, in money (`scrapPrice`): the floor under a
+    /// tool's value (toolbox.rs).
+    pub scrap_price: f64,
     /// The PP's money value (`ppValue`), set by the page; above 0 when known.
     pub pp_value: Option<f64>,
     pub companies: Vec<Company>,
@@ -70,7 +76,7 @@ pub struct Snapshot {
 
 /// A company: the record the projection reads and what the planner looks
 /// up besides.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Company {
     pub record: CompanyRecord,
     /// `c.type`, interned.
@@ -95,7 +101,7 @@ pub struct Company {
 
 /// An employee: the record the projection reads and what the planner and
 /// card pricing look up besides.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Employee {
     pub record: EmployeeRecord,
     /// `e.gender` (the career's situation).
@@ -145,7 +151,7 @@ pub struct SavedDays {
 }
 
 /// An equipped (`holder` set) or spare tool.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Tool {
     /// `t.id`, interned (0 undefined).
     pub id: u32,
@@ -213,9 +219,11 @@ struct SnapshotInput {
     days: Option<f64>,
     hours: Option<f64>,
     toolbox_value: Option<f64>,
+    scrap_price: Option<f64>,
     training_quota: Option<f64>,
     management: Option<f64>,
     management_pct: Option<f64>,
+    owner_country: Option<String>,
     #[serde(rename = "ppValue")]
     pp_value: Option<f64>,
 }
@@ -237,7 +245,7 @@ struct CompanyInput {
     /// Management, manager and core-region bonus, %; null when it didn't load.
     bonus: Option<f64>,
     tax: Option<f64>,
-    /// The happiness its income tax takes, as its employees report it.
+    /// The happiness its employee tax takes, as its employees report it.
     tax_loss: Option<f64>,
     country: Option<String>,
     core_country: Option<String>,
@@ -466,7 +474,9 @@ impl From<SnapshotInput> for Snapshot {
             training_quota: zero(input.training_quota),
             management: zero(input.management),
             management_pct: zero(input.management_pct),
+            owner_country: intern_optional(input.owner_country.as_deref()),
             toolbox_value: zero(input.toolbox_value),
+            scrap_price: zero(input.scrap_price).max(0.0),
             pp_value: known(input.pp_value).filter(|&v| v > 0.0),
             companies: input.companies.into_iter().map(Company::from).collect(),
             employees: input.employees.into_iter().map(Employee::from).collect(),
@@ -479,7 +489,7 @@ impl From<CompanyInput> for Company {
     fn from(c: CompanyInput) -> Company {
         let product = intern_optional(c.product.as_deref());
         let item_type = intern_optional(c.item_type.as_deref());
-        // Recruiting's values with 0 to 3 Recruiters, if all four are known.
+        // A candidate set's values with 0 to 3 Recruiters, if all four are known.
         let recruitment = c.recruitment_values.and_then(|list| {
             let values: Vec<f64> = list.into_iter().take(4).map(known).collect::<Option<_>>()?;
             <[f64; 4]>::try_from(values).ok()
@@ -509,6 +519,7 @@ impl From<CompanyInput> for Company {
             full: c.full.0,
             switched: c.switch.is_some(),
             switch_cost: c.switch.as_ref().map_or(0.0, |s| zero(s.cost)),
+            capacity: required(c.capacity),
             recruitment,
         };
         Company {

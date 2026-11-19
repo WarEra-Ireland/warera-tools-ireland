@@ -15,9 +15,9 @@
  *  back the moment the user leaves home.
  *
  *  Features:
- *    1. Background prefetch. On entry we warm every username-independent
- *       bulk endpoint into the shared trpc cache, so by the time a name
- *       is typed the heavy data is already loaded.
+ *    1. Background prefetch. On entry we warm the countries, regions and
+ *       game config into the shared trpc cache, so by the time a name is
+ *       typed that data is already loaded.
  *    2. Personal tools wait for a username; public tools open immediately.
  *       A loaded name with no tool chosen shows the landing cards beside
  *       the nav, as an overview.
@@ -30,8 +30,8 @@
  *       a panel, grouped by category.
  * ═══════════════════════════════════════════════════════════════════ */
 const ToolkitShell = (() => {
-  const TOOLS              = ['advisor', 'clockin', 'training', 'buddy-finder', 'products', 'profit', 'wealth', 'mu', 'softcap', 'sp-advisor', 'roster'];
-  const USERNAME_DRIVEN    = new Set(['buddy-finder', 'advisor', 'clockin', 'training', 'products', 'profit', 'wealth', 'softcap', 'sp-advisor']);
+  const TOOLS              = ['advisor', 'clockin', 'training', 'buddy-finder', 'products', 'wealth', 'mu', 'softcap', 'sp-advisor', 'roster'];
+  const USERNAME_DRIVEN    = new Set(['buddy-finder', 'advisor', 'clockin', 'training', 'products', 'wealth', 'softcap', 'sp-advisor']);
 
   const MODULES = {
     roster:         () => RosterTool,
@@ -41,7 +41,6 @@ const ToolkitShell = (() => {
     advisor:        () => AdvisorTool,
     clockin:        () => ClockInTool,
     products:       () => ProductPickerTool,
-    profit:         () => DailyProfitTool,
     wealth:         () => WealthMonitorTool,
     softcap:        () => GearSoftcapTool,
     'sp-advisor':   () => SkillPointAdvisorTool,
@@ -58,10 +57,9 @@ const ToolkitShell = (() => {
     wealth:         { icon: '💰', title: 'Wealth Tracker',    desc: `Track any Irish player's wealth over time.` },
     'buddy-finder': { icon: '🤝', title: 'Buddy Finder',      desc: `See your open buddy slots and which Irish players can fill them.` },
     products:       { icon: '🎯', title: 'Top products',    desc: `Compare product margins from the latest market trades. Treat these figures as a snapshot, not a recommendation to switch your workforce.` },
-    profit:         { icon: '📈', title: 'Daily Profit',      desc: `Your projected daily profit — companies, salary, missions and case sales — plus which products pay best per production point and whether hiring is worth it. Auto-filled from the game.` },
-    mu:             { icon: '🪖', title: 'Irish Military Units', desc: `Military Units owned by Irish citizens, based in Ireland, with a majority-Irish roster.` },
+    mu:             { icon: '🪖', title: 'Irish Military Units', desc: `Military Units of Irish nationality, owned by Irish citizens, with a majority-Irish roster.` },
     softcap:        { icon: '🛡️', title: 'Gear Softcap Advisor', desc: `Find the cheapest chest, pants and boots that give the same armor and dodge.` },
-    'sp-advisor':   { icon: '🧮', title: 'Skill Point Advisor', desc: `Enter your level, companies and workers managed, and get the optimal Entrepreneurship / Energy / Production split for the rest of your skill points.` },
+    'sp-advisor':   { icon: '🧮', title: 'Skill Point Advisor', desc: `Where your next skill point should go for the most money a day, or the most damage in a war build, and a plan for the levels ahead without a reset.` },
   };
 
   const $mount    = document.getElementById('stg-mount');
@@ -205,40 +203,14 @@ const ToolkitShell = (() => {
    *  (the tools refetch on demand). Runs once per entry. */
   let prefetchStarted = false;
 
-  function walkPaginated(endpoint, baseInput) {
-    let cursor, safety = 0;
-    (async () => {
-      while (safety++ < 200) {
-        const input = { ...baseInput, limit: 100 };
-        if (cursor) input.cursor = cursor;
-        let page;
-        try { page = await trpc(endpoint, input, { retry: true }); }
-        catch { break; }
-        const arr  = page?.items ?? page?.data ?? (Array.isArray(page) ? page : []);
-        const next = page?.nextCursor ?? page?.cursor ?? null;
-        if (!next || arr.length === 0) break;
-        cursor = next;
-      }
-    })();
-  }
-
   /*
-   *  Warm every country's full record. This uses the same batched call the
-   *  tools themselves make (trpcMany, default chunk size), which matters:
-   *  the resolved cache keys a batch by its whole input array, so warming
-   *  one country at a time would leave zero hits for a tool that then asks
-   *  for them in batches. Same shape in, same shape out.
+   *  Warm every country's full record. The resolved cache keeps each
+   *  country on its own, so a tool's own batch or single lookup finds it
+   *  hot.
    */
   async function warmCountries(arr) {
-    const settled = await trpcMany('country.getCountryById',
+    await trpcMany('country.getCountryById',
       arr.filter(c => c?._id).map(c => ({ countryId: c._id })));
-    const countryById = {};
-    settled.forEach(result => {
-      if (result.status === 'fulfilled' && result.value?._id) {
-        countryById[result.value._id] = result.value;
-      }
-    });
-    await enrichCountriesWithIndustrialism(countryById);
   }
 
   function markReady() {
@@ -262,10 +234,6 @@ const ToolkitShell = (() => {
       // unhandled rejection or leave the shell looking permanently busy.
       warmCountries(arr).then(markReady, markReady);
     });
-
-    // MU + Buddy Finder share the Irish citizen list; MU also needs the MU list.
-    walkPaginated('mu.getManyPaginated', {});
-    walkPaginated('user.getUsersByCountry', { countryId: IRELAND_COUNTRY_ID });
   }
 
   // --- Stage ---
@@ -322,12 +290,12 @@ const ToolkitShell = (() => {
   // ready, as the router's MODEL_VIEWS do: the .wasm loads after the page.
   // Only the latest activation runs, so a quick switch away and back
   // doesn't activate twice.
-  const MODEL_TOOLS = new Set(['training', 'products']);
+  const MODEL_TOOLS = new Set(['training', 'products', 'sp-advisor']);
   let activation = 0;
   function driveActive() {
     const tool = state.active;
     const mod = MODULES[tool] && MODULES[tool]();
-    if (!mod || isHeld(tool) || typeof mod.activate !== 'function') return;
+    if (!mod || typeof mod.activate !== 'function') return;
     const params = new URLSearchParams(state.params);
     if (USERNAME_DRIVEN.has(tool) && state.username) params.set('u', state.username);
     const activate = () => {
@@ -353,7 +321,7 @@ const ToolkitShell = (() => {
   // `key` picks the category's colour in styles.css.
   const CATEGORIES = [
     { key: 'production', icon: '🏭', name: 'Production', tools: ['advisor', 'clockin', 'training'] },
-    { key: 'profits',    icon: '💰', name: 'Profits',    tools: ['products', 'buddy-finder', 'wealth'] },
+    { key: 'profits',    icon: '💰', name: 'Profits',    tools: ['products', 'sp-advisor', 'buddy-finder', 'wealth'] },
     { key: 'combat',     icon: '⚔️', name: 'Combat',     tools: ['mu', 'softcap', 'roster'] },
   ];
   $nav.innerHTML = CATEGORIES.map(c => `<div class="stg-nav-group" data-cat="${c.key}">
@@ -383,7 +351,6 @@ const ToolkitShell = (() => {
     $preview.innerHTML = CATEGORIES.map(c =>
       `<h3 class="community-cat">${c.icon} ${c.name}</h3><div class="tool-cards">${c.tools.map(card).join('')}</div>`
     ).join('');
-    markPausedLinks($preview);
     $preview.dataset.done = '1';
   }
 

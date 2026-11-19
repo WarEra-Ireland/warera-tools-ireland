@@ -352,22 +352,27 @@ const ManagerCore = (() => {
    *  their companies while managing just one company themselves. `owners`
    *  maps every Irish citizen to their company IDs and `managers` maps a
    *  company ID to its manager contract (or null). Any Irish manager is a
-   *  buddy, whatever the wage; every other company is an open slot. `job` is
-   *  the Irish company a player manages.
+   *  buddy, whatever the wage, even on a disabled company. Every other
+   *  enabled company is an open slot; `disabled` counts the disabled ones,
+   *  where a manager would earn nothing. `job` is the Irish company a
+   *  player manages.
    */
-  function pool({ owners, managers }) {
+  function pool({ owners, managers, disabled = new Set() }) {
     const players = new Map([...owners].map(([id, companies]) =>
-      [id, { id, companies: companies.length, buddies: [], openSlots: companies.length, job: null }]));
+      [id, { id, companies: companies.length, buddies: [], openSlots: companies.length, disabled: 0, job: null }]));
     for (const [owner, companies] of owners) {
       const player = players.get(owner);
       for (const companyId of companies) {
         const contract = managers.get(companyId);
         const manager = contract && players.get(contract.user);
-        if (!manager) continue;
+        if (!manager) {
+          if (disabled.has(companyId)) player.disabled++;
+          continue;
+        }
         manager.job = { company: companyId, employer: owner };
         player.buddies.push(manager.id);
       }
-      player.openSlots = player.companies - player.buddies.length;
+      player.openSlots = player.companies - player.buddies.length - player.disabled;
     }
     return players;
   }

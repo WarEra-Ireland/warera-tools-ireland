@@ -217,7 +217,7 @@ const EmployeeCore = (() => {
   // potential, happiness, wageExpectation, reading (the wage against the
   // market, as read), odds: { greedy, modest }, spread }.
   // The module checks the candidate and fills in the options' defaults
-  // (bonus 0, happinessLoss DEFAULT_EMPLOYEE's, alt 0).
+  // (bonus 0, happinessLoss 0, alt 0).
   const candidateValue = (cand, ctx = {}, options = {}) => api().candidateValue(cand, { ...options, ctx });
   // A fresh set of candidates (see wasm/src/fresh.rs). groups: [{ weight,
   // ctx, bonus, happinessLoss, coworkers }]; groups in one setting (ctx,
@@ -231,11 +231,15 @@ const EmployeeCore = (() => {
     out.beat = bar => set.beat(bar);
     return out;
   }
+  // How many times the Automated Engine's own output an API employee's
+  // traits add while they work beside `coworkers` coworkers: 1 for Talks
+  // to Machines alone (the engine's output doubles), else 0.
+  const engineShare = (emp, coworkers) => api().engineShare(currentTraits(emp?.traits).map(t => t.code), coworkers);
   // For the planner's career: the employee after an outcome.
   const inputs = Object.freeze({ after: employeeAfter });
 
   const EC = {
-    toolboxRate, RARITIES, currentTraits, ownTraitProduction, paidProduction, subject, inputs,
+    toolboxRate, RARITIES, currentTraits, ownTraitProduction, paidProduction, engineShare, subject, inputs,
     cardPool, cardOutcomes, gameDailyProfit, gameMargins, tradePrice, PRICE_TRADES, wildCardOutcomes, secondWindValue, energyOn, trainingOutlook, rolledTraitValue, futureLuckValue,
     potentialValue, candidateValue, freshSetValue,
     comparisonProduction, productionStanding, peerProduction, nationalitySituation, locationSituation, eligibleTraits, wildCardRisk, canNegotiate, traitValue,

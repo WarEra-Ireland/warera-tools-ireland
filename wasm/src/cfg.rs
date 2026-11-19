@@ -66,13 +66,22 @@ pub struct Config {
     pub happiness_max: f64,
     /// % bonus, gained 1% a day on one product.
     pub specialization_max: f64,
+    /// The chance per worked hour that an employee finds a toolbox, per
+    /// point of Luck. The game has no cap on it.
     pub toolbox_chance_per_luck: f64,
-    pub max_toolbox_chance_per_hour: f64,
+    /// A new tool's durability, and what a worked hour takes off it
+    /// (measured on equipped tools; the client config has no figure). The
+    /// bonus stays whole until none is left. An hour that banks nothing
+    /// (storage full) is taken not to wear the tool: the game says only that
+    /// such an hour finds no toolbox, and no data settles it. If it does
+    /// wear, a tool in a company left full is worth less than counted.
+    pub tool_durability: f64,
+    pub tool_wear_per_hour: f64,
     pub rarity_weights: RarityWeights,
     /// Per owner Management level.
     pub management_shift: Shift,
     pub luck_shift: Shift,
-    /// Income tax takes tax² ÷ this happiness, to the hundredth
+    /// Employee tax takes tax² ÷ this happiness, to the hundredth
     /// (`tax_happiness_loss`). Before v0.28.3 it took the tax itself.
     pub tax_penalty_divisor: f64,
 }
@@ -100,7 +109,8 @@ pub const CFG: Config = Config {
     happiness_max: 100.0,
     specialization_max: 20.0,
     toolbox_chance_per_luck: 0.001,
-    max_toolbox_chance_per_hour: 0.02,
+    tool_durability: 100.0,
+    tool_wear_per_hour: 0.2,
     rarity_weights: RarityWeights {
         common: 55.0,
         uncommon: 25.0,
@@ -113,11 +123,43 @@ pub const CFG: Config = Config {
     tax_penalty_divisor: 60.0,
 };
 
-/// The happiness an income tax of `tax` % takes from an employee:
+/// The happiness an employee tax of `tax` % takes from an employee:
 /// tax² ÷ `taxPenaltyDivisor`, to the hundredth, as the game rounds it.
 pub fn tax_happiness_loss(tax: f64) -> f64 {
     (tax * tax / CFG.tax_penalty_divisor * 100.0).round() / 100.0
 }
+
+/// The worked hours a new tool lasts.
+pub fn tool_hours() -> f64 {
+    CFG.tool_durability / CFG.tool_wear_per_hour
+}
+
+/// A tool rarity: how often a toolbox holds it, its bonus, and the scraps
+/// its tool dismantles for.
+pub struct ToolRarity {
+    /// Its share of toolboxes, %.
+    pub share: f64,
+    /// The bonus, %: a whole number from `bonus_min` to `bonus_max`, each as
+    /// likely.
+    pub bonus_min: u32,
+    pub bonus_max: u32,
+    /// Dismantling gives `base_scrap` whatever the tool's state, plus
+    /// `bonus_scrap` times the share of its durability left (the game rounds
+    /// the sum down).
+    pub base_scrap: f64,
+    pub bonus_scrap: f64,
+}
+
+/// What a toolbox holds, from common to mythic. The type is one of the tool
+/// types (`pricing::TOOL_TYPES`), each as likely.
+pub const TOOL_RARITIES: [ToolRarity; 6] = [
+    ToolRarity { share: 35.0, bonus_min: 3, bonus_max: 6, base_scrap: 2.0, bonus_scrap: 4.0 },
+    ToolRarity { share: 37.0, bonus_min: 7, bonus_max: 12, base_scrap: 6.0, bonus_scrap: 12.0 },
+    ToolRarity { share: 20.0, bonus_min: 13, bonus_max: 20, base_scrap: 18.0, bonus_scrap: 36.0 },
+    ToolRarity { share: 6.5, bonus_min: 21, bonus_max: 30, base_scrap: 54.0, bonus_scrap: 108.0 },
+    ToolRarity { share: 1.3, bonus_min: 31, bonus_max: 45, base_scrap: 162.0, bonus_scrap: 324.0 },
+    ToolRarity { share: 0.2, bonus_min: 46, bonus_max: 65, base_scrap: 486.0, bonus_scrap: 972.0 },
+];
 
 #[cfg(test)]
 mod tests {
@@ -125,7 +167,7 @@ mod tests {
 
     #[test]
     fn tax_happiness_loss_rounds_like_the_game() {
-        // The game reported -4.82 happiness at 17% income tax.
+        // The game reported -4.82 happiness at 17% employee tax.
         assert_eq!(tax_happiness_loss(17.0), 4.82);
         assert_eq!(tax_happiness_loss(1.0), 0.02);
         assert_eq!(tax_happiness_loss(30.0), 15.0);

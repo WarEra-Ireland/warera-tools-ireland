@@ -7,6 +7,13 @@
 //! company is projected a step at a time (project.rs, `DirectProjector`),
 //! and card outcomes, pools and odds come from the rules (rules.rs).
 //!
+//! Recruiting is counted here, not by the steps' projections: a projection
+//! counts a seat that is open when it starts, so a seat empty now, or a
+//! coworker's who has retired, would count again in every step. The career
+//! counts each seat on the day it opens (`Model::recruiting`) and prices
+//! Recruiter by the seats still to open (`Model::recruiter_value`), by the
+//! rule the projection and the keep step use.
+//!
 //! Career states are records: the projection's `EmployeeRecord` and the
 //! rules' `RulesEmployee` side by side, shifted (`shifted`) and changed by
 //! card outcomes (`after`). What one state works out once is kept on it;
@@ -22,7 +29,7 @@ use crate::model::{Card, Code, Context, Energy, Kind, ProductionEvent, RulesEmpl
 use crate::planner::{Env, Plan};
 use crate::project::{
     self, CompanyRecord, DirectProjector, EmployeeRecord, HeldMember, TimedEvent, Tool,
-    TrainingRow, TraitRecord,
+    TrainingRow, TraitRecord, flag::RECRUITER,
 };
 use crate::rules::{self, FieldChange, Memo, Outcome, OutcomeTrait, Pool, Price};
 use crate::snapshot::Snapshot;
@@ -33,7 +40,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::{Rc, Weak};
 
-pub const VERSION: f64 = 5.0;
+pub const VERSION: f64 = 6.0;
 /// A new hand from Reroll costs no potential; this caps a run of them.
 pub const MAX_REROLLS: u32 = 8;
 /// The tolerance on times in days: a time this near a whole day is on it.
@@ -553,6 +560,12 @@ pub struct Progress {
 pub struct Model {
     /// The PP's money value.
     pp_value: f64,
+    /// A toolbox's value, in PP (the projector's is in money).
+    toolbox: f64,
+    /// What one set of candidates is worth with 0 to 3 Recruiters at work,
+    /// in PP, when the company's hiring is valued (the projector's company
+    /// carries none: the career counts the seats itself).
+    recruitment: Option<[f64; 4]>,
     pub horizon: f64,
     energy: Energy,
     /// The company's management, for the rarity odds.
@@ -583,8 +596,8 @@ impl Model {
     /// The careers of employee `subject` of `snapshot` (`careerOptions`'s
     /// one-company snapshot): only their company is projected, the subject
     /// with the coworkers there. The subject's training base Luck is today's
-    /// Luck; their company's recruiting is left out. `input`: their rules,
-    /// energy and hand (see `Subject`).
+    /// Luck; their company's recruiting is counted by the career, not by
+    /// the projector. `input`: their rules, energy and hand (see `Subject`).
     pub fn new(snapshot: &Snapshot, subject: usize, input: Subject) -> Result<Model, &'static str> {
         let Subject { employee, energy_value, hand } = input;
         let e = &snapshot.employees[subject];
@@ -596,10 +609,15 @@ impl Model {
             return Err(check::UNKNOWN_NUMBERS);
         }
         let energy = energy_value.unwrap_or(Energy::Number(0.0));
+        let pp_value = snapshot.pp_value.ok_or("The PP value is required.")?;
         let company_place = snapshot.first_company(e.record.company);
         let mut company = company_place
             .map_or_else(CompanyRecord::default, |c| snapshot.companies[c].record.clone());
-        company.recruitment = None;
+        // A disabled company hires nobody.
+        let recruitment = company
+            .recruitment
+            .take()
+            .map(|values| if company.disabled { [0.0; 4] } else { values.map(|v| v / pp_value) });
         let company_id = company_place.map(|c| snapshot.companies[c].record.id);
         let roster: Vec<usize> = (0..snapshot.employees.len())
             .filter(|&x| Some(snapshot.employees[x].record.company) == company_id)
@@ -624,12 +642,13 @@ impl Model {
             .filter(|&x| snapshot.employees[x].record.id != e.record.id)
             .map(member)
             .collect();
-        let pp_value = snapshot.pp_value.ok_or("The PP value is required.")?;
         let (management, toolbox_value) = (snapshot.management, snapshot.toolbox_value);
         let roster_size = roster.len() as f64;
         let gender = e.gender.clone();
         let mut model = Model {
             pp_value,
+            toolbox: toolbox_value / pp_value,
+            recruitment,
             horizon,
             energy,
             management,
@@ -746,12 +765,59 @@ impl Model {
         members
     }
 
-    /// `project(e, days)`: a day's (or `days`') company profit, in PP.
+    /// `project(e, days)`: a day's (or `days`') company profit, in PP,
+    /// recruiting left out.
     fn project(&mut self, state: &State, days: f64) -> f64 {
         self.projections += 1.0;
         let peers_at = self.peers_at(state.elapsed);
         let members = self.members(state, &peers_at);
         self.projector.value(days * 24.0, &members) / self.pp_value
+    }
+
+    /// When the company's seats open, in days from the career's start, with
+    /// the subject as in `state`. The subject's own seat is left out: it
+    /// opens as the career ends.
+    fn openings(&self, state: &State) -> impl Iterator<Item = f64> + '_ {
+        let lone_machinist =
+            self.peers.is_empty() && has_trait(&state.record, Trait::TalksToMachines);
+        let coworkers = self.peers.iter().map(|peer| project::working_days(&peer.record));
+        let capacity = self.projector.company().capacity - 1.0;
+        project::seat_openings(capacity, coworkers, None, lone_machinist)
+    }
+    /// The coworkers who hold Recruiter and are still at work on day `at`.
+    fn recruiters_at(&self, at: f64) -> usize {
+        let recruiter = |peer: &&Peer| {
+            peer.record.flags & RECRUITER != 0 && project::working_days(&peer.record) > at
+        };
+        self.peers.iter().filter(recruiter).count()
+    }
+    /// What the company's Recruiters add over the seats that open from day
+    /// `from` and before day `to`, in PP, with the subject as in `state`.
+    /// Steps that follow one another count each seat once.
+    fn recruiting(&self, state: &State, from: f64, to: f64) -> f64 {
+        let Some(values) = self.recruitment else { return 0.0 };
+        let own = state.record.flags & RECRUITER != 0;
+        self.openings(state).filter(|&at| from <= at && at < to).fold(0.0, |sum, at| {
+            let count = self.recruiters_at(at) + usize::from(own && self.horizon > at);
+            sum + project::recruiter_gain(&values, count, 0)
+        })
+    }
+    /// What Recruiter adds for the subject from the state's day until they
+    /// retire, in PP, as the keep step counts it on day 0. None when the
+    /// company's hiring isn't valued.
+    fn recruiter_value(&self, state: &State) -> Option<f64> {
+        let values = self.recruitment?;
+        let others = |at: f64| self.recruiters_at(at);
+        let openings = self.openings(state);
+        Some(project::recruiter_value(&values, openings, state.elapsed, self.horizon, others))
+    }
+    /// What the Recruiter trait the state holds is worth from its day on;
+    /// 0 without it.
+    fn recruiter_held(&mut self, state: &State) -> f64 {
+        if state.record.flags & RECRUITER == 0 {
+            return 0.0;
+        }
+        self.context(state).recruiter_value.unwrap_or(0.0)
     }
 
     /// The context the rules price the state in.
@@ -764,7 +830,9 @@ impl Model {
         situation.tenure_days = state.record.tenure;
         situation.employed_days = state.record.employed_days;
         let context = Rc::new(Context {
+            toolbox_value: self.toolbox,
             pp_value: Some(self.pp_value),
+            recruiter_value: self.recruiter_value(state),
             situation: Rc::new(situation),
             ..Context::default()
         });
@@ -886,8 +954,9 @@ impl Model {
     }
 
     /// Career PP of a card taken now against taking nothing: a day's change
-    /// in company profit over the working days left, kept under the card's
-    /// `key`. None if it can't be taken.
+    /// in company profit over the working days left, and what a Recruiter
+    /// trait gained or lost adds over the seats still to open. Kept under
+    /// the card's `key`. None if it can't be taken.
     fn lasting(&mut self, state: &State, card: &Card, key: u64) -> Option<f64> {
         if let Some(cached) = self.decision(state).card_values.iter().find(|x| x.key == key) {
             return cached.value;
@@ -896,12 +965,16 @@ impl Model {
         let value = if outcomes.is_empty() {
             None
         } else {
+            let held = self.recruiter_held(state);
             let mut sum = 0.0;
+            let mut recruiting = 0.0;
             for outcome in &outcomes {
                 let next = after(state, outcome);
                 sum += outcome.probability * self.project(&next, 1.0);
+                recruiting += outcome.probability * (self.recruiter_held(&next) - held);
             }
-            Some((sum - self.base(state)) * project::working_days(&state.record))
+            let value = (sum - self.base(state)) * project::working_days(&state.record);
+            Some(if recruiting == 0.0 { value } else { value + recruiting })
         };
         self.decision(state).card_values.push(CardValue { key, value });
         value
@@ -1047,13 +1120,18 @@ impl Model {
 
     /// `advance(e, from, to)`: the state at `to` and the profit on the
     /// way, `from < to` (both finite: the engine steps within the horizon).
+    /// The seats that open on the way count from the state's day; the
+    /// engine's steps start there, so `to` ends one and starts the next.
     fn advance(&mut self, state: &State, from: f64, to: f64) -> (State, f64) {
         let days = to - from;
         let cached = self.shared(state).step_profits.iter().find(|x| x.days == days);
         let profit = match cached {
             Some(cached) => cached.profit,
             None => {
+                let until = if from == state.elapsed { to } else { state.elapsed + days };
+                let recruiting = self.recruiting(state, state.elapsed, until);
                 let profit = self.project(state, days);
+                let profit = if recruiting == 0.0 { profit } else { profit + recruiting };
                 self.shared(state).step_profits.push(StepProfit { days, profit });
                 profit
             }

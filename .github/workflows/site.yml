@@ -19,9 +19,9 @@ name: Site
 #
 # deploy: main only (a push, a dispatch, or a call from another workflow),
 # never a pull request. It needs Pages set to deploy from GitHub Actions.
-# The data bots (wealth-log.yml, taxlog.yml) push with GITHUB_TOKEN, and such
-# a push starts no workflow, so they call this one after pushing, with the
-# commit they pushed as `ref`. Every commit on main thus gets a run that can
+# The data bot (wealth-log.yml) pushes with GITHUB_TOKEN, and such a push
+# starts no workflow, so it calls this one after pushing, with the
+# commit it pushed as `ref`. Every commit on main thus gets a run that can
 # deploy it. Deploys wait for each other in a queue, and a run deploys only
 # while its commit is main's tip: an older build that finishes last never
 # replaces a newer site, and the newer commit's own run deploys that one.

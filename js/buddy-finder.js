@@ -9,7 +9,7 @@ const BuddyFinderTool = (() => {
   const steps      = makeSteps(document.getElementById('bf-match-steps'));
 
   document.getElementById('bf-roster-help').outerHTML = sectionHelp('About arranging buddies', '<p>Hire players with Management available onto your open companies. If you are free, manage a company for a player with jobs available. Message them in game first to confirm.</p>');
-  document.getElementById('bf-manager-help').outerHTML = sectionHelp('About the buddy pool', '<p>Any Irish player can have a buddy managing each of their companies, while managing just one company themselves. A buddy is any Irish manager, whatever the wage. Every other company is an open slot, including one with a foreign manager.</p><p>The table lists every active Irish player. Management available is their Management if they can take a manager job: level 10 or above and not managing an Irish company yet. Manager jobs available is how many of their companies have no Irish manager. Click a heading to sort.</p>');
+  document.getElementById('bf-manager-help').outerHTML = sectionHelp('About the buddy pool', '<p>Any Irish player can have a buddy managing each of their companies, while managing just one company themselves. A buddy is any Irish manager, whatever the wage. Every other active company is an open slot, including one with a foreign manager. Disabled companies don\'t count: a manager there earns nothing.</p><p>The table lists every active Irish player. Management available is their Management if they can take a manager job: level 10 or above and not managing an Irish company yet. Manager jobs available is how many of their active companies have no Irish manager. Click a heading to sort.</p>');
 
   let loadVersion = 0;
   let rosterStore = null;
@@ -19,26 +19,6 @@ const BuddyFinderTool = (() => {
   const bf_trpc = (endpoint, input) => trpc(endpoint, input, { retry: true });
 
   const getCountry = u => u?.country ?? u?.countryId ?? null;
-
-  /* ── Username resolution ────────────────────────────────── */
-  // Same exact-match pattern as advisor/clockin: search returns fuzzy
-  // matches, we verify by exact username (case-insensitive) against
-  // the lite profile. Never silently fall back to the top result.
-  async function resolveUsername(username) {
-    const needle = username.trim().toLowerCase();
-    if (!needle) return null;
-
-    const searchRes = await bf_trpc('search.searchAnything', { searchText: username });
-    const candidateIds = (searchRes?.userIds || []).slice(0, 10);
-    if (candidateIds.length === 0) return null;
-
-    const candidates = await trpcManyValues('user.getUserLite',
-      candidateIds.map(userId => ({ userId })));
-
-    return candidates.find(u =>
-      u && typeof u.username === 'string' && u.username.toLowerCase() === needle
-    ) || null;
-  }
 
   /* ── Bulk fetchers ──────────────────────────────────────── */
   async function fetchAllIrishCitizens() {
@@ -72,10 +52,11 @@ const BuddyFinderTool = (() => {
 
   /* ── Buddy pool ───────────────────────────────────────── */
   /*
-   *  Every Irish citizen's profile, companies and their managers. Batched,
-   *  this is under 20 requests for 130 citizens and 1,150 companies. The
-   *  result is `me`'s place in the pool (buddies, open slots, manager job)
-   *  and the roster of active Irish players. Shared with the dashboard card.
+   *  Every Irish citizen's profile, companies, their managers and whether
+   *  each company is disabled. Batched, this is about 30 requests for 130
+   *  citizens and 1,170 companies. The result is `me`'s place in the pool
+   *  (buddies, open slots, manager job) and the roster of active Irish
+   *  players. Shared with the dashboard card.
    */
   async function loadBuddyPool(me) {
     const ids = (await fetchAllIrishCitizens()).map(c => c._id);
@@ -85,11 +66,19 @@ const BuddyFinderTool = (() => {
     ]);
     const owners = new Map(ids.map((id, i) => [id, lists[i]?.items || []]));
     const companyIds = [...owners.values()].flat();
-    const contracts = await fetchAll('manager.getByCompanyId', companyIds.map(companyId => ({ companyId })), 'company managers');
-    const players = ManagerCore.pool({ owners, managers: new Map(companyIds.map((id, i) => [id, contracts[i]])) });
+    const byCompany = companyIds.map(companyId => ({ companyId }));
+    const [contracts, companies] = await Promise.all([
+      fetchAll('manager.getByCompanyId', byCompany, 'company managers'),
+      fetchAll('company.getById', byCompany, 'companies'),
+    ]);
+    const players = ManagerCore.pool({
+      owners,
+      managers: new Map(companyIds.map((id, i) => [id, contracts[i]])),
+      disabled: new Set(companyIds.filter((id, i) => companies[i]?.disabledAt)),
+    });
     const users = new Map(profiles.filter(Boolean).map(u => [u._id, u]));
     const entry = p => ({ ...p, user: users.get(p.id), employer: users.get(p.job?.employer) || null });
-    const mine = players.get(me._id) || { id: me._id, companies: 0, buddies: [], openSlots: 0, job: null };
+    const mine = players.get(me._id) || { id: me._id, companies: 0, buddies: [], openSlots: 0, disabled: 0, job: null };
     return {
       mine: { ...entry(mine), buddies: mine.buddies.map(id => users.get(id)).filter(Boolean) },
       roster: [...players.values()].map(entry).filter(p => p.user?.isActive && getCountry(p.user) === IRELAND_COUNTRY_ID),
@@ -100,13 +89,14 @@ const BuddyFinderTool = (() => {
   const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   const profileLink = user => `<a href="${GAME_BASE}/user/${escapeHtml(user._id)}" target="_blank" rel="noopener">${escapeHtml(user.username)}</a>`;
   const muted = text => `<span class="bf-muted">${text}</span>`;
+  const disabledNote = p => p.disabled ? ` · ${p.disabled} disabled` : '';
 
   /* ── Roster table ───────────────────────────────────────── */
   const COLUMNS = [
     { key: 'player', label: 'Player', l: true, dir: 1 },
-    { key: 'management', label: 'Management', title: 'Management points, 1–11' },
+    { key: 'management', label: 'Management', title: 'Management points, including strategic resources' },
     { key: 'available', label: 'Management available', title: 'Management of players who can take a manager job: level 10 or above and not managing an Irish company' },
-    { key: 'jobs', label: 'Manager jobs available', title: 'Companies without an Irish manager' },
+    { key: 'jobs', label: 'Manager jobs available', title: 'Active companies without an Irish manager' },
   ];
   function sortValue(p, key) {
     switch (key) {
@@ -154,7 +144,7 @@ const BuddyFinderTool = (() => {
       ? `You manage a company for ${mine.employer ? profileLink(mine.employer) : 'an Irish player'}.`
       : 'You are free to manage a company for someone.';
     const free = roster.filter(ManagerCore.canManage).length;
-    return `<p class="bf-match-note"><strong>${escapeHtml(me.username)}</strong> · ${buddies} · ${mine.openSlots} of ${plural(mine.companies, 'company', 'companies')} open. ${job}</p>
+    return `<p class="bf-match-note"><strong>${escapeHtml(me.username)}</strong> · ${buddies} · ${mine.openSlots} of ${plural(mine.companies, 'company', 'companies')} open${disabledNote(mine)}. ${job}</p>
       <p class="bf-match-note">${plural(roster.length, 'active Irish player')} · ${free} free to manage · ${roster.reduce((sum, p) => sum + p.openSlots, 0)} manager jobs available.</p>`;
   }
 
@@ -169,7 +159,7 @@ const BuddyFinderTool = (() => {
           <td class="dp-l">${profileLink(p.user)}${p.id === me._id ? ' <span class="bf-status free">You</span>' : ''}</td>
           <td>${ManagerCore.points(p.user)}</td>
           <td>${availableCell(p)}</td>
-          <td>${p.companies ? `<strong>${p.openSlots}</strong>${muted(` of ${p.companies}`)}` : muted('No companies')}</td>
+          <td>${p.companies ? `<strong>${p.openSlots}</strong>${muted(` of ${p.companies}${disabledNote(p)}`)}` : muted('No companies')}</td>
         </tr>`).join('')}</tbody></table></div>`;
     $mResults.querySelectorAll('button[data-sort-key]').forEach(button => button.addEventListener('click', () => {
       const key = button.dataset.sortKey;

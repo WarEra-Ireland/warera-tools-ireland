@@ -1,24 +1,23 @@
 //! Product switching (the planner's `priceSets`, `retool`, `switchContext`,
-//! `singleSwitches` and `evaluateRetooled` in js/employee-planner.js): the
+//! `singleSwitches` and `evaluateRetooled`): the
 //! two price sets, a company re-tooled onto another good, Top Products'
 //! single switches, and one company re-tooled where it stands and projected.
 //!
-//! The regional bonus (`computeProductionBonus`, shared.js) stays a page
-//! function: the facade calls it per company and good and hands the
-//! results over (`regional`).
+//! A regional bonus per company and good comes from the facade
+//! (`regional`). Regions have none since v0.27, so the pages pass none.
 //!
 //! The game's rules for a switch:
 //! - It costs `changeItemCost` (5) concrete. There is no cooldown and
-//!   nothing else resets: employees stay, so tenure, Creature of Habit and
-//!   the recently-moved happiness stay as they are. Stored production is PP
-//!   and carries over to the new good.
+//!   nothing else resets: employees stay, so tenure and Creature of Habit
+//!   stay as they are. Stored production is PP and carries over to the new
+//!   good.
 //! - Saved specialisation is stored per good in days and never decays; the
 //!   game reads it as min(days * percentPerDay, maxPercent). Only the
 //!   current good gains a day. Switching back resumes from the saved days.
 //! - Held tools stay equipped when the new good takes the same tool type;
 //!   otherwise they go back to inventory as spares.
 //! - The regional bonus is per good and boosts the automated engine only.
-//!   It is 0 everywhere while deposits are disabled.
+//!   It has been 0 everywhere since v0.27 removed deposits.
 //! - Specialist's good is its trait arg; Craftsman and Laborer follow the
 //!   item type. The planner reads both from the company, so they follow a
 //!   switch with no change to the employees.

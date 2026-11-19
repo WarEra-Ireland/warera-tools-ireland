@@ -6,8 +6,9 @@
 use crate::cfg::CFG;
 use crate::model::{Code, Context, RulesEmployee, known};
 use crate::rules::{
-    Memo, Price, call_js_function, gender_name, hire_production, hourly_profit, hours_left,
-    model_only, potential_value, rolled_traits, training_outlook, trait_value, working_days,
+    Memo, Price, call_js_function, gender_name, hire_production, hourly_loot, hourly_profit,
+    hours_left, model_only, potential_value, rolled_traits, training_outlook, trait_value,
+    working_days,
 };
 use crate::sort::{sort_list, sort_places};
 use crate::traits::{TRAITS, Trait};
@@ -109,8 +110,7 @@ impl TryFrom<CandidateInput> for Candidate {
 }
 
 /// `candidateValue`'s options: `{ ctx, bonus, happinessLoss, alt }`. The
-/// context defaults; an unknown bonus or `alt` is 0 and an unknown
-/// happiness loss `DEFAULT_EMPLOYEE`'s.
+/// context defaults; an unknown bonus, happiness loss or `alt` is 0.
 #[derive(Deserialize)]
 #[serde(from = "CandidateOptionsInput")]
 pub struct CandidateOptions {
@@ -136,8 +136,7 @@ impl From<CandidateOptionsInput> for CandidateOptions {
         CandidateOptions {
             context: o.context.unwrap_or_default(),
             bonus: known(o.bonus).unwrap_or(0.0),
-            happiness_loss: known(o.happiness_loss)
-                .unwrap_or(RulesEmployee::default().happiness_loss),
+            happiness_loss: known(o.happiness_loss).unwrap_or(0.0),
             alt: known(o.alt).unwrap_or(0.0),
         }
     }
@@ -269,14 +268,17 @@ pub fn candidate_value(candidate: &Candidate, options: &CandidateOptions) -> Can
     } else {
         rolls
     };
-    // Each roll's own output and wage, the trait priced at that expectation;
-    // Greedy and Modest are already in the wage.
+    // Each roll's own output and wage, with the toolboxes their Luck finds,
+    // and the trait priced at that expectation; Greedy and Modest are
+    // already in the wage.
+    let loot = hourly_loot(&employee, context);
     let roll_values: Vec<RollValue> = given
         .iter()
         .map(|roll| {
             let wage_expectation = pay * production / roll.paid;
             let output =
-                hourly_profit(&RulesEmployee { wage_expectation, ..employee.clone() }, context)
+                (hourly_profit(&RulesEmployee { wage_expectation, ..employee.clone() }, context)
+                    + loot)
                     * hours;
             let value = if in_wage_multiplier(roll.trait_id) {
                 0.0
@@ -342,7 +344,7 @@ pub fn candidate_value(candidate: &Candidate, options: &CandidateOptions) -> Can
 
 /// One company setting (`groups[i]` of freshSetValue): `{ ctx, bonus,
 /// happinessLoss, weight, coworkers }`. The context defaults; an unknown
-/// bonus is 0, happiness loss `DEFAULT_EMPLOYEE`'s and weight 1. Groups in
+/// bonus or happiness loss is 0 and weight 1. Groups in
 /// one setting share a newcomer.
 #[derive(Deserialize)]
 #[serde(from = "GroupInput")]
@@ -380,8 +382,7 @@ impl From<GroupInput> for Group {
             setting: Setting {
                 context: g.context.unwrap_or_default(),
                 bonus: known(g.bonus).unwrap_or(0.0),
-                happiness_loss: known(g.happiness_loss)
-                    .unwrap_or(RulesEmployee::default().happiness_loss),
+                happiness_loss: known(g.happiness_loss).unwrap_or(0.0),
             },
             weight: known(g.weight).unwrap_or(1.0),
             coworkers: g.coworkers,
@@ -423,6 +424,9 @@ struct RollableTraits {
 pub struct OwnTables {
     /// By Responsibility, per hiring age: output per paid point before wages.
     gross: [Vec<f64>; 5],
+    /// What the toolboxes a hire's own Luck finds are worth an hour, at the
+    /// average hiring Luck (a hire's Luck isn't drawn).
+    loot: f64,
     /// Per hiring age: the hours left.
     hours_left: Vec<f64>,
     /// Per hiring age: the working days.
@@ -478,6 +482,7 @@ pub struct OwnTablesBuilder {
     /// The hire at age 31, average Production and wage expectation 1.
     typical_hire: RulesEmployee,
     gross: [Vec<f64>; 5],
+    loot: f64,
     hours_left: Vec<f64>,
     working_days: Vec<f64>,
     outlook_per_day: [f64; 5],
@@ -523,10 +528,12 @@ impl OwnTablesBuilder {
             hours.push(hours_left(&employee));
             days.push(working_days(&employee));
         }
+        let loot = hourly_loot(&RulesEmployee { luck: Hire::AVERAGE_STAT, ..hire }, context);
         OwnTablesBuilder {
             setting,
             typical_hire,
             gross,
+            loot,
             hours_left: hours,
             working_days: days,
             outlook_per_day: [0.0; 5],
@@ -648,6 +655,7 @@ impl OwnTablesBuilder {
         });
         let tables = Rc::new(OwnTables {
             gross: std::mem::take(&mut self.gross),
+            loot: self.loot,
             hours_left: std::mem::take(&mut self.hours_left),
             working_days: std::mem::take(&mut self.working_days),
             outlook_per_day: self.outlook_per_day,
@@ -971,7 +979,8 @@ pub fn fresh_set_of(groups: Vec<SetGroup>, options: &FreshSetOptions) -> FreshSe
         let coworker_effect = coworker_at(&setting.coworkers[gender][p], x);
         coworker_sum += coworker_effect;
         let hours = own.hours_left[age];
-        let fixed = production / CFG.output_divisor * own.gross[r][age] * hours + coworker_effect;
+        let fixed = (production / CFG.output_divisor * own.gross[r][age] + own.loot) * hours
+            + coworker_effect;
         let own_value = |w: f64, weight: f64, value: f64, wage_base: f64| {
             -production / CFG.output_divisor * w * hours * weight
                 + (value + (1.0 - w) * wage_base) * scale

@@ -77,21 +77,6 @@ const WealthMonitorTool = (() => {
     return res.json();
   }
 
-  // Same anti-fuzzy resolution as the other tools: search, then verify an
-  // exact username match. Never fall back to the top hit.
-  async function resolveUsername(username) {
-    const needle = username.trim().toLowerCase();
-    if (!needle) return null;
-    const searchRes = await wm_trpc('search.searchAnything', { searchText: username });
-    const ids = (searchRes?.userIds || []).slice(0, 10);
-    if (!ids.length) return null;
-    const profiles = await trpcManyValues('user.getUserLite',
-      ids.map(userId => ({ userId })));
-    return profiles.find(u =>
-      u && typeof u.username === 'string' && u.username.toLowerCase() === needle
-    ) || null;
-  }
-
   async function fetchCurrentWealth(userId) {
     const data = await wm_trpc('user.getUserById', { userId });
     const wealth = data?.stats?.wealth;

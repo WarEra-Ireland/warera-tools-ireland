@@ -119,6 +119,7 @@ pub struct RulesEmployee {
     pub specialization: f64,
     /// The wage per paid point, over the PP's value.
     pub wage_expectation: f64,
+    /// Happiness lost over the working life; 0 when unknown.
     pub happiness_loss: f64,
     /// Today's happiness; unknown happiness isn't capped.
     pub happiness: Option<f64>,
@@ -155,7 +156,7 @@ impl Default for RulesEmployee {
             bonus: 0.24,
             specialization: 20.0,
             wage_expectation: 1.0,
-            happiness_loss: 10.0,
+            happiness_loss: 0.0,
             happiness: None,
             potential_left: 3.0,
             potential_max: None,
@@ -331,6 +332,11 @@ pub struct Context {
     pub energy: Energy,
     /// Whether the employee will train again (the Luck forecast).
     pub future_training: bool,
+    /// What Recruiter adds for this employee in their company, in PP: a
+    /// candidate more for each seat that opens while they work. None when
+    /// the company's hiring isn't known, and Recruiter then has no value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recruiter_value: Option<f64>,
     pub situation: Rc<Situation>,
 }
 
@@ -345,6 +351,7 @@ impl Default for Context {
             pp_value: None,
             energy: Energy::Number(0.0),
             future_training: true,
+            recruiter_value: None,
             situation: Rc::new(Situation::default()),
         }
     }
@@ -360,6 +367,7 @@ struct ContextInput {
     pp_value: Option<f64>,
     energy_value: Option<Energy>,
     future_training: Option<bool>,
+    recruiter_value: Option<f64>,
     situation: Option<Situation>,
 }
 
@@ -374,6 +382,7 @@ impl From<ContextInput> for Context {
             pp_value: known(input.pp_value).filter(|&v| v > 0.0),
             energy: input.energy_value.unwrap_or(d.energy),
             future_training: input.future_training != Some(false),
+            recruiter_value: known(input.recruiter_value),
             situation: input.situation.map_or(d.situation, Rc::new),
         }
     }
