@@ -1,7 +1,9 @@
 /*
  *  SKILL POINT ADVISOR  (#sp-advisor)
- *  Where a player's skill points should go: the next upgrade, a plan for
- *  the levels ahead without a reset, and the best economy split with one.
+ *  Where a player's skill points should go: the next upgrade and a plan
+ *  for the levels ahead, both without a reset. A reset is only raised when
+ *  the player switches from the economy build to the war build, and then
+ *  as an option, not advice.
  *  The advice is SkillPointAdvisorCore's; money a day is the shared
  *  economy model's (EconomySnapshot, valued by the employee model), damage
  *  a day the Fighting Build's combat model with the gear the player has
@@ -31,7 +33,9 @@ const SkillPointAdvisorTool = (() => {
   const damage = (x) => Math.round(x).toLocaleString('en');
   const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 
-  // The loaded player: { player, me, economy, scoreEconomy, war, mode, floor }.
+  // The loaded player: { player, me, economy, scoreEconomy, war, mode, floor,
+  // switched }. `switched`: the War build button was pressed while the
+  // economy build showed, the only time a reset is mentioned.
   let state = null;
   let loadToken = 0;
 
@@ -49,7 +53,7 @@ const SkillPointAdvisorTool = (() => {
     const me = SP.playerOf(raw.profile.data, raw.gameConfig.data);
     const build = skillBuild(raw.profile.data.skills);
     return { player, me, economy, scoreEconomy: SP.economyScorer(economy, me), war: null,
-             mode: mode || (build.kind === 'combat' ? 'war' : 'economy'), floor: undefined };
+             mode: mode || (build.kind === 'combat' ? 'war' : 'economy'), floor: undefined, switched: false };
   }
 
   // The war build's scorer: the Fighting Build's snapshot and the player's
@@ -162,26 +166,34 @@ const SkillPointAdvisorTool = (() => {
     </div>`;
   }
 
+  // Next to the plans, which never need a reset. With every point free,
+  // the best economy split for them; after a switch from the economy build
+  // to the war build, a reset as an option: there's no war split to weigh
+  // it against here, so it points to the Fighting Build Optimiser.
   function splitCard(s) {
-    if (s.mode === 'war') {
-      return `<div class="spa-card"><h3>Best split with a reset</h3>
-        <div class="spa-sub">For a whole new war split, with gear chosen to match it, use the <a href="#fighting-build">Fighting Build Optimiser</a>.</div></div>`;
-    }
+    if (s.mode === 'war') return s.switched ? resetCard(s) : '';
+    if (s.me.spent > 0) return '';
     const split = SP.bestEconomySplit(s.me, s.scoreEconomy);
     if (!split) return `<div class="spa-card"><h3>Best split</h3><div class="spa-sub">A product price is missing, so no split can be valued.</div></div>`;
     const r = SP.resetPayback(s.me, s.scoreEconomy, split);
-    const when = r.availableAt ? ` Your next reset is allowed from ${new Date(r.availableAt).toLocaleString()}.` : '';
-    const detail = !r.needed
-      ? `Nothing to reset: all your points are free. ${split.money - r.keep > 0.005
-        ? `Following the plan above gives ${money(r.keep)} a day, ${money(split.money - r.keep)} less.` : 'The plan above gets there too.'}`
-      : !(r.gain > 0.005) ? `Your levels with the plan's next points already earn this (${money(r.keep)} a day): a reset gains nothing.`
-      : `Against keeping your levels and spending your free points by the plan (${money(r.keep)} a day): ${signed(r.gain)} a day. The reset ${
-          r.free ? 'is free for you' : `costs ${money(r.cost)}`}${r.days != null && r.cost > 0 ? `, paid back in ${r.days < 1 ? 'under a day' : `${r.days.toFixed(1)} days`}` : ''}.${when}`;
     return `<div class="spa-card">
-      <h3>Best split ${r.needed ? 'with a reset' : 'for your points'}</h3>
+      <h3>Best split for your points</h3>
       <div class="spa-head">${money(split.money)} a day · ${split.spent} of ${s.me.budget} points</div>
       <div class="spa-chips">${chips(split.levels)}</div>
-      <div class="spa-sub">${detail}</div>
+      <div class="spa-sub">All your points are free. ${split.money - r.keep > 0.005
+        ? `Following the plan above gives ${money(r.keep)} a day, ${money(split.money - r.keep)} less.` : 'The plan above gets there too.'}</div>
+    </div>`;
+  }
+
+  function resetCard(s) {
+    const { me } = s, r = me.reset;
+    if (!me.spent) return '';
+    const when = r.availableAt ? ` The next one is allowed from ${new Date(r.availableAt).toLocaleString()}.` : '';
+    return `<div class="spa-card">
+      <h3>Moving your points to war</h3>
+      <div class="spa-sub">The plan above keeps the points you've spent and adds war points as you level. To move the
+        spent ones as well, a reset refunds all ${plural(me.spent, 'point')}, ${r.free ? 'free for you' : `for ${money(r.cost)}`}.${when}
+        To plan a whole war split with gear to match, use the <a href="#fighting-build">Fighting Build Optimiser</a>.</div>
     </div>`;
   }
 
@@ -215,8 +227,7 @@ const SkillPointAdvisorTool = (() => {
     Fighting Build Optimiser's battle settings. The game doesn't say which food you eat, so it's the cheapest health per coin. A
     combat point is only picked while your money a day (income less food, ammunition and gear wear) stays at or above your floor;
     it starts at today's.</p>
-    <p>Level N of a skill costs N points, and each player level brings ${state?.me.pointsPerLevel ?? 4} more. A reset refunds every
-    spent point, combat ones included, for ₿0.5 a point, once every 7 days.</p>`;
+    <p>Level N of a skill costs N points, and each player level brings ${state?.me.pointsPerLevel ?? 4} more.</p>`;
 
   // --- Wiring ---
 
@@ -253,12 +264,15 @@ const SkillPointAdvisorTool = (() => {
 
   // A war build's prices load once per player; a load that ends after
   // another player has loaded changes nothing.
-  async function setMode(mode) {
+  // `pressed`: from the build buttons. A link or the back button opening
+  // the war build is no switch.
+  async function setMode(mode, { pressed = false } = {}) {
     const s = state;
     if (!s || s.mode === mode) return;
     const params = hashParams();
     params.set('build', mode);
     writeHash('sp-advisor', params);
+    s.switched = pressed && mode === 'war' && s.mode === 'economy';
     s.mode = mode;
     try {
       if (mode === 'war' && !s.war) await loadWar(s);
@@ -266,6 +280,7 @@ const SkillPointAdvisorTool = (() => {
     } catch (e) {
       if (state !== s) return;
       s.mode = 'economy';
+      s.switched = false;
       params.set('build', 'economy');
       writeHash('sp-advisor', params);
       render();
@@ -275,7 +290,7 @@ const SkillPointAdvisorTool = (() => {
 
   $out.addEventListener('click', e => {
     const b = e.target.closest('[data-spa-mode]');
-    if (b) setMode(b.dataset.spaMode);
+    if (b) setMode(b.dataset.spaMode, { pressed: true });
   });
   $out.addEventListener('change', e => {
     if (e.target.id !== 'spa-floor' || !state) return;

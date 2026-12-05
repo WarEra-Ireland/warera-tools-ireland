@@ -1833,6 +1833,7 @@ html[data-theme="light"] [data-cat="combat"]     { --stg-cat: #c2410c; }
 .section-help-trigger { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 32px; padding: 3px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted); font: inherit; font-size: 16px; cursor: pointer; }
 .section-help-trigger:hover, .section-help-trigger[aria-expanded="true"] { color: var(--text); background: var(--panel-2); border-color: var(--border); }
 .section-help-trigger:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.section-help-trigger.section-help-text { min-width: 0; min-height: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; line-height: inherit; }
 .section-help-content { position: fixed; z-index: 1000; box-sizing: border-box; width: min(420px, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow-y: auto; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); box-shadow: 0 8px 28px #0005; font-size: 13px; font-weight: 400; line-height: 1.6; text-align: left; }
 .section-help-content[hidden] { display: none; }
 .section-help-content > p { margin: 0 0 10px; }
@@ -2054,7 +2055,6 @@ table.dp-table th.dp-sortable .dp-sort-arrow { margin-left: 3px; opacity: .7; }
 /* Lead figure: present but not shouting — harmonised across every card. */
 .dash-lead { font-size: 20px; font-weight: 600; line-height: 1.15; letter-spacing: -.2px; font-variant-numeric: tabular-nums; color: var(--text); }
 .dash-lead small { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 3px; }
-.dash-lead.dash-pick { display: flex; align-items: center; gap: 8px; }
 .dash-sub { color: var(--muted); font-size: 12.5px; margin-top: 6px; line-height: 1.45; }
 .dash-sub.small { font-size: 12px; margin-top: 3px; }
 .dash-sub a, .dash-row-title a { color: var(--link); text-decoration: none; }
@@ -2066,7 +2066,6 @@ table.dp-table th.dp-sortable .dp-sort-arrow { margin-left: 3px; opacity: .7; }
 .dash-statline { font-size: 13px; margin-bottom: 2px; }
 .dash-statline strong { color: var(--text); }
 
-.dash-product-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
 .dash-product-switch { margin-top: 14px; padding: 12px 14px; border-radius: 10px; background: var(--panel-2); }
 .dash-product-switch-title { font-size: 12px; font-weight: 600; }
 .dash-product-metrics { display: flex; flex-wrap: wrap; gap: 12px 28px; margin: 9px 0 0; }
@@ -2110,28 +2109,73 @@ table.dp-table th.dp-sortable .dp-sort-arrow { margin-left: 3px; opacity: .7; }
 .dash-verdict.move b { margin-left: 6px; color: var(--text); }
 
 /* Top products. */
-.dash-top { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
-.dash-top-h { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
-.dash-top-h span { font-weight: 500; letter-spacing: 0; text-transform: none; margin-left: 4px; }
-.dash-top .dash-rows { margin-top: 4px; }
+.dash-products { margin-top: 2px; }
+.dash-product.best .dash-row-title { font-size: 16px; }
+.dash-product.best .dash-top-v { font-size: 16px; }
+.dash-product.best .dash-rank { background: rgba(74,222,128,.15); border-color: transparent; color: var(--accent); }
+.dash-products-note { margin: 6px 0 0; font-size: 12px; }
 .dash-rank { display: inline-flex; width: 18px; height: 18px; align-items: center; justify-content: center; border-radius: 50%; background: var(--panel-2); border: 1px solid var(--border); font-size: 12px; font-weight: 700; color: var(--muted); flex: 0 0 auto; }
 .dash-top-v { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dash-top-v small { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 2px; }
 
-/* Employee Training card: today's progress bar, linked pills and action rows. */
-.dash-train-bar { display: flex; height: 6px; margin-top: 10px; border-radius: 999px; overflow: hidden; background: var(--panel-2); }
-.dash-train-bar .done { background: var(--accent); }
-.dash-train-bar .hand { background: var(--warn); }
-a.dash-pill { text-decoration: none; }
-a.dash-pill:hover, a.dash-pill:focus-visible { filter: brightness(1.25); }
-.dash-train-row { display: block; color: inherit; text-decoration: none; }
-.dash-train-row:hover, .dash-train-row:focus-visible { text-decoration: none; background: var(--panel-2); }
-.dash-train-row:hover strong, .dash-train-row:focus-visible strong { color: var(--link); }
-.dash-train-row:focus-visible, a.dash-pill:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
-.dash-train-row .dash-row-title { align-items: flex-start; }
-.dash-train-row .dash-sub.small { display: block; }
-.dash-train-cut { padding: 6px 0; border-top: 1px dashed var(--border); font-size: 12px; color: var(--muted); text-align: center; }
-.dash-hire { margin-top: 5px; }
+/* A list's heading inside a card, with a quiet note beside it. */
+.dash-top { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.dash-top-h { font-size: 12.5px; font-weight: 700; color: var(--text); }
+.dash-top-h span { margin-left: 6px; font-weight: 500; color: var(--muted); }
+.dash-top .dash-rows { margin-top: 4px; }
+
+/* Employee Training card: the profit there is to gain (one figure, split by
+ * source), energy and today's trainings as two meters, then Next actions in
+ * the Training page's groups. Every row is a link to the tab that acts on it. */
+.dash-tr-gain { padding: 13px 14px 12px; border-radius: 10px; background: var(--panel-2); }
+.dash-tr-gain p { margin: 5px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.dash-tr-figure { font-size: 14px; line-height: 1.15; color: var(--text); }
+.dash-tr-figure b { margin-right: 3px; font-size: 28px; font-weight: 700; letter-spacing: -.4px; font-variant-numeric: tabular-nums; color: var(--accent); }
+.dash-tr-figure.flat b { font-size: 17px; letter-spacing: -.1px; color: var(--text); }
+.dash-tr-split { display: flex; gap: 2px; height: 8px; margin-top: 12px; border-radius: 999px; overflow: hidden; }
+.dash-tr-split i { display: block; min-width: 5px; }
+.dash-tr-keys { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 9px; font-size: 12px; }
+.dash-tr-key { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); text-decoration: none; white-space: nowrap; }
+.dash-tr-key i { flex: none; width: 8px; height: 8px; border-radius: 2px; }
+.dash-tr-key b { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); }
+.dash-tr-key:hover, .dash-tr-key:focus-visible { color: var(--link); }
+.dash-tr-gain .asg { background: var(--tr-series-0); }
+.dash-tr-gain .train { background: var(--tr-series-2); }
+.dash-tr-gain .hire { background: var(--tr-series-1); }
+.dash-tr-status, .dash-tr-wait { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.dash-tr-status { margin-top: 10px; }
+.dash-tr-wait { padding: 7px 0; }
+
+.dash-tr-meters { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 14px; }
+.dash-tr-meter { min-width: 0; }
+.dash-tr-meter-h { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
+.dash-tr-meter-h b { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text); }
+.dash-tr-meter-h small { font-size: 12px; font-weight: 500; color: var(--muted); }
+.dash-tr-bar { display: flex; height: 6px; margin-top: 6px; border-radius: 999px; overflow: hidden; background: var(--panel-2); }
+.dash-tr-bar .energy { background: var(--link); }
+.dash-tr-bar .done { background: var(--accent); }
+.dash-tr-bar .hand { background: var(--warn); }
+.dash-tr-meter-s { margin-top: 5px; font-size: 12px; line-height: 1.4; color: var(--muted); }
+
+.dash-tr-list { margin-top: 2px; }
+.dash-tr-h { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 14px 0 3px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12.5px; font-weight: 700; color: var(--text); }
+.dash-tr-h span { font-size: 12px; font-weight: 500; color: var(--muted); text-align: right; }
+.dash-tr-h.now { color: var(--warn); }
+.dash-tr-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 9px; align-items: center; margin: 0 -8px; padding: 7px 8px; border-radius: 8px; font-size: 13.5px; line-height: 1.35; color: inherit; text-decoration: none; }
+.dash-tr-row:hover, .dash-tr-row:focus-visible { background: var(--panel-2); text-decoration: none; }
+.dash-tr-row:hover strong, .dash-tr-row:focus-visible strong { color: var(--link); }
+.dash-tr-row:focus-visible, .dash-tr-key:focus-visible, .dash-tr-more:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.dash-tr-ic { font-size: 14px; text-align: center; }
+.dash-tr-main { min-width: 0; overflow-wrap: anywhere; }
+.dash-tr-main strong { font-weight: 600; }
+.dash-tr-main small { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+.dash-tr-co { white-space: nowrap; }
+.dash-tr-main small .dash-ic { width: 15px; height: 15px; margin-right: 5px; vertical-align: -3px; }
+.dash-tr-v { font-size: 13.5px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+.dash-tr-v small { margin-left: 1px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.dash-tr-more { display: inline-block; margin-left: 29px; padding: 5px 0 1px; font-size: 12px; color: var(--link); text-decoration: none; }
+.dash-tr-more:hover { text-decoration: underline; }
+.dash-tr-none { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
 
 /* CTA buttons (join buddy / join MU). */
 
@@ -3252,7 +3296,6 @@ html[data-theme="light"] {
 }
 
 /* Training explanations stay available without taking up paragraph space. */
-.tr-help { display: inline-block; margin: 4px 8px 8px 0; vertical-align: middle; }
 .tr-section-help { display: flex; justify-content: flex-end; margin: 0 0 6px; }
 .tr-pane:has(> .tr-section-help),
 .tr-pane > div:has(> .tr-section-help),
@@ -3263,34 +3306,8 @@ html[data-theme="light"] {
 .tr-pane > .tr-section-help { top: 8px; right: 8px; }
 .tr-section-heading { display: flex; min-height: 32px; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
 .tr-section-heading > .tr-pane-title, .tr-section-heading > .tr-section-help { margin: 0; }
-.tr-section-help > .tr-help-trigger { min-width: 32px; justify-content: center; font-size: 16px; }
-.tr-help-trigger {
-  display: inline-flex; align-items: center; gap: 5px;
-  min-height: 32px; padding: 3px 7px; border: 1px solid transparent;
-  border-radius: 6px; background: transparent; color: var(--muted);
-  font: inherit; font-size: 12px; font-weight: 500; cursor: pointer;
-}
-.tr-help-trigger:hover, .tr-help-trigger[aria-expanded="true"] {
-  color: var(--text); background: var(--panel-2); border-color: var(--border);
-}
-.tr-help-trigger:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.tr-help .tr-help-content {
-  position: fixed; z-index: 1000; box-sizing: border-box;
-  width: min(420px, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow-y: auto;
-  padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px;
-  background: var(--panel); color: var(--text); box-shadow: 0 8px 28px #0005;
-  font-size: 13px; font-weight: 400; line-height: 1.6; text-align: left;
-}
-.tr-help .tr-help-content[hidden] { display: none; }
-.tr-help-content > p { margin: 0 0 10px; }
-.tr-help-content > p:last-child { margin-bottom: 0; }
-
-.tr-help.tr-trait-help { max-width: 100%; margin: 0; vertical-align: top; }
-.tr-trait-help > .tr-help-trigger {
-  min-height: 0; padding: 0; border: 0; background: transparent;
-  color: inherit; font: inherit; font-size: 12px; line-height: inherit;
-}
-.tr-trait-help > .tr-help-trigger small { margin-left: 5px; }
+.tr-trait-help { display: inline-block; max-width: 100%; vertical-align: top; }
+.tr-trait-help > .section-help-trigger { font-size: 12px; }
 
 /* Train, Traits, Keep or replace: the roster down the side on desktop, the
    picker on phones; the selected employee's header over the panel. */

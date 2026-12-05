@@ -1,13 +1,13 @@
 /*
  *  SKILL POINT ADVISOR CORE  (plain: no DOM, no network)
  *  Where a player's skill points should go, at the game's live skill
- *  tables: the next upgrade, a plan for the levels ahead without a reset,
- *  and the best economy split with one. An economy build weighs a point by
- *  money a day (EconomyCore.day: companies, self-work, trainings, the
- *  manager job); a war build by damage a day (the Fighting Build's combat
- *  model, with the gear the player has equipped) while money a day stays
- *  at or above a floor. Runs on pages (global SkillPointAdvisorCore) and in
- *  Node (module.exports).
+ *  tables: the next upgrade and a plan for the levels ahead without a
+ *  reset, and the best economy split for a point budget. An economy build
+ *  weighs a point by money a day (EconomyCore.day: companies, self-work,
+ *  trainings, the manager job); a war build by damage a day (the Fighting
+ *  Build's combat model, with the gear the player has equipped) while
+ *  money a day stays at or above a floor. Runs on pages (global
+ *  SkillPointAdvisorCore) and in Node (module.exports).
  *
  *  A scorer values a set of ordinary levels ({ skill: level }) at a
  *  player level (default the player's own) as { money, damage }: money a
@@ -175,21 +175,33 @@ const SkillPointAdvisorCore = (() => {
 
   /*
    *  Where the points go as the player levels, never taking one back: the
-   *  best next level per point (choose, at the player level the plan has
-   *  reached), bought as soon as the free points cover it and the skill
-   *  level is open, saving up until then. Each level brings
-   *  pointsPerLevel more. Stops `levelsAhead` levels on, or when nothing
-   *  gains. [{ level: the player level it's bought at, skill, from, to,
-   *  cost, money, damage (scored at that level), fallback }]
+   *  best next level per point (scored at the player level the plan has
+   *  reached) that can be bought by the plan's last level, bought as soon
+   *  as the free points cover it and the skill level is open, saving up
+   *  until then. A better level out of reach by the last level doesn't
+   *  hold back one that isn't. Each level brings pointsPerLevel more.
+   *  Stops `levelsAhead` levels on, or when nothing within reach gains.
+   *  [{ level: the player level it's bought at, skill, from, to, cost,
+   *  money, damage (scored at that level), fallback }]
    */
   function plan(player, score, { mode = 'economy', floor = null, levelsAhead = 20, skills } = {}) {
     let levels = { ...player.levels }, free = player.free, at = player.level;
-    const last = player.level + levelsAhead, steps = [];
+    const last = player.level + levelsAhead, per = player.pointsPerLevel, steps = [];
+    // The first player level `r` can be bought at, or null past the last.
+    const buyableAt = (r) => {
+      const short = r.cost - free;
+      const afford = short <= 0 ? at : per > 0 ? at + Math.ceil(short / per) : Infinity;
+      const opens = player.tables[r.skill].unlockAtLevel[r.to] ?? at;
+      const from = Math.max(at, afford, opens);
+      return from <= last ? from : null;
+    };
     for (;;) {
-      const pick = choose(nextUpgrades(player, score, levels, { skills, at: last, scoreAt: at }), { mode, floor });
+      const options = nextUpgrades(player, score, levels, { skills, at: last, scoreAt: at });
+      const pick = choose(options.filter(r => buyableAt(r) != null), { mode, floor });
       if (!pick) break;
-      while ((free < pick.cost || !unlocked(player, pick.skill, pick.to, at)) && at < last) { at++; free += player.pointsPerLevel; }
-      if (free < pick.cost || !unlocked(player, pick.skill, pick.to, at)) break;
+      const from = buyableAt(pick);
+      free += (from - at) * per;
+      at = from;
       free -= pick.cost;
       levels = { ...levels, [pick.skill]: pick.to };
       const after = score(levels, at);

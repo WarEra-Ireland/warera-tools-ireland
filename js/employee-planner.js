@@ -66,17 +66,17 @@ const EmployeePlanner = (() => {
 
   // `recruiter`: say how Recruiter is counted (a card that gives it asks).
   function coverage(s, threshold = null, recruiter = s.employees.some(e => has(e, 'recruiter'))) {
-    const notes = ['Earnings assume employees stay. Quit probabilities and future price changes are not valued.'];
-    if (threshold) notes.push(`Minimum gain: prices are recent trades, so a change is recommended only if it still gains ${threshold.floor.toFixed(2)} (${100 * threshold.floorShare}% of the planned companies' profit over the horizon) after ${100 * threshold.priceUncertainty}% of the output whose value depends on prices comes off, netted by product. A move or swap of someone moved in the last ${threshold.recentHours / 24} days needs ${threshold.recentFactor} times as much.`);
-    if (s.tools.length) notes.push("Tools are a pool: a tool that runs out is replaced by the best free compatible tool, and a retiring employee's tool passes on with its hours left, to whoever it raises output most. Spares replace only tools that ran out.");
-    if (s.toolboxValue > 0) notes.push(`Luck finds toolboxes. A toolbox counts as ${Number(s.toolboxValue).toFixed(2)}: what its tool would earn in your companies, or what the tool's scraps sell for when that is more.`);
-    else notes.push('Toolboxes are not counted: scraps have no recent price and no planned employee could use a tool.');
-    if (!s.trainingQuota) notes.push('Trainer and coworker Luck training benefits are not counted: nobody has potential left to train, or you have no energy for training.');
-    else notes.push('Trainer and coworker Luck use a bounded numeric-card estimate, fixed current training values and an equal share of the daily energy budget.');
+    const notes = ['Earnings assume employees stay, and leave out the chance they quit and future price changes.'];
+    if (threshold) notes.push(`Minimum gain: prices come from recent trades, so the planner first takes ${100 * threshold.priceUncertainty}% off the output whose value depends on prices, netted by product. It recommends a change only if what is left still gains ${threshold.floor.toFixed(2)}, which is ${100 * threshold.floorShare}% of the planned companies' profit over the horizon. Moving or swapping someone moved in the last ${threshold.recentHours / 24} days needs ${threshold.recentFactor} times as much.`);
+    if (s.tools.length) notes.push("When a tool runs out, its holder gets the best free tool that fits. A retiring employee's tool passes on with its hours left, to whoever it raises output most. Spares replace only tools that ran out.");
+    if (s.toolboxValue > 0) notes.push(`Luck finds toolboxes. A toolbox counts as ${Number(s.toolboxValue).toFixed(2)}, which is what its tool would earn in your companies, or what the tool's scraps sell for when that is more.`);
+    else notes.push('Toolboxes count as nothing, because scraps have no recent price and no planned employee could use a tool.');
+    if (!s.trainingQuota) notes.push('Trainer and coworker Luck add nothing through training, because nobody has potential left to train or you have no energy for training.');
+    else notes.push('Trainer and coworker Luck use an estimate of what extra trainings are worth, at today\'s training values, with an equal share of each day\'s energy.');
     if (s.toolboxValue || s.trainingQuota) notes.push("Unchanged rosters keep the game's reported Luck and training allowance. A changed roster gets Lucky Charm, Jinx and Trainer effects at once. A Trainer gained from a card works at once in the game; how soon moves and the Luck traits take effect is not yet known.");
-    if (recruiter) notes.push("Recruiter counts one more candidate each time a seat opens in its company: a seat that is empty now, or a coworker's when they retire inside the horizon. A Recruiter who retires first adds nothing. Rerolls and the next day's free candidates are not counted.");
-    if (s.companies.some(c => !c.recruitmentValues && s.employees.some(e => e.company === c.id && has(e, 'recruiter')))) notes.push('Recruiter is not valued in a company that is not planned.');
-    if (s.employees.some(e => has(e, 'anchor'))) notes.push("Anchor's output penalty is included; protection against quitting is not priced.");
+    if (recruiter) notes.push("Recruiter counts one more candidate each time a seat opens in its company: a seat that is empty now, or a coworker's when they retire inside the horizon. A Recruiter who retires first adds nothing. It doesn't count rerolls or the next day's free candidates.");
+    if (s.companies.some(c => !c.recruitmentValues && s.employees.some(e => e.company === c.id && has(e, 'recruiter')))) notes.push('Recruiter adds nothing in a company the planner leaves out.');
+    if (s.employees.some(e => has(e, 'anchor'))) notes.push("This counts Anchor's output penalty but not its protection against quitting.");
     return notes;
   }
   // Who may quit (check::may_quit) of rows { id, minHappiness }, as text;
@@ -114,7 +114,7 @@ const EmployeePlanner = (() => {
     });
     const skip = Uint32Array.from(snapshot.companies.flatMap((c, i) => reasons.has(c.id) ? [i] : []));
     for (const m of api().observedMismatches(h, skip)) {
-      note(snapshot.companies[m.company].id, `${snapshot.employees[m.employee].name}'s rebuilt stats or bonuses differ from the game, so an unmodelled effect may be present.`);
+      note(snapshot.companies[m.company].id, `${snapshot.employees[m.employee].name}'s stats or bonuses, as the planner rebuilds them, differ from the game's, so an effect the planner doesn't know may be at work.`);
     }
     const s = { ...snapshot, companies: snapshot.companies.map(c => reasons.has(c.id) ? { ...c, excluded: reasons.get(c.id).join(' ') } : c) };
     return { s, h: h.exclude(Uint32Array.from(s.companies.flatMap((c, i) => c.excluded ? [i] : []))) };
@@ -246,8 +246,8 @@ const EmployeePlanner = (() => {
    * are scored, bounded and pruned is in wasm/src/planner.rs. A change with
    * a switch is taken only if it gains at the worse of today's prices and
    * the game's average margins, after the churn floor. */
-  const SWITCH_NOTE = "Product switches: every company is compared on every good with a market price, with the moves, swaps and tool changes that go with re-tooling it. A company is re-tooled only if the plan still gains at the worse of today's prices and the game's average margins, after the minimum gain, and the switch's concrete is paid at the start. Saved specialisation is kept per good; tools that don't fit the new good go back to inventory.";
-  const SWITCH_CUT_NOTE = 'The projection budget ran out before every product switch was compared, so a better switch may exist.';
+  const SWITCH_NOTE = "Product switches: the planner tries every company on every good with a market price, with the moves, swaps and tool changes that re-tooling it needs. It re-tools a company only if the plan still gains at the worse of today's prices and the game's average margins, after the minimum gain, and it pays for the switch's concrete at the start. The game keeps saved specialisation per good, and tools that don't fit the new good go back to inventory.";
+  const SWITCH_CUT_NOTE = 'The planner hit its search limit before comparing every product switch, so a better switch may exist.';
 
   /* The two price sets, built once per load: `live` from the market list
    * (order-book margin after inputs, market.list[].perPP) and `game`
@@ -482,13 +482,13 @@ const EmployeePlanner = (() => {
   // By quote kind: the forecasts' notes.
   const QUOTE_NOTES = {
     reroll: 'A fresh hand, including further Rerolls, with rarity rolled again.',
-    secondWind: 'Future training uses a bounded current-company estimate, net of what the energy earns elsewhere.',
-    wildCard: 'Trait and stat priced apart. Unpriced non-output effects count as zero.',
+    secondWind: 'Future trainings use an estimate that keeps everyone in their current company, net of what the energy would earn elsewhere.',
+    wildCard: 'Prices the trait and the stat separately. Effects other than output that this tool can\'t price count as zero.',
   };
   // By outcome quote note; `assumptions` is the planner's coverage notes.
   const OUTCOME_NOTES = {
-    anchor: "Anchor's output penalty is priced; protection against quitting is not.",
-    wildCard: 'Unpriced non-output effects count as zero.',
+    anchor: "This counts Anchor's output penalty but not its protection against quitting.",
+    wildCard: 'Effects other than output that this tool can\'t price count as zero.',
   };
   function cardSession(snapshot) {
     const { s: prepared, h: excluded } = decoded(snapshot, h => exclusions(snapshot, h));

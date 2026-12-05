@@ -1,5 +1,10 @@
-function sectionHelp(label, content) {
-  return `<span class="section-help"><button type="button" class="section-help-trigger" aria-expanded="false" aria-label="${escapeHtml(label)}"><span aria-hidden="true">ⓘ</span></button><span class="section-help-content" role="tooltip" hidden>${content}</span></span>`;
+// The label names the ⓘ button. With `text`, the label is shown as the button
+// in its place. `className` adds classes to the wrapper, to place it.
+function sectionHelp(label, content, { text = false, className = '' } = {}) {
+  const trigger = text
+    ? `<button type="button" class="section-help-trigger section-help-text" aria-expanded="false">${escapeHtml(label)}</button>`
+    : `<button type="button" class="section-help-trigger" aria-expanded="false" aria-label="${escapeHtml(label)}"><span aria-hidden="true">ⓘ</span></button>`;
+  return `<span class="section-help${className ? ` ${className}` : ''}">${trigger}<span class="section-help-content" role="tooltip" hidden>${content}</span></span>`;
 }
 
 function wireSectionHelp() {
@@ -25,9 +30,25 @@ function wireSectionHelp() {
     if (!button.getClientRects().length) { close(); return; }
     const rect = button.getBoundingClientRect();
     const gap = 8;
-    tip.style.left = `${Math.max(gap, Math.min(rect.left, innerWidth - tip.offsetWidth - gap))}px`;
-    const below = rect.bottom + gap;
-    tip.style.top = `${Math.max(gap, below + tip.offsetHeight <= innerHeight - gap ? below : rect.top - tip.offsetHeight - gap)}px`;
+    // Below the button, else above it. Too tall for either: beside it when
+    // the window is wide enough, else on the side with more room, cut to fit
+    // and scrolling inside. The button is never covered, so it can close it.
+    tip.style.maxHeight = '';
+    const width = tip.offsetWidth;
+    const height = tip.offsetHeight;
+    const roomBelow = innerHeight - rect.bottom - 2 * gap;
+    const roomAbove = rect.top - 2 * gap;
+    const besideTop = () => Math.max(gap, Math.min(rect.top, innerHeight - height - gap));
+    let left = Math.max(gap, Math.min(rect.left, innerWidth - width - gap));
+    let top;
+    if (height <= roomBelow) top = rect.bottom + gap;
+    else if (height <= roomAbove) top = rect.top - gap - height;
+    else if (innerWidth - rect.right - 2 * gap >= width) { left = rect.right + gap; top = besideTop(); }
+    else if (rect.left - 2 * gap >= width) { left = rect.left - gap - width; top = besideTop(); }
+    else if (roomBelow >= roomAbove) { top = rect.bottom + gap; tip.style.maxHeight = `${roomBelow}px`; }
+    else { top = gap; tip.style.maxHeight = `${roomAbove}px`; }
+    tip.style.left = `${left}px`;
+    tip.style.top = `${top}px`;
   };
   const show = wrapper => {
     clearTimeout(closeTimer);

@@ -46,7 +46,7 @@ const EmployeeAssignments = (() => {
     // A saved `days` predates horizons; it was almost always the old default, so careers replace it.
     if (raw.horizon !== undefined) {
       if (HORIZONS.includes(String(raw.horizon))) settings.horizon = String(raw.horizon);
-      else notices.push('The saved horizon was invalid; valuing changes over careers.');
+      else notices.push('The saved horizon was invalid and has been reset to careers.');
     }
     // Spare tools were typed in before they came from the transaction log.
     if (Array.isArray(raw.inventory) && raw.inventory.length) notices.push('Spare tools now come from your toolbox history, so the tools entered by hand were removed.');
@@ -235,7 +235,7 @@ const EmployeeAssignments = (() => {
       const reasons = [];
       if (![e.base?.production, e.base?.responsibility, e.breakdown?.production?.total, e.breakdown?.responsibility?.total,
         e.productionBonus?.total, e.happinessBreakdown?.value, e.estimate?.production, e.age, e.wage].every(Number.isFinite) || !e.nationality || !Number.isFinite(tenure)) reasons.push(`${e.name}'s current stats did not load`);
-      if (e.eventModifiers?.some(event => event.kind === 'away' && hoursUntil(event.until, now) > 0)) reasons.push(`${e.name} is temporarily away; absence forecasts are not supported`);
+      if (e.eventModifiers?.some(event => event.kind === 'away' && hoursUntil(event.until, now) > 0)) reasons.push(`${e.name} is away for now, and the planner can't forecast absences`);
       if (!e.specializations) reasons.push(`${e.name}'s saved specializations did not load`);
       if (reasons.length) excluded.set(company._id, [...(excluded.get(company._id) || []), ...reasons]);
       const traitProduction = EC.ownTraitProduction(e);
@@ -503,7 +503,9 @@ const EmployeeAssignments = (() => {
 
   // onResult hears the latest comparison for the page's Next actions and card values:
   // { running: true } while it searches, then { gain, days, horizon, changes,
-  // cancelled, moves, tools } (tools: the registered tools it gives out), or null when there is none (inputs changed, or it failed).
+  // cancelled, steps, moves, tools } (steps: each recommended step in brief,
+  // [{ value, parts: [{ kind, who, to, product, tool }] }]; tools: the
+  // registered tools it gives out), or null when there is none (inputs changed, or it failed).
   function mount(root, { getTeam, getMarket, productName = code => code, productIcon = code => esc(productName(code)), companyName = () => null, companyLink = () => null, onResult = () => {}, onSettings = () => {} }) {
     let account = null, settings = defaults(), notices = [], worker = null, helper = null, runId = 0, best = null, running = null, chartData = null;
     let draft = null;
@@ -657,7 +659,7 @@ const EmployeeAssignments = (() => {
       const horizon = h => h === 'career' ? `Careers · ${career} d` : `${h} d`;
       root.innerHTML = `${notices.length ? `<ul class="tr-warn" role="status">${notices.map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
         <div class="tr-asg-head">
-          <p class="tr-calc-sub">Who works where, and who holds which tool, to earn the most at today's prices. Inputs are saved in this browser for ${esc(team.username)}.</p>
+          <p class="tr-calc-sub">Who works where, and who holds which tool, to earn the most at today's prices. This browser keeps your inputs for ${esc(team.username)}.</p>
           <div class="tr-asg-controls">
             <span class="tr-asg-label" id="plan-horizon-label">Value over</span>
             <div class="tr-asg-seg" role="group" aria-labelledby="plan-horizon-label">${HORIZONS.map(h => `<button type="button" data-plan-horizon="${h}" aria-pressed="${settings.horizon === h}" title="${h === 'career' ? `Until the last planned employee retires at ${EM.CFG.retireAge}` : `Ignore anything after ${h} days`}">${horizon(h)}</button>`).join('')}</div>
@@ -675,7 +677,7 @@ const EmployeeAssignments = (() => {
             <details class="tr-asg-box tr-asg-fold"><summary data-plan-pins-sum>${pinSummary(people)}</summary>
               <p class="tr-muted">Selected employees stay in their company. They can still get a tool.</p>
               <div class="tr-asg-pins">${people.map(({ e, company }) => `<button type="button" class="tr-asg-pin" data-plan-pin="${esc(e._id)}" aria-pressed="${settings.pinned.includes(e._id)}" title="${esc(companyName(company._id) || company.name || '')}">${productIcon(company.itemCode)}${esc(e.name)}</button>`).join('')}</div></details>
-            <details class="tr-more"><summary>What the comparison includes</summary><p class="tr-calc-sub">The planner scores whole company rosters: Craftsman on manufactured goods and weapons, Laborer on raw resources, Handy and Improviser, coworker traits, company bonuses and taxes, happiness, saved specialization, tenure and retirement. Moving an employee between your companies costs no happiness, but Creature of Habit loses 30 bonus points for three days. Company tenure restarts; the same product keeps its specialization, and another product restores that product's saved progress. Tools are a pool: when a tool runs out, its holder gets the best free compatible tool, and a retiring employee's tool passes on with its hours left. Tool hours go where they raise output most, so a plan may take a tool off someone to save its hours for a better use later. Spares replace only tools that ran out. Handoffs are assumed: a step notes the tool someone gets later, but they are not steps of their own. Prices are recent trades and every change takes effort, so a change is recommended only above a minimum gain: ${100 * EM.CHURN.priceUncertainty}% of the output whose value depends on prices comes off first (a swap between two products carries both products' output; a tool inside one company only its extra output), and what is left must reach ${100 * EM.CHURN.floorShare}% of the planned companies' profit over the horizon, ${EM.CHURN.recentFactor} times that for anyone moved in the last ${EM.CHURN.recentHours / 24} days. A disabled company's employees don't work, train or get paid there, so moving them out to a working company can pay. When the working companies are full, a swap can put one to work and leave the employee they replace idle in the disabled company; nobody else is moved into one.</p><p class="tr-calc-sub">Careers value every change until the last planned employee retires at ${EM.CFG.retireAge}, one year older per day worked or trained. A retired employee's place stays empty: hiring a replacement is not valued. A shorter window ignores everything after it, so it favours quick wins over moves that pay back later.</p><p class="tr-calc-sub">This is a bounded search for a better arrangement, not a guarantee of the best one. Each employee moves at most once. A company with a hidden or unknown trait, or whose current numbers the planner cannot reproduce, is left exactly as it is and is not part of the totals. Luck finds toolboxes while an employee works; Scavenger doubles them, and with the storage full only a Salvager finds any. A toolbox counts as what its tool would earn in your companies, or as what the tool's scraps sell for when that is more, the same for every planning window. Trainer and coworker Luck use a bounded training estimate and the trainings your energy pays for each day. Recruiter is valued only for a planned candidate set. Earnings assume employees stay; quitting probabilities and future price changes are not modeled. Equipped tools can be reassigned to any compatible employee. Nothing is changed in the game.</p></details>
+            <details class="tr-more"><summary>What the comparison includes</summary><p class="tr-calc-sub">The planner scores whole company rosters: Craftsman on manufactured goods and weapons, Laborer on raw resources, Handy and Improviser, coworker traits, company bonuses and taxes, happiness, saved specialization, tenure and retirement. Moving an employee between your companies costs no happiness, but Creature of Habit loses 30 bonus points for three days. Company tenure restarts. On the same product they keep their specialization, and on another product they get back that product's saved progress. When a tool runs out, its holder gets the best free tool that fits, and a retiring employee's tool passes on with its hours left. Tool hours go where they raise output most, so a plan may take a tool off someone to save its hours for a better use later. Spares replace only tools that ran out. A step notes a tool someone gets later, but these handoffs aren't steps of their own. Prices come from recent trades and every change takes effort, so the planner recommends a change only above a minimum gain. It first takes ${100 * EM.CHURN.priceUncertainty}% off the output whose value depends on prices. A swap between two products counts both products' output, and a tool within one company counts only its extra output. What is left must reach ${100 * EM.CHURN.floorShare}% of the planned companies' profit over the horizon, or ${EM.CHURN.recentFactor} times that for anyone moved in the last ${EM.CHURN.recentHours / 24} days. A disabled company's employees don't work, train or get paid there, so moving them out to a working company can pay. When the working companies are full, a swap can put one to work and leave the employee they replace idle in the disabled company. The planner moves nobody else into a disabled company.</p><p class="tr-calc-sub">Careers value every change until the last planned employee retires at ${EM.CFG.retireAge}, one year older per day worked or trained. A retired employee's place stays empty, because the planner doesn't value hiring a replacement. A shorter window ignores everything after it, so it favours quick wins over moves that pay back later.</p><p class="tr-calc-sub">The planner searches for a better arrangement within limits, so it may miss the best one. Each employee moves at most once. A company with a hidden or unknown trait, or whose current numbers the planner can't reproduce, stays exactly as it is and isn't part of the totals. Luck finds toolboxes while an employee works. Scavenger doubles them, and with the storage full only a Salvager finds any. A toolbox counts as what its tool would earn in your companies, or as what the tool's scraps sell for when that is more, the same for every planning window. Trainer and coworker Luck use an estimate of what extra trainings are worth, at the trainings your energy pays for each day. The planner values Recruiter only where it has a planned set of candidates. Earnings assume employees stay, and leave out the chance they quit and future price changes. Any compatible employee can take over an equipped tool. The planner changes nothing in the game.</p></details>
           </div>
         </div>`;
       if (focus) root.querySelector(focus)?.focus();
@@ -713,7 +715,7 @@ const EmployeeAssignments = (() => {
       }
       const e = equippedOf(team).find(e => e._id === d.equipped), type = toolType(e.toolItem.code) || 'hammer', id = `plan-equipped-${e._id}`;
       dialog.innerHTML = `<form method="dialog" data-dialog-form novalidate><header><h3 id="plan-dialog-title">${esc(e.name)}'s ${esc(type)}</h3>${close}</header>
-        <div class="tr-asg-dialog-body"><p class="tr-muted">Equipped tools can be reassigned to compatible employees. Capacity left starts from the game; a new tool lasts ${TOOL_HOURS} working hours. Correct it if it has changed.</p>
+        <div class="tr-asg-dialog-body"><p class="tr-muted">Equipped tools can be reassigned to compatible employees. Capacity left comes from the game, and a new tool lasts ${TOOL_HOURS} working hours. Correct it if it has changed.</p>
         ${field(id, 'Capacity left %', `<input id="${id}" type="number" inputmode="decimal" autocomplete="off" min="0" max="100" step="any" data-dialog-field="hours" value="${esc(toPct(d.hours))}" aria-describedby="${id}-err">`, `<small class="tr-muted">From the game: ${esc(toPct(estimateHours(e)))}%</small>`)}</div>
         <footer><span class="tr-asg-preview">${icon(type)}<span><b>${esc(cap(type))} · equipped</b><br><small class="tr-muted">Currently with ${esc(e.name)}</small></span></span>
         <span class="tr-asg-buttons"><button type="button" data-dialog-close>Cancel</button><button type="submit" class="btn-primary" data-dialog-save>Save</button></span></footer></form>`;
@@ -784,12 +786,6 @@ const EmployeeAssignments = (() => {
       const changed = result.arrangement.filter(a => a.company !== emp(a.employee).company || a.tool !== (emp(a.employee).equipped?.id || null));
       const changedIds = new Set(changed.map(a => a.employee));
       const moved = changed.filter(a => a.company !== emp(a.employee).company);
-      onResult({ coverage: result.coverage, warnings: result.warnings, excluded: result.excluded, gain: result.gain, days, horizon: settings.horizon, changes: changed.length + switchTo.size, cancelled,
-        moves: moved.map(a => ({ employee: a.employee, to: a.company })),
-        // Product switches: null when the planner ran without them.
-        products: snapshot.switches ? { switches: result.switches || [], holds: result.search.switchHolds || [],
-          tools: snapshot.tools.map(t => ({ id: t.id, type: t.type, bonus: t.bonus })) } : null,
-        tools: result.arrangement.map(a => ({ employee: a.employee, tool: a.tool ? tool(a.tool) : null })) });
       const delta = id => row(proposed, id).value - row(baseline, id).value;
       const newTool = id => { const a = final.get(id); return a.tool && a.tool !== (emp(id).equipped?.id || null) ? tool(a.tool) : null; };
       const toolText = t => `${esc(cap(t.type))} +${esc(num(t.bonus, 0))}%`;
@@ -833,9 +829,9 @@ const EmployeeAssignments = (() => {
       const heldText = (x, giver, fits = true) => {
         const e = emp(x.employee), own = e.equipped, held = tool(x.tool), retires = x.to >= EC.workingDays(e) * 24 - 1e-6;
         const handy = e.traits.some(t => t.code === 'handy') ? ' and keeps Handy\'s +40% going' : '';
-        if (!fits) return `Held for ${esc(e.name)}: their ${own ? toolText(own) : 'tool'} runs out on day ${dayOf(x.from)}. The ${toolText(held)}, back in inventory with the switch, then lasts ${retires ? 'until they retire' : `until day ${dayOf(x.to)}`}${handy}.`;
+        if (!fits) return `Held back for ${esc(e.name)}, whose ${own ? toolText(own) : 'tool'} runs out on day ${dayOf(x.from)}. The ${toolText(held)}, back in inventory with the switch, then lasts ${retires ? 'until they retire' : `until day ${dayOf(x.to)}`}${handy}.`;
         const gone = held.hours <= x.from ? ` If ${esc(giver)} keeps it, it wears out on day ${dayOf(held.hours)}, before then.` : '';
-        return `Held for ${esc(e.name)}: their ${own ? toolText(own) : 'tool'} runs out on day ${dayOf(x.from)}. The ${toolText(held)} then lasts ${retires ? 'until they retire' : `until day ${dayOf(x.to)}`}${handy}, worth more than its +${esc(num(held.bonus, 0))}% to ${esc(giver)} now.${gone}`;
+        return `Held back for ${esc(e.name)}, whose ${own ? toolText(own) : 'tool'} runs out on day ${dayOf(x.from)}. The ${toolText(held)} then lasts ${retires ? 'until they retire' : `until day ${dayOf(x.to)}`}${handy}, worth more than its +${esc(num(held.bonus, 0))}% to ${esc(giver)} now.${gone}`;
       };
       const heldRow = x => {
         const e = emp(x.employee), t = tool(x.tool);
@@ -844,8 +840,8 @@ const EmployeeAssignments = (() => {
       };
       const notes = item => {
         const out = item.kind === 'swap' ? ["Use the game's Swap option."] : item.kind === 'switch'
-          ? [`Change ${(n => `${esc(n)}${/s$/i.test(n) ? "'" : "'s"}`)(companyName(item.company) || co(item.company).name)} product on its company page: ${item.cost ? `₿${esc(num(item.cost, 2))} of concrete. ` : ''}Saved specialisation is kept per good. Gains at today's and the game's prices are on the Products tab.`,
-            ...(joinedOut(item).length ? [`${item.people.length || item.joined.length > joinedOut(item).length ? 'This step counts the staff who stay. ' : 'This step counts only the concrete: everyone working here after the plan moves in on another step. '}${esc(joinedOut(item).map(([id, c]) => `${emp(id).name} (step ${stepNo(c)})`).join(', '))} ${joinedOut(item).length === 1 ? 'moves' : 'move'} in, and the gain on ${esc(productName(item.to))} is counted on ${joinedOut(item).length === 1 ? 'that step' : 'those steps'}.`] : [])] : [];
+          ? [`Change ${(n => `${esc(n)}${/s$/i.test(n) ? "'" : "'s"}`)(companyName(item.company) || co(item.company).name)} product on its company page${item.cost ? `, for ₿${esc(num(item.cost, 2))} of concrete` : ''}. The game keeps saved specialisation per good. The Products tab shows the gains at today's and the game's prices.`,
+            ...(joinedOut(item).length ? [`${item.people.length || item.joined.length > joinedOut(item).length ? 'This step counts the staff who stay. ' : 'This step counts only the concrete, because everyone working here after the plan moves in on another step. '}${esc(joinedOut(item).map(([id, c]) => `${emp(id).name} (step ${stepNo(c)})`).join(', '))} ${joinedOut(item).length === 1 ? 'moves' : 'move'} in, and ${joinedOut(item).length === 1 ? 'that step counts' : 'those steps count'} the gain on ${esc(productName(item.to))}.`] : [])] : [];
         for (const x of item.heldFor) { const giver = item.people.find(id => emp(id).equipped?.id === x.tool); out.push(heldText(x, emp(giver).name, !back(giver) || !switchTo.has(emp(giver).company))); }
         for (const id of item.people) {
           const name = esc(emp(id).name), t = newTool(id), b = back(id), h = row(proposed, id)?.handoffs?.[0];
@@ -858,20 +854,37 @@ const EmployeeAssignments = (() => {
       // The products are on the from → to line, so the company name has no icon.
       const switchRow = item => `<span class="tr-asg-who">${coName(item.company)}</span><span class="tr-asg-what"><span class="tr-asg-line">${productIcon(item.from)}<b>${esc(productName(item.from))}</b>
           <span class="tr-muted">→</span>${productIcon(item.to)}<b>${esc(productName(item.to))}</b></span>${joinedOut(item).length && !item.people.length && joinedOut(item).length === item.joined.length
-            ? `<span class="tr-asg-line tr-muted">Concrete only here: the people moving in carry the gain (${esc(joinedOut(item).map(([, c]) => `step ${stepNo(c)}`).join(', '))})</span>` : ''}</span><span class="tr-asg-own"></span>`;
+            ? `<span class="tr-asg-line tr-muted">Only the concrete here. The gain is on the steps that move people in (${esc(joinedOut(item).map(([, c]) => `step ${stepNo(c)}`).join(', '))})</span>` : ''}</span><span class="tr-asg-own"></span>`;
       const valueOf = item => item.people.reduce((v, id) => v + delta(id), 0) + item.heldFor.reduce((v, x) => v + delta(x.employee), 0) - (item.cost || 0);
       const kindOf = item => {
         const t = item.kind === 'tool' && newTool(item.people[0]);
         return item.kind === 'switch' ? 'Switch product' : item.kind === 'swap' ? 'Swap' : item.kind === 'move' ? 'Move' : t ? 'Give a tool' : item.heldFor.length ? 'Hold back a tool' : 'Remove a tool';
       };
       const glyphOf = item => icon(item.kind === 'tool' ? (newTool(item.people[0]) || null)?.type || emp(item.people[0]).equipped?.type || 'move' : item.kind);
+      // A step in brief, for a summary outside this tab: per part, what to do,
+      // who it is about and where they go (plain text), then the step's value.
+      const brief = p => {
+        const name = id => emp(id).name, coText = id => companyName(id) || co(id).name;
+        if (p.kind === 'switch') return { kind: 'switch', who: coText(p.company), to: productName(p.to), product: p.to };
+        if (p.kind === 'swap') return { kind: 'swap', who: p.employees.map(name).join(' and ') };
+        if (p.kind === 'move') return { kind: 'move', who: name(p.employees[0]), to: coText(p.to), product: co(p.to).product };
+        const id = p.people[0], t = newTool(id) || emp(id).equipped;
+        return { kind: newTool(id) ? 'give' : 'remove', who: name(id), tool: t ? `${cap(t.type)} +${num(t.bonus, 0)}%` : null };
+      };
+      onResult({ coverage: result.coverage, warnings: result.warnings, excluded: result.excluded, gain: result.gain, days, horizon: settings.horizon, changes: changed.length + switchTo.size, cancelled,
+        steps: items.map(item => ({ value: valueOf(item), parts: (item.parts || [item]).map(brief) })),
+        moves: moved.map(a => ({ employee: a.employee, to: a.company })),
+        // Product switches: null when the planner ran without them.
+        products: snapshot.switches ? { switches: result.switches || [], holds: result.search.switchHolds || [],
+          tools: snapshot.tools.map(t => ({ id: t.id, type: t.type, bonus: t.bonus })) } : null,
+        tools: result.arrangement.map(a => ({ employee: a.employee, tool: a.tool ? tool(a.tool) : null })) });
       // A grouped step: which part loses on its own, and why they go together.
       const groupNote = item => {
         const names = p => esc(p.people.map(id => emp(id).name).join(' and '));
         const what = p => p.kind === 'switch' ? `switching ${esc(companyName(p.company) || co(p.company).name)} to ${esc(productName(p.to))}`
           : p.kind === 'swap' ? `the swap of ${names(p)}` : p.kind === 'move' ? `moving ${names(p)}` : `the tool change for ${names(p)}`;
         const losing = item.parts.filter(p => valueOf(p) < -1e-9);
-        return `One step: ${losing.map(p => `${what(p)} (${signed(valueOf(p))} on its own)`).join(', ')} only pays together with the rest, ${losing.some(p => item.parts.some(q => q !== p && q.people.some(id => p.people.some(x => emp(x).equipped?.id && final.get(id)?.tool === emp(x).equipped.id)))) ? 'which gets the tool it gives up' : 'which it makes room for'}.`;
+        return `These changes are one step, because ${losing.map(p => `${what(p)} (${signed(valueOf(p))} on its own)`).join(', ')} only pays together with the rest, ${losing.some(p => item.parts.some(q => q !== p && q.people.some(id => p.people.some(x => emp(x).equipped?.id && final.get(id)?.tool === emp(x).equipped.id)))) ? 'which gets the tool it gives up' : 'which it makes room for'}.`;
       };
       // A swap as one pair: names, the two companies, then tools and gains.
       const poss = n => `${esc(n)}${/s$/i.test(n) ? "'" : "'s"}`;
@@ -934,11 +947,11 @@ const EmployeeAssignments = (() => {
       const good = result.gain > 1e-7;
       // Changes the minimum gain left out (EmployeeModel.CHURN).
       const dropped = result.search.dropped?.count ? result.search.dropped : null, bar = result.search.threshold;
-      const left = dropped && `${plural(dropped.count, 'smaller or price-dependent change')} worth at most ${signed(dropped.best)} left out`;
+      const left = dropped && `${plural(dropped.count, 'smaller or price-dependent change')} worth at most ${signed(dropped.best)}`;
       const tile = (k, v, s, cls = '') => `<div class="tr-asg-tile${cls}"><div class="tr-asg-k">${k}</div><div class="tr-asg-v">${v}</div><div class="tr-asg-s">${s}</div></div>`;
       hero.innerHTML = `<div class="tr-asg-hero">
         ${tile(`Extra profit · ${settings.horizon === 'career' ? 'over their careers' : `next ${plural(days, 'day')}`}`, good ? signed(result.gain) : 'Keep as is',
-          good ? `≈ ${signed(result.gain / days)} a day · game money after wages, at today's prices` : dropped ? `Within noise of the best found: ${left}` : 'No more profitable arrangement found', good ? ' is-big' : ' is-big is-flat')}
+          good ? `≈ ${signed(result.gain / days)} a day · game money after wages, at today's prices` : dropped ? `Leaves out ${left}, below the minimum gain` : 'No more profitable arrangement found', good ? ' is-big' : ' is-big is-flat')}
         ${tile('Moves', moved.length, moved.length ? (payback > 1 ? `pays back by day ${payback}` : 'pays off from day 1') : 'none worth it')}
         ${switchTo.size ? tile('Product switches', switchTo.size, 'gains at both prices on the Products tab') : ''}
         ${tile('Tools used', `${used}<span class="tr-muted"> / ${manual.length}</span>`, !manual.length ? 'none available' : used < manual.length ? `${manual.length - used} left unused` : 'all in use')}
@@ -954,17 +967,17 @@ const EmployeeAssignments = (() => {
       }
       const drawn = days > 1 ? chart(baseline, proposed, days, events) : null;
       chartData = drawn?.data || null;
-      const head = cancelled ? '<p class="tr-warn">Search cancelled. This is the best arrangement found before cancelling: every step is valid, but a finished search may find more.</p>' : '';
+      const head = cancelled ? '<p class="tr-warn">Search cancelled. This is the best arrangement it found before you cancelled. Every step is valid, but a finished search may find more.</p>' : '';
       out.innerHTML = `${head}${drawn ? `<section class="tr-asg-box">${drawn.html}</section>` : ''}
         <section class="tr-asg-box" aria-labelledby="plan-steps-heading"><h4 id="plan-steps-heading">${items.length ? `Recommended ${switchTo.size ? 'product switches, ' : ''}moves and tool assignments` + ' <span class="tr-muted">· then reload employees</span>' : 'No changes'}</h4>
           ${items.length ? `<ol class="tr-asg-steps">${items.map(stepHtml).join('')}</ol>` : `<p class="tr-muted">${dropped ? `No change clears the minimum gain ${over(days)}` : `No profitable change found ${over(days)}`}. Tools can remain unused.</p>`}
-          ${dropped ? `<p class="tr-muted">${esc(left[0].toUpperCase() + left.slice(1))}: a change must gain at least ${signed(bar.floor)}, or ${signed(bar.recentFactor * bar.floor)} for someone moved in the last ${bar.recentHours / 24} days, after a margin for price changes.</p>` : ''}
+          ${dropped ? `<p class="tr-muted">The plan leaves out ${esc(left)}. A change must gain at least ${signed(bar.floor)}, or ${signed(bar.recentFactor * bar.floor)} for someone moved in the last ${bar.recentHours / 24} days, after a margin for price changes.</p>` : ''}
           ${coworkers.length ? `<details class="tr-more"><summary>${plural(coworkers.length, 'coworker')} ${coworkers.length === 1 ? 'is' : 'are'} affected <em>· ${signed(coworkers.reduce((v, { r, b }) => v + r.value - b.value, 0))}, included above</em></summary>
             <p class="tr-muted">They stay where they are, but who joins or leaves changes their traits, happiness or pay comparisons.</p><ul class="tr-asg-coworkers">${coworkers.map(coworkerHtml).join('')}</ul></details>` : ''}
         </section>
         ${result.excluded.length ? `<section class="tr-plan-excluded"><h4>Not planned</h4><p class="tr-muted">These companies keep their employees and tools exactly as they are. Their profit is not in the totals above.</p><ul>${result.excluded.map(x => `<li><strong>${place(x.company)}</strong>: ${esc(x.reason.replace(/^Not planned: /, ''))}</li>`).join('')}</ul></section>` : ''}
         ${result.warnings.length ? `<ul class="tr-warn">${result.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
-        <p class="tr-muted tr-asg-foot">${result.partial ? 'Partial search' : 'Best arrangement found'} after ${result.search.candidates.toLocaleString()} comparisons in ${plural(result.search.rounds, 'round')} (${result.search.projections.toLocaleString()} of at most ${result.search.maxProjections.toLocaleString()} roster projections)${result.search.limited ? '. The search limit was reached, so further improvements may exist' : ''}.</p>`;
+        <p class="tr-muted tr-asg-foot">${result.partial ? 'Partial search' : 'Best arrangement found'} after ${result.search.candidates.toLocaleString()} comparisons in ${plural(result.search.rounds, 'round')} (${result.search.projections.toLocaleString()} of at most ${result.search.maxProjections.toLocaleString()} roster projections)${result.search.limited ? '. The search hit its limit, so a better arrangement may exist' : ''}.</p>`;
 
       // Tool cards learn who gets each tool, or why it stays unused.
       const holders = new Map(result.arrangement.filter(a => a.tool).map(a => [a.tool, emp(a.employee).name]));

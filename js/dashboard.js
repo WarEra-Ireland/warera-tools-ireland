@@ -8,8 +8,8 @@
  *                       verdict ("Best placed" or "Country · +X%")
  *    Top products       the most profitable product, how many companies make
  *                       it, and the top three by margin
- *    Employee Training  energy and what it covers, today's trainings, what's
- *                       waiting and the top energy actions
+ *    Employee Training  the profit there is to gain, energy, today's
+ *                       trainings and the next actions with the planner's steps
  *    Managers           how many managers are inactive, with the inactive and
  *                       unknown ones listed
  *    Wealth Trend       current total, change over the range, area chart
@@ -40,8 +40,11 @@ const DashboardTool = (() => {
   const $recent   = document.getElementById('dash-recent');
   const $resetOrder = document.getElementById('dash-reset-order');
 
-  let running = false;
   let mounted = false;
+  // Bumped by every run. The cards reuse their ids from account to account,
+  // so a card's write only lands while its run is the latest: a slow request
+  // for the previous account never draws into the current one's cards.
+  let runId = 0;
 
   // Identifies this view as the resolved cache's owner, so its teardown
   // can't clear a cache another view has since claimed (see setTrpcCache).
@@ -295,6 +298,11 @@ const DashboardTool = (() => {
   function setNote(key, text) { const el = document.getElementById(`dash-note-${key}`); if (el) el.textContent = text || ''; }
   function setError(key, msg) { setBody(key, `<div class="dash-err">${escapeHtml(msg)}</div>`); }
   function setHref(key, href) { const a = document.querySelector(`#dash-card-${key} .dash-open`); if (a) a.setAttribute('href', href); }
+  // The card writers for one run, which do nothing once a later run starts.
+  function cardWriter(live) {
+    const when = (fn) => (...args) => { if (live()) fn(...args); };
+    return { live, setBody: when(setBody), setNote: when(setNote), setError: when(setError), setHref: when(setHref) };
+  }
   // Big lead figure + supporting line, used by the simpler cards.
   function lead(value, sub) { return `<div class="dash-lead">${value}</div><div class="dash-sub">${sub}</div>`; }
 
@@ -312,21 +320,23 @@ const DashboardTool = (() => {
   ];
   const wealthState = { snaps: [], metric: 'total', ...loadWealthView('week') };
 
-  async function fillWealth(full) {
+  async function fillWealth(full, v) {
     try {
       const w = full?.stats?.wealth;
-      if (!w || typeof w !== 'object') { setBody('wealth', lead('–', 'No wealth data available.')); return; }
+      if (!w || typeof w !== 'object') { v.setBody('wealth', lead('–', 'No wealth data available.')); return; }
       const hist = await fetchJsonUrl(`data/wealth/${full._id}.json?t=${Math.floor(Date.now() / 30000)}`).catch(() => null);
+      // The chart state is shared, so a later run's account keeps it.
+      if (!v.live()) return;
       let snaps = (hist && Array.isArray(hist.snapshots)) ? hist.snapshots.filter(s => typeof s.total === 'number') : [];
       // Live "now" point carries every component so every metric tab matches.
       snaps = snaps.concat([{ t: new Date().toISOString(), live: true, companies: w.companies, items: w.items, money: w.money, equipments: w.equipments, weapons: w.weapons, total: w.total }]);
       snaps.sort((a, b) => new Date(a.t) - new Date(b.t));
       wealthState.snaps = snaps; wealthState.metric = 'total'; Object.assign(wealthState, loadWealthView('week'));
 
-      setNote('wealth', `${snaps.length} record${snaps.length === 1 ? '' : 's'}`);
+      v.setNote('wealth', `${snaps.length} record${snaps.length === 1 ? '' : 's'}`);
 
       if (snaps.length < 2) {
-        setBody('wealth', lead(`₿${fmtK(w.total)}`, 'Tracking just started — the chart fills in as daily snapshots accumulate.'));
+        v.setBody('wealth', lead(`₿${fmtK(w.total)}`, 'Tracking just started — the chart fills in as daily snapshots accumulate.'));
         return;
       }
 
@@ -334,7 +344,7 @@ const DashboardTool = (() => {
         `<button class="dash-seg-btn${k === 'total' ? ' active' : ''}" data-val="${k}">${label}</button>`).join('');
       const rangeTabs = WEALTH_RANGES.map(r =>
         `<button class="dash-seg-btn" data-val="${r.key}" title="${r.title}">${r.label}</button>`).join('');
-      setBody('wealth', `
+      v.setBody('wealth', `
         <div class="dash-seg-row">
           <div class="dash-seg wrap" data-group="metric">${metricTabs}</div>
         </div>
@@ -354,7 +364,7 @@ const DashboardTool = (() => {
         <div id="dash-wchart"></div>`);
       renderWealth();
       wireWealthTabs();
-    } catch (e) { setError('wealth', `Couldn't load wealth: ${e.message}`); }
+    } catch (e) { v.setError('wealth', `Couldn't load wealth: ${e.message}`); }
   }
 
   // Delta for a metric across the selected range: its first reading to its
@@ -504,11 +514,11 @@ const DashboardTool = (() => {
   }
 
   /* ── Card: Military Unit ─────────────────────────────────────────── */
-  async function fillMU(full) {
+  async function fillMU(full, v) {
     try {
       if (!full.mu) {
-        setHref('mu', `#mu?u=${encodeURIComponent(full.username)}`);
-        setBody('mu', `${pill('Not in a unit', 'loss')}
+        v.setHref('mu', `#mu?u=${encodeURIComponent(full.username)}`);
+        v.setBody('mu', `${pill('Not in a unit', 'loss')}
           <div class="dash-sub">Join an Irish military unit to fight together and earn rewards.</div>`);
         return;
       }
@@ -517,26 +527,33 @@ const DashboardTool = (() => {
       const members = Array.isArray(mu?.members) ? mu.members.length : null;
       const link = `<a href="${GAME_BASE}/mu/${escapeHtml(full.mu)}" target="_blank" rel="noopener">${escapeHtml(name)}</a>`;
       const chips = members != null ? `<div class="dash-chips">${chip('Members', members)}</div>` : '';
-      if (mu?.country === IRELAND_COUNTRY_ID) {
-        setBody('mu', `${pill('🇮🇪 Irish unit', 'ok')}
+      // Irish or not only when the unit loaded and names its country.
+      if (!mu) {
+        v.setBody('mu', `${pill('Unit details unavailable', 'muted')}
+          <div class="dash-sub">You're in ${link}, but its details couldn't be loaded, so where it's based is unknown.</div>`);
+      } else if (!mu.country) {
+        v.setBody('mu', `${pill('Base unknown', 'muted')}
+          <div class="dash-sub">Member of ${link}. The game doesn't say which country it's based in.</div>${chips}`);
+      } else if (mu.country === IRELAND_COUNTRY_ID) {
+        v.setBody('mu', `${pill('🇮🇪 Irish unit', 'ok')}
           <div class="dash-sub">Member of ${link}.</div>${chips}`);
       } else {
-        setBody('mu', `${pill('Not Irish-based', 'warn')}
+        v.setBody('mu', `${pill('Not Irish-based', 'warn')}
           <div class="dash-sub">You're in ${link}, which isn't Irish-based. Consider an Irish unit.</div>${chips}`);
       }
-    } catch (e) { setError('mu', `Couldn't load unit: ${e.message}`); }
+    } catch (e) { v.setError('mu', `Couldn't load unit: ${e.message}`); }
   }
 
   /* ── Card: Buddy system ──────────────────────────────────────────── */
   // The Irish buddy pool: buddies (Irish managers), open slots, the
   // player's own manager job, and the players free to manage, most open
   // slots first, using Buddy Finder's own scan.
-  async function fillBuddy(full) {
+  async function fillBuddy(full, v) {
     const u = encodeURIComponent(full.username);
     try {
       const { mine, roster } = await BuddyFinderTool.loadBuddyPool(full);
       const n = mine.buddies.length;
-      setNote('buddy', `${mine.openSlots} open slot${mine.openSlots === 1 ? '' : 's'}`);
+      v.setNote('buddy', `${mine.openSlots} open slot${mine.openSlots === 1 ? '' : 's'}`);
       const link = b => `<a href="${GAME_BASE}/user/${escapeHtml(b._id)}" target="_blank" rel="noopener">${escapeHtml(b.username)}</a>`;
       const job = mine.job
         ? ` You manage a company for ${mine.employer ? link(mine.employer) : 'an Irish player'}.`
@@ -555,26 +572,26 @@ const DashboardTool = (() => {
       const list = free.length
         ? `<div class="dash-top"><div class="dash-top-h">Free to manage<span>${free.length} player${free.length === 1 ? '' : 's'}, most jobs available first</span></div><div class="dash-rows">${free.slice(0, 3).map(row).join('')}</div></div>`
         : '<div class="dash-sub">No Irish players are free to manage right now.</div>';
-      setBody('buddy', `${status}${list}`);
-    } catch (e) { setError('buddy', `Couldn't load the buddy pool: ${e.message}`); }
+      v.setBody('buddy', `${status}${list}`);
+    } catch (e) { v.setError('buddy', `Couldn't load the buddy pool: ${e.message}`); }
   }
 
   /* ── Card: Managers ── inactive managers first. Vacancies belong to the
    *  Buddy card, so they only get a footer link here. A manager whose
    *  status couldn't be read stays "unknown", never inactive. */
-  async function fillClockin(full) {
+  async function fillClockin(full, v) {
     try {
       const rows = await ClockInTool.loadRows(full._id);
       if (!rows.length) {
-        setBody('clockin', lead('No companies', 'No active companies found for this account.'));
+        v.setBody('clockin', lead('No companies', 'No active companies found for this account.'));
         return;
       }
       const u = encodeURIComponent(full.username);
       const contracts = rows.filter(r => r.manager);
       const vacant = rows.length - contracts.length;
-      setNote('clockin', contracts.length ? `${contracts.length} manager${contracts.length === 1 ? '' : 's'}` : '');
+      v.setNote('clockin', contracts.length ? `${contracts.length} manager${contracts.length === 1 ? '' : 's'}` : '');
       if (!contracts.length) {
-        setBody('clockin', `<div class="dash-lead">No managers</div><div class="dash-sub">None of your ${rows.length} companies has a manager, so there is nothing to watch here. <a href="#buddy-finder?u=${u}">Find a buddy →</a></div>`);
+        v.setBody('clockin', `<div class="dash-lead">No managers</div><div class="dash-sub">None of your ${rows.length} companies has a manager, so there is nothing to watch here. <a href="#buddy-finder?u=${u}">Find a buddy →</a></div>`);
         return;
       }
       const now = Date.now();
@@ -621,25 +638,22 @@ const DashboardTool = (() => {
       const foot = vacant
         ? `<div class="dash-mgr-foot">${vacant} ${vacant === 1 ? 'company has' : 'companies have'} no manager. <a href="#buddy-finder?u=${u}">Find a buddy →</a></div>`
         : '';
-      setBody('clockin', head + bar + list + rest + foot);
-    } catch (e) { setError('clockin', `Couldn't load managers: ${e.message}`); }
+      v.setBody('clockin', head + bar + list + rest + foot);
+    } catch (e) { v.setError('clockin', `Couldn't load managers: ${e.message}`); }
   }
 
   /* ── Card: Top products ── (most profitable product, from the full
    *  tool's own loader and maths so the two can't disagree) ─────────── */
-  async function fillProducts(full) {
+  async function fillProducts(full, v) {
     try {
       const PP = ProductPickerTool;
       const name = code => ITEMS[code]?.name || code;
       const model = await PP.loadModel(full);
       const { rows } = PP.productRows(model);
       const ranked = rows.filter(r => r.mg);
-      if (!ranked.length) { setBody('products', lead('–', 'No market prices available right now.')); return; }
-      const best = ranked[0];
+      if (!ranked.length) { v.setBody('products', lead('–', 'No market prices available right now.')); return; }
       const n = model.companies.length;
-      setNote('products', `${n} compan${n === 1 ? 'y' : 'ies'}`);
-
-      const making = best.owned;
+      v.setNote('products', `${n} compan${n === 1 ? 'y' : 'ies'}`);
 
       const missing = model.companies.filter(c => c.statsMissing).length;
       const warn = missing
@@ -648,116 +662,163 @@ const DashboardTool = (() => {
             : `Couldn't load output history for ${missing} of ${n} companies.`} Profit figures leave employees out.</span></div>`
         : '';
 
-      const topRow = (r, i) => `<div class="dash-row top">
+      // One ranked list, the best product first and a little larger.
+      const row = (r, i) => `<div class="dash-row dash-product${i ? '' : ' best'}">
           <div class="dash-row-main">
             <div class="dash-row-title"><span class="dash-rank">${i + 1}</span>${iconHtml(r.code)} <strong>${escapeHtml(name(r.code))}</strong>${r.owned ? ' ' + pill(`You make ×${r.owned}`, 'ok') : ''}</div>
-            <span class="dash-top-v">${r.mg.perPP.toFixed(3)}<small>/PP</small></span>
+            <span class="dash-top-v" title="Margin per production point, based on recent market trades">${r.mg.perPP.toFixed(3)}<small>/PP</small></span>
           </div>
         </div>`;
 
-      setBody('products', `
+      v.setBody('products', `
         ${warn}
-        <div class="dash-row-main">
-          <div class="dash-product-heading">
-            <div class="dash-lead dash-pick">${iconHtml(best.code)} ${escapeHtml(name(best.code))}</div>
-            ${making ? pill(`You make ×${making}`, 'ok') : ''}
-          </div>
-          <span class="dash-top-v" title="Margin per production point, based on recent market trades">${best.mg.perPP.toFixed(3)}<small>/PP</small></span>
-        </div>
-        <p class="dp-muted">Current prices only. Rankings change, and switching products affects employee specialisation and trait bonuses.</p>
-        ${ranked.length > 1 ? `<div class="dash-top">
-          <div class="dash-top-h">Top products <span>margin per PP</span></div>
-          <div class="dash-rows">${ranked.slice(1, 3).map((r, i) => topRow(r, i + 1)).join('')}</div>
-        </div>` : ''}`);
-    } catch (e) { setError('products', `Couldn't load products: ${e.message}`); }
+        <div class="dash-rows dash-products">${ranked.slice(0, 3).map(row).join('')}</div>
+        <p class="dp-muted dash-products-note">Margin per production point at current prices. Rankings change, and switching products affects employee specialisation and trait bonuses.</p>`);
+    } catch (e) { v.setError('products', `Couldn't load products: ${e.message}`); }
   }
 
-  /* ── Card: Employee Training ──
+  /* --- Card: Employee Training ---
    *  Loads through the Training page itself (EmployeeTrainingTool.summary),
    *  so its numbers match the page's Overview and opening it is instant.
-   *  Card pricing and the assignment planner finish in the background;
-   *  watch() redraws the card as they land. Rows rank by career profit,
-   *  as Next actions does, and show it averaged per working day. ─────── */
+   *  Top to bottom: the profit a day there is to gain, split by where it
+   *  comes from; energy and today's trainings as meters; then Next actions
+   *  in the page's groups (Do now, Spend energy, Assignments, Check), each
+   *  row a link to the tab that acts on it. Card pricing and the assignment
+   *  planner finish in the background; watch() redraws the card as they land. */
+  //  The Training page's watch is held only while the dashboard is open
+  //  and the card belongs to the latest run: leaving drops it, coming back
+  //  to the same account takes it up again, and a new run starts afresh.
   let trainingUnwatch = null;
-  async function fillTraining(full) {
-    trainingUnwatch?.();
-    trainingUnwatch = null;
+  let trainingListener = null;   // the latest run's, once its card has drawn
+  function stopTrainingWatch() { trainingUnwatch?.(); trainingUnwatch = null; }
+  function startTrainingWatch() {
+    if (!trainingUnwatch && trainingListener && mounted) trainingUnwatch = EmployeeTrainingTool.watch(trainingListener);
+  }
+  async function fillTraining(full, v) {
     const mine = s => s.username.toLowerCase() === full.username.toLowerCase();
     try {
       const s = await EmployeeTrainingTool.summary(full.username);
-      if (!mine(s) || !body('training')) return;
-      renderTraining(s);
-      trainingUnwatch = EmployeeTrainingTool.watch(next => { if (mine(next) && body('training')) renderTraining(next); });
-    } catch (e) { setError('training', `Couldn't load employees: ${e.message}`); }
+      if (!v.live() || !mine(s)) return;
+      renderTraining(s, v);
+      trainingListener = next => { if (v.live() && mine(next)) renderTraining(next, v); };
+      startTrainingWatch();
+    } catch (e) { v.setError('training', `Couldn't load employees: ${e.message}`); }
   }
 
-  function renderTraining(s) {
+  const TRAIN_ROWS = 3;   // rows a group lists before "more"
+  function renderTraining(s, v) {
     const u = encodeURIComponent(s.username);
     const link = (q = '') => `#training?u=${u}${q}`;
     const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
-    if (!s.employees) { setNote('training', ''); setBody('training', lead('No employees', 'Hire into one of your companies to start training.')); return; }
-    setNote('training', plural(s.employees, 'employee'));
+    if (!s.employees) { v.setNote('training', ''); v.setBody('training', lead('No employees', 'Hire into one of your companies to start training.')); return; }
+    v.setNote('training', plural(s.employees, 'employee'));
 
-    const energy = s.energy == null ? '' : `${s.energy}${s.energyMax ? ` / ${s.energyMax}` : ''} energy`;
-    const head = s.actions == null ? `<div class="dash-lead">–<small>energy unavailable</small></div>`
-      : s.actions > 0 ? `<div class="dash-lead">${plural(s.actions, 'action')}<small>${energy} · ${escapeHtml(s.energyFull.replace(/^./, c => c.toLowerCase()))}</small></div>`
-      : `<div class="dash-lead">No actions yet<small>${energy}${s.tenIn != null ? ` · 10 more in ${escapeHtml(formatDuration(s.tenIn))}` : ''}</small></div>`;
-    const share = n => s.trainable ? (n / s.trainable * 100).toFixed(1) : 0;
-    const progress = s.trainable ? `
-      <div class="dash-sub">${s.trained} of ${s.trainable} trained today · resets 00:00 UTC, in ${escapeHtml(formatDuration(s.untilReset))}</div>
-      <div class="dash-train-bar" role="img" aria-label="${s.trained} trained, ${s.hands} with a hand waiting, of ${s.trainable}">
-        <i class="done" style="width:${share(s.trained)}%"></i><i class="hand" style="width:${share(s.hands)}%"></i>
-      </div>` : `<div class="dash-sub">Everyone is fully trained.</div>`;
+    const money = (n, dp = 3) => `${n < 0 ? '−' : '+'}₿${Math.abs(n).toFixed(dp)}`;
+    const dur = ms => escapeHtml(formatDuration(ms));
+    const b = text => `<strong>${escapeHtml(text)}</strong>`;
+    const waiting = { plan: 'Comparing assignments', values: 'Valuing trainings', keep: 'Checking who is worth keeping' }[s.pending];
 
-    const pillLink = (label, kind, q) => `<a class="dash-pill ${kind}" href="${link(q)}">${escapeHtml(label)}</a>`;
-    const pills = [
-      s.hands ? pillLink(`🃏 ${plural(s.hands, 'hand')} waiting`, 'warn', '') : '',
-      s.moves ? pillLink(`🧭 ${plural(s.moves, 'move')} instead of firing or replacing`, 'info', '&tab=assignments') : '',
-      s.fire ? pillLink(`${s.fire} to fire`, 'loss', '&tab=keep') : '',
-      s.replace ? pillLink(`${s.replace} to replace`, 'loss', '&tab=keep') : '',
-      s.mismatches ? pillLink(plural(s.mismatches, 'mismatch', 'mismatches'), 'warn', '&tab=assignments') : '',
-    ].filter(Boolean);
+    // What there is to gain, and where it comes from.
+    const sources = !s.gain ? [] : [
+      ['asg', 'Assignments', s.gain.assignments, '&tab=assignments'],
+      ['train', 'Training', s.gain.training, ''],
+      ['hire', 'Hiring', s.gain.hiring, ''],
+    ].filter(x => x[2] >= 0.0005);
+    const total = sources.reduce((sum, x) => sum + x[2], 0);
+    const earning = s.profit == null ? '' : `₿${s.profit.toFixed(2)} a day`;
+    const figure = !s.gain ? `<div class="dash-tr-figure flat"><b>Gains unavailable</b></div><p>Product prices didn't load, so nothing here can be valued.</p>`
+      : total ? `<div class="dash-tr-figure" title="Extra profit a day at today's prices, averaged over each employee's remaining career: the planner's assignments, and the trainings, hires and replacements your energy pays for before 00:00 UTC."><b>${money(total, 2)}</b> a day to gain</div>
+          <p>${earning ? `On top of the ${earning} your employees earn now. ` : ''}Averaged over ${s.plan?.steps && s.plan.horizon !== 'career' ? `the planner's ${plural(s.plan.days, 'day')} and ` : ''}their careers.</p>`
+      : `<div class="dash-tr-figure flat"><b>${waiting ? 'Working out what there is to gain' : 'Nothing to gain right now'}</b></div>${earning ? `<p>Your employees earn ${earning}.</p>` : ''}`;
+    const split = sources.length > 1 ? `<div class="dash-tr-split" aria-hidden="true">${sources.map(([cls, , n]) => `<i class="${cls}" style="flex:${(n / total).toFixed(4)}"></i>`).join('')}</div>` : '';
+    const keys = sources.length ? `<div class="dash-tr-keys">${sources.map(([cls, label, n, q]) =>
+      `<a class="dash-tr-key" href="${link(q)}"><i class="${cls}"></i>${sources.length > 1 ? `${label} <b>${money(n, 2)}</b>` : `All from ${label.toLowerCase()}`}</a>`).join('')}</div>` : '';
+    const status = waiting ? `<div class="dash-tr-status" role="status"><span class="dash-spinner"></span>${waiting}… the figures may change.</div>` : '';
 
-    const money = v => `${v < 0 ? '−' : '+'}₿${Math.abs(v).toFixed(3)}`;
-    let cut = false;
-    const rows = s.top.map((a, i) => {
-      const line = !cut && a.belowSelf ? (cut = true, `<div class="dash-train-cut">Below here, self-work earns more</div>`) : '';
-      const what = a.kind === 'hire' ? `Hire into <strong>${escapeHtml(a.company)}</strong>`
-        : `${a.kind === 'train' ? 'Train' : 'Replace'} <strong>${escapeHtml(a.name)}</strong>`;
-      const q = a.kind === 'hire' ? '&tab=hire' : `&tab=${a.kind === 'train' ? 'train' : 'keep'}&emp=${encodeURIComponent(a.emp)}`;
-      const value = a.perDay != null ? `${money(a.perDay)}<small>/day</small>` : `≈ ${a.pp >= 0 ? '+' : '−'}${Math.abs(a.pp).toFixed(1)}<small> PP</small>`;
-      return `${line}<a class="dash-row dash-train-row" href="${link(q)}">
-          <div class="dash-row-main">
-            <div class="dash-row-title"><span class="dash-rank">${i + 1}</span>${iconHtml(a.itemCode)}<span>${what}<span class="dash-sub small">${a.kind === 'hire' ? '' : `${escapeHtml(a.company)} · `}${escapeHtml(a.detail)}</span></span></div>
-            <span class="dash-top-v${a.perDay != null && a.perDay < 0 ? ' dash-neg' : ' dash-pos'}">${value}</span>
-          </div>
-        </a>`;
-    }).join('');
+    // Energy, and today's trainings.
+    const share = (n, of) => of > 0 ? Math.max(0, Math.min(100, n / of * 100)).toFixed(1) : 0;
+    const meter = (label, value, bar, note) => `<div class="dash-tr-meter">
+        <div class="dash-tr-meter-h"><span>${label}</span><b>${value}</b></div>
+        <div class="dash-tr-bar" aria-hidden="true">${bar}</div>
+        <div class="dash-tr-meter-s">${note}</div>
+      </div>`;
+    const full = escapeHtml(s.energyFull.replace(/^./, c => c.toLowerCase()));
+    const energy = s.energy == null ? meter('Energy', '–', '', 'unavailable')
+      : meter('Energy', `${s.energy}${s.energyMax ? `<small> / ${s.energyMax}</small>` : ''}`,
+        `<i class="energy" style="width:${share(s.energy, s.energyMax || s.energy)}%"></i>`,
+        s.actions > 0 ? `${plural(s.actions, 'action')} · ${full}` : s.tenIn != null ? `10 more in ${dur(s.tenIn)}` : full);
+    const trained = !s.trainable ? meter('Trained today', '–', '', 'no trainings left')
+      : meter('Trained today', `${s.trained}<small> / ${s.trainable}</small>`,
+        `<i class="done" style="width:${share(s.trained, s.trainable)}%"></i><i class="hand" style="width:${share(s.hands, s.trainable)}%"></i>`,
+        `${s.hands ? `${plural(s.hands, 'hand')} waiting · ` : ''}resets in ${dur(s.untilReset)}`);
 
-    setBody('training', `
-      ${head}
-      ${progress}
-      ${pills.length ? `<div class="dash-chips">${pills.join('')}</div>` : ''}
-      <div class="dash-top">
-        <div class="dash-top-h">Best uses of energy <span>ranked by career profit${s.pricing ? ' · valuing moves…' : ''}</span></div>
-        ${rows ? `<div class="dash-rows">${rows}</div>` : '<div class="dash-sub">Nothing to train, hire or replace right now.</div>'}
-      </div>`);
+    // Next actions, in the Training page's groups.
+    const at = a => `<span class="dash-tr-co">${iconHtml(a.itemCode)}${escapeHtml(a.company)}</span>`;
+    const row = ({ icon, what, sub = '', value = '', q = '' }) => `<a class="dash-tr-row" href="${link(q)}">
+        <span class="dash-tr-ic" aria-hidden="true">${icon}</span>
+        <span class="dash-tr-main">${what}${sub ? `<small>${sub}</small>` : ''}</span>${value ? `<span class="dash-tr-v">${value}</span>` : ''}</a>`;
+    const more = (n, word, q, many) => n > 0 ? `<a class="dash-tr-more" href="${link(q)}">${plural(n, `more ${word}`, `more ${many || `${word}s`}`)}</a>` : '';
+    const group = (title, meta, rows, cls = '') => rows ? `<h4 class="dash-tr-h${cls}">${title}${meta ? `<span>${meta}</span>` : ''}</h4>${rows}` : '';
+    const perDay = n => `<span class="${n < 0 ? 'dash-neg' : 'dash-pos'}">${money(n)}</span><small>/day</small>`;
+
+    const nowRow = a => a.kind === 'hand' ? row({ icon: '🃏', what: `Pick a card for ${b(a.name)}`, sub: `${escapeHtml(a.detail)} · ${at(a)}`, q: `&tab=train&emp=${encodeURIComponent(a.emp)}` })
+      : a.kind === 'move' ? row({ icon: '🧭', what: `Move ${b(a.name)} to ${escapeHtml(a.to)}`, sub: `Instead of ${a.detail} them: moving is free · ${at(a)}`, q: '&tab=assignments' })
+      : row({ icon: '✂️', what: `Fire ${b(a.name)}`, sub: `${escapeHtml(a.detail.replace(/^./, c => c.toUpperCase()))} · ${at(a)}`, q: `&tab=keep&emp=${encodeURIComponent(a.emp)}` });
+    const now = s.now.slice(0, TRAIN_ROWS).map(nowRow).join('') + more(s.now.length - TRAIN_ROWS, 'to do now', '', 'to do now');
+
+    // Self-work sits where the page puts it: after the actions.
+    const selfRow = s.selfWork ? row({ icon: '🛠️', what: `Self-work ${plural(s.selfWork.times, 'time')} in ${b(s.selfWork.company)}`,
+      sub: `${iconHtml(s.selfWork.itemCode)}${s.selfWork.energy} energy, so the bar isn't full at 00:00 UTC` }) : '';
+    const spendRow = a => {
+      const value = a.perDay != null ? perDay(a.perDay) : `≈ ${a.pp < 0 ? '−' : '+'}${Math.abs(a.pp).toFixed(1)}<small> PP</small>`;
+      return (a.kind === 'hire' ? row({ icon: '➕', what: `Hire into ${b(a.company)}`, sub: `${iconHtml(a.itemCode)}${escapeHtml(a.detail)}`, value, q: '&tab=hire' })
+        : a.kind === 'train' ? row({ icon: '🎓', what: `Train ${b(a.name)}`, sub: `${at(a)} · ${escapeHtml(a.detail)}`, value, q: `&tab=train&emp=${encodeURIComponent(a.emp)}` })
+        : row({ icon: '🔁', what: `Replace ${b(a.name)}`, sub: `${at(a)} · ${escapeHtml(a.detail)}`, value, q: `&tab=keep&emp=${encodeURIComponent(a.emp)}` }));
+    };
+    const spend = s.spend.map(spendRow).join('') + selfRow + more(s.ready - s.spend.length, 'action', '');
+    const covers = s.actions == null || !s.ready ? '' : s.actions > 0 ? `energy for ${Math.min(s.actions, s.ready)} of ${s.ready}` : 'no energy yet';
+
+    const part = p => p.kind === 'move' ? `Move ${b(p.who)} to ${escapeHtml(p.to)}`
+      : p.kind === 'swap' ? `Swap ${b(p.who)}`
+      : p.kind === 'switch' ? `Switch ${b(p.who)} to ${escapeHtml(p.to)}`
+      : p.kind === 'give' ? `Give ${b(p.who)} a tool` : `Remove ${b(p.who)}'s tool`;
+    const stepIcon = { move: '🧭', swap: '🔀', switch: '🏭', give: '🔧', remove: '🔧' };
+    const stepRow = x => row({ icon: stepIcon[x.parts[0].kind], what: part(x.parts[0]), q: '&tab=assignments', value: perDay(x.perDay),
+      sub: [...x.parts.slice(1).map(p => `with: ${part(p)}`), ...x.parts.filter(p => p.tool).map(p => escapeHtml(p.tool))].join(' · ') });
+    const steps = s.plan?.steps || [];
+    const plan = s.plan?.running ? `<div class="dash-tr-wait"><span class="dash-spinner"></span>The planner is comparing assignments…</div>`
+      : steps.slice(0, TRAIN_ROWS).map(stepRow).join('') + more(steps.length - TRAIN_ROWS, 'step', '&tab=assignments');
+    const planMeta = steps.length ? `${plural(steps.length, 'step')} · ${money(s.plan.gain, 2)} ${s.plan.horizon === 'career' ? 'over their careers' : `over ${plural(s.plan.days, 'day')}`}${s.plan.cancelled ? ', search cut short' : ''}` : '';
+
+    const checkRow = a => a.kind === 'disabled' ? row({ icon: '⏸', q: '&tab=assignments',
+        what: a.companies === 1 ? `${b(a.company)} is disabled` : `${b(`${a.companies} companies`)} are disabled`,
+        sub: `${plural(a.idle, 'employee')} idle there: no work, training or pay${a.moving ? ` · the planner moves ${a.moving === a.idle ? (a.idle === 1 ? 'them' : 'all of them') : a.moving} out` : ''}` })
+      : a.kind === 'nohire' ? row({ icon: '🚫', what: `Don't hire into ${b(a.company)}`, sub: `${iconHtml(a.itemCode)}A new hire there would lose money`, q: '&tab=hire' })
+      : row({ icon: '⚠️', what: a.to ? `Move ${b(a.name)} to ${escapeHtml(a.to)}` : `Check ${b(a.name)}'s company`, sub: `${escapeHtml(a.why)} · ${at(a)}`, q: '&tab=assignments' });
+    const check = s.check.slice(0, TRAIN_ROWS).map(checkRow).join('') + more(s.check.length - TRAIN_ROWS, 'to check', '', 'to check');
+
+    const list = group('Do now', '', now, ' now') + group('Spend energy', covers, spend) + group('Assignments', planMeta, plan) + group('Check', '', check);
+    v.setBody('training', `
+      ${s.reload ? `<div class="dash-note"><span>A training choice was recorded on the Training page. <a href="${link()}">Reload your employees there</a> for fresh recommendations.</span></div>` : ''}
+      <div class="dash-tr-gain">${figure}${split}${keys}${status}</div>
+      <div class="dash-tr-meters">${energy}${trained}</div>
+      <div class="dash-tr-list">${list || '<p class="dash-tr-none">Nothing to do right now.</p>'}</div>`);
   }
 
   // Companies not in a core region the player's country holds, through the
   // Migration Advisor's loader so both agree.
-  async function fillMigration(full) {
+  async function fillMigration(full, v) {
     try {
       const { placements, home } = await AdvisorTool.loadPlacements(full._id, full.country);
       if (!placements.length) {
-        setBody('migration', lead('No companies', 'Buy a company first.'));
+        v.setBody('migration', lead('No companies', 'Buy a company first.'));
         return;
       }
-      setNote('migration', `${placements.length} compan${placements.length === 1 ? 'y' : 'ies'}`);
+      v.setNote('migration', `${placements.length} compan${placements.length === 1 ? 'y' : 'ies'}`);
       const homeName = escapeHtml(home?.name || 'your country');
       const away = placements.filter(p => p.status !== 'home');
       if (!away.length) {
-        setBody('migration', `<div class="dash-statline"><span class="dash-pos">${flag(home?.code)} All ${placements.length} compan${placements.length === 1 ? 'y is' : 'ies are'} home in ${homeName}'s core regions</span></div>`);
+        v.setBody('migration', `<div class="dash-statline"><span class="dash-pos">${flag(home?.code)} All ${placements.length} compan${placements.length === 1 ? 'y is' : 'ies are'} home in ${homeName}'s core regions</span></div>`);
         return;
       }
       const foreignTax = placements.reduce((sum, p) => sum + (p.taxAbroad || 0), 0);
@@ -779,11 +840,11 @@ const DashboardTool = (() => {
         </div>`;
       };
       const who = away.length === 1 ? '1 company is' : `${away.length} companies are`;
-      setBody('migration', `
+      v.setBody('migration', `
         <div class="dash-warn">${pill('⚠ Bring it home', 'warn')}
           <span>${who} not in a core region ${homeName} holds${foreignTax > 0 ? `, and about <strong>₿${fmtK(foreignTax)}</strong> of employee tax went abroad this week` : ''}.</span></div>
         <div class="dash-rows">${away.map(row).join('')}</div>`);
-    } catch (e) { setError('migration', `Couldn't load companies: ${e.message}`); }
+    } catch (e) { v.setError('migration', `Couldn't load companies: ${e.message}`); }
   }
 
   /* ── Orchestration ───────────────────────────────────────────────── */
@@ -797,11 +858,14 @@ const DashboardTool = (() => {
   }
 
   async function run() {
-    if (running) return;
     const raw = $username.value.trim();
     if (!raw) { $username.focus(); return; }
 
-    running = true;
+    // A run already going for another account is overtaken, not waited on.
+    const id = ++runId;
+    const live = () => id === runId;
+    stopTrainingWatch();
+    trainingListener = null;
     $load.disabled = true;
     setStatus('');
     setRateLimitHandler(reportRateLimit);
@@ -813,39 +877,44 @@ const DashboardTool = (() => {
 
     try {
       const lite = await resolveUsername(raw);
+      if (!live()) return;
       if (!lite) throw new Error(`No War Era user found with username “${raw}”. Check the spelling and try again.`);
       enforceIrishOnly(lite.country ?? lite.countryId, lite.username);
 
       const full = await db_trpc('user.getUserById', { userId: lite._id });
+      if (!live()) return;
       if (!full) throw new Error(`Couldn't load profile for ${lite.username}.`);
 
       try { writeHash('dashboard', new URLSearchParams({ u: full.username })); } catch {}
       RecentPlayers.remember(full.username);   // verified canonical name → recent chips
       renderScaffold(full.username);
 
-      fillClockin(full);
-      fillWealth(full);
-      fillMU(full);
-      fillMigration(full);
-      fillProducts(full);
-      fillTraining(full);
-      fillBuddy(full);
+      const v = cardWriter(live);
+      fillClockin(full, v);
+      fillWealth(full, v);
+      fillMU(full, v);
+      fillMigration(full, v);
+      fillProducts(full, v);
+      fillTraining(full, v);
+      fillBuddy(full, v);
     } catch (e) {
+      if (!live()) return;
       $grid.innerHTML = '';
       setStatus(e.message, true);
     } finally {
-      running = false;
-      $load.disabled = false;
-      // Only release it if it's still ours, matching makeSteps.
-      if (getRateLimitHandler() === reportRateLimit) setRateLimitHandler(null);
+      if (live()) {
+        $load.disabled = false;
+        // Only release it if it's still ours, matching makeSteps.
+        if (getRateLimitHandler() === reportRateLimit) setRateLimitHandler(null);
+      }
     }
   }
 
   // Leaving the dashboard: turn the shared cache off (and clear it) so other
-  // views behave exactly as before.
+  // views behave exactly as before, and stop following the Training page.
   window.addEventListener('hashchange', () => {
     const view = location.hash.replace(/^#/, '').split('?')[0] || 'home';
-    if (view !== 'dashboard' && mounted) { setTrpcCache(false, CACHE_OWNER); trainingUnwatch?.(); trainingUnwatch = null; mounted = false; }
+    if (view !== 'dashboard' && mounted) { setTrpcCache(false, CACHE_OWNER); stopTrainingWatch(); mounted = false; }
   });
 
   /* ── Wire-up ─────────────────────────────────────────────────────── */
@@ -862,8 +931,10 @@ const DashboardTool = (() => {
     activate(params) {
       mounted = true;
       const u = (params && params.get && params.get('u')) || new URLSearchParams(location.search).get('u');
-      if (u && $username.value.toLowerCase() !== u.toLowerCase()) { $username.value = u; run(); }
-      else if (!u && !$username.value) $username.focus();
+      if (u && $username.value.toLowerCase() !== u.toLowerCase()) { $username.value = u; run(); return; }
+      // Back to the same account: follow the Training page again.
+      startTrainingWatch();
+      if (!u && !$username.value) $username.focus();
     },
   };
 })();
