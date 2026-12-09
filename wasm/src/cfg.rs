@@ -150,8 +150,8 @@ pub struct ToolRarity {
     pub bonus_scrap: f64,
 }
 
-/// What a toolbox holds, from common to mythic. The type is one of the tool
-/// types (`pricing::TOOL_TYPES`), each as likely.
+/// What a toolbox holds, from common to mythic. Its code is any of the tool
+/// codes (`pricing::TOOL_CODES`), each as likely; every one is a hammer.
 pub const TOOL_RARITIES: [ToolRarity; 6] = [
     ToolRarity { share: 35.0, bonus_min: 3, bonus_max: 6, base_scrap: 2.0, bonus_scrap: 4.0 },
     ToolRarity { share: 37.0, bonus_min: 7, bonus_max: 12, base_scrap: 6.0, bonus_scrap: 12.0 },

@@ -1168,50 +1168,40 @@ const EmployeeTrainingTool = (() => {
     const who = escapeHtml(emp.name), planned = plannedTool(emp._id);
     const text = planned ? `The assignment plan gives ${who} ${escapeHtml(planned.name)}; card values count it.`
       : plan?.running ? 'The assignment plan is still placing your tools.'
-        : `Card values allow for handing ${who} a compatible tool from your companies or your spares.`;
+        : `Card values allow for handing ${who} a tool from your companies or your spares.`;
     return `<p class="tr-tool-for tr-muted">${text}</p>`;
   }
 
   // --- Your employees ---
-  /* The account's tools from its transaction log (EmployeeAssignments.toolLogOf).
-   * Only tool rows are kept, saved per account, so later loads fetch just the
-   * pages newer than the last. Toolbox openings filter by item; dismantling,
-   * crafting and item market rows do not, so those go back only to the first
-   * opening or TOOLS_SINCE, whichever is earlier: a tool cannot leave before it came. */
-  const TOOLS_SINCE = '2026-10-20T00:00:00.000Z';
-  const TOOL_LOG_PAGES = 50;
-  async function loadToolLog(userId) {
-    const key = `tr-tool-log-v1:${userId}`;
-    let saved = null;
-    try { saved = JSON.parse(localStorage.getItem(key) || 'null'); } catch { /* unreadable: start again */ }
-    if (!Array.isArray(saved?.rows) || typeof saved.opened !== 'string' || typeof saved.other !== 'string') saved = { rows: [], opened: '', other: '' };
-    const slim = x => ({ _id: x._id, transactionType: x.transactionType, sellerId: x.sellerId, buyerId: x.buyerId, createdAt: x.createdAt,
-      item: { _id: x.item?._id, code: x.item?.code, skills: { production: x.item?.skills?.production } } });
-    // Newest first, down to `until` (exclusive).
-    async function pages(input, until) {
-      const rows = [];
-      let cursor;
-      for (let i = 0; i < TOOL_LOG_PAGES; i++) {
-        const page = await trpc('transaction.getPaginatedTransactions', { userId, limit: 100, ...input, ...(cursor ? { cursor } : {}) }, { retry: true });
-        const items = Array.isArray(page?.items) ? page.items : [];
-        rows.push(...items.filter(x => x.createdAt > until));
-        cursor = page?.nextCursor;
-        if (!cursor || !items.length || items.at(-1).createdAt <= until) return { rows, complete: true };
-      }
-      return { rows, complete: false };
+  /* The account's tools from its transaction log (EmployeeAssignments.readToolLog
+   * and toolLogOf), saved per account as it reads: the first load reads many
+   * places in the log at once, a later load reads only newer pages, and a
+   * read that stopped carries on where it was.
+   * Employee Training and Top Products share one read per account;
+   * `onProgress(at)` hears how far back it has read. */
+  const toolReads = new Map();
+  const TX_LIST = 'transaction.getPaginatedTransactions';
+  function loadToolLog(userId, onProgress = null) {
+    let read = toolReads.get(userId);
+    if (!read) {
+      const key = `tr-tool-log-v1:${userId}`, listeners = new Set();
+      let saved = null;
+      try { saved = JSON.parse(localStorage.getItem(key) || 'null'); } catch { /* unreadable: start again */ }
+      const promise = EmployeeAssignments.readToolLog({ saved,
+        fetchPage: (input, { retry = true } = {}) => trpc(TX_LIST, { userId, limit: 100, ...input }, { retry }),
+        // A sliced first read: one batch a round, no retries (a failed round reads page by page instead).
+        fetchPages: inputs => trpcMany(TX_LIST, inputs.map(input => ({ userId, ...input })), { retry: false }),
+        save: state => { try { localStorage.setItem(key, JSON.stringify(state)); } catch { /* storage blocked */ } },
+        onProgress: at => listeners.forEach(fn => fn(at)),
+      }).then(({ rows, complete, error, sliceError }) => {
+        if (sliceError) console.warn('[training] tool history read page by page after a sliced read failed', sliceError);
+        if (error) console.warn('[training] tool history stopped part-way', error);
+        return { owned: EmployeeAssignments.toolLogOf(userId, rows), complete };
+      }).finally(() => toolReads.delete(userId));
+      toolReads.set(userId, read = { promise, listeners });
     }
-    const opened = await pages({ transactionType: 'openCase', itemCode: 'toolbox' }, saved.opened);
-    const first = [TOOLS_SINCE, ...[...saved.rows, ...opened.rows].filter(x => x.transactionType === 'openCase').map(x => x.createdAt)].sort()[0];
-    const other = await pages({ transactionType: ['dismantleItem', 'craftItem', 'itemMarket'] }, saved.other || first);
-    const isTool = x => /^[a-z]+\d*$/.test(x.item?.code || '') && Object.keys(EmployeeModel.TOOL_TYPES).some(t => x.item.code.startsWith(t));
-    const byId = new Map([...saved.rows, ...[...opened.rows, ...other.rows].filter(isTool).map(slim)].map(x => [x._id, x]));
-    const rows = [...byId.values()], complete = opened.complete && other.complete;
-    const newest = (list, fallback) => list.reduce((m, x) => x.createdAt > m ? x.createdAt : m, fallback);
-    // An incomplete fetch would leave a gap below the saved mark, so it is not saved.
-    if (complete) {
-      try { localStorage.setItem(key, JSON.stringify({ rows, opened: newest(opened.rows, saved.opened), other: newest(other.rows, saved.other) })); } catch { /* storage blocked */ }
-    }
-    return { owned: EmployeeAssignments.toolLogOf(userId, rows), complete };
+    if (onProgress) read.listeners.add(onProgress);
+    return read.promise;
   }
 
   // Buddies whose company you manage in return: buddy ID → your contract there.
@@ -1249,7 +1239,14 @@ const EmployeeTrainingTool = (() => {
     let profitSub = '';
     const by = companies.map(c => ({ companyId: c._id }));
     const regionIds = [...new Set(companies.map(c => c.region).filter(Boolean))];
-    const toolLog = loadToolLog(user._id).catch(err => { console.warn('[training] tool history failed', err); return null; });
+    // The tool history reads alongside; once the rest is in, the employees
+    // step waits for it and says how far back it has read.
+    let toolsAt = '', toolsShown = false, toolsDone = false;
+    const showTools = () => steps.setStep(3, 'active', { sub: 'Reading your tool history',
+      count: toolsAt ? `back to ${new Date(toolsAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : '' });
+    const toolLog = loadToolLog(user._id, at => { toolsAt = at; if (toolsShown) showTools(); })
+      .catch(err => { console.warn('[training] tool history failed', err); return null; })
+      .finally(() => { toolsDone = true; });
     const [rosters, estimates, regions, managers, offers, pointValues, totalProfit] = await Promise.all([
       trpcManyValues('employee.getCompanyEmployees', by, {
         onProgress: (done, total) => steps.setStep(3, 'active', { count: `${done}/${total} rosters` }),
@@ -1287,9 +1284,11 @@ const EmployeeTrainingTool = (() => {
     const reciprocal = await loadReciprocal(user._id, managerProfiles.filter(u => u?.country === IRELAND).map(u => u._id))
       .catch(err => { console.warn('[training] reciprocal managers failed', err); return {}; });
     const incomeTax = Object.fromEntries(countryIds.map((id, i) => [id, taxes[i]?.taxes?.income]));
+    if (!toolsDone) { toolsShown = true; showTools(); }
+    const tools = await toolLog;
     steps.setStep(3, 'done', { sub: '', count: `${rosters.reduce((n, roster) => n + (roster?.length || 0), 0)} employees` });
     steps.setStep(4, 'done', { sub: profitSub, count: '' });
-    const team = EconomySnapshot.teamOf({ user, homeIncomeTax: incomeTax[user.country], toolLog: await toolLog,
+    const team = EconomySnapshot.teamOf({ user, homeIncomeTax: incomeTax[user.country], toolLog: tools,
       companies: companies.map((company, i) => ({ company, employees: rosters[i], region: regionById[company.region] || null,
         incomeTax: incomeTax[regionById[company.region]?.country], manager: contractOf(i),
         estimate: estimates[i] || null,
@@ -2231,7 +2230,7 @@ const EmployeeTrainingTool = (() => {
   function toolboxHelp() {
     const value = team && market?.ppValue ? keepSessionOf(team, market, plannerSettings()).toolboxValue : 0;
     return `Luck finds toolboxes while an employee works. A toolbox counts as what its tool would earn in your companies, or as what the tool's scraps sell for when that is more${
-      value > 0 ? `: ${value.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} money now` : ''}.`;
+      value > 0 ? `: ${value.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} money now` : ''}. Tools move freely between your employees and companies, so this counts your whole workforce: when all your companies together find more toolboxes than their tools wear out, every employee soon has a tool and a new one can only replace a worse one, so more Luck makes each toolbox count for less.`;
   }
   // Panes left undrawn while hidden, drawn when opened.
   const stalePanes = new Set();
@@ -2599,7 +2598,7 @@ const EmployeeTrainingTool = (() => {
     tabCount('products', list ? list.filter(r => r.verdict === 'switch').length : 0);
     if (paneHidden('products')) { stalePanes.add('products'); return; }
     stalePanes.delete('products');
-    const heading = `<div class="tr-section-heading"><h3 class="tr-pane-title">Products</h3>${help('How a switch is judged', `<p>A company can switch to any other good for ${market?.changeItemCost ?? 5} concrete. The planner compares every good for every company, each with the moves, swaps and tool changes that go with re-tooling it, using the full employee model: saved specialisation per good, Specialist, Craftsman and Laborer, tools that fit, coworkers, wages and retirement. The planner can switch a company again if a better good turns up once others have moved.</p><p><strong>Win at both prices:</strong> the planner recommends a switch only if the plan still gains at the worse of today's margin (recent trades) and the game's slower average, after the planner's minimum gain. <strong>Spike: hold</strong> means a good pays at today's prices only, and its margin is far above the game's average, so it may soon drop.</p><p><strong>Gain / day</strong> is the switch's extra profit over the plan's horizon, net of the concrete, with today's prices first and the game's below. A move or swap that would pay on its own keeps its own gain, so the switch has to pay on top of it, at both prices. <strong>Payback</strong> is the concrete over the gain a day at the worse price. <strong>Break-even</strong> is the share of the old good's margin per PP the new good must keep for the switch to pay.</p><p>The planner measures each switch's gain when it takes the switch, after the moves it took before. Later moves can change a company's figures, so the step values on the Assignments tab can split the same gain differently.</p><p><strong>What a switch loses:</strong> the game saves specialisation per good and it never decays, so employees resume the new good's saved days and regain 1% a day (2% with Quick Study). Tools of another type go back to inventory. Specialist only works on their own good. The planner changes nothing in the game.</p>`)}</div>`;
+    const heading = `<div class="tr-section-heading"><h3 class="tr-pane-title">Products</h3>${help('How a switch is judged', `<p>A company can switch to any other good for ${market?.changeItemCost ?? 5} concrete. The planner compares every good for every company, each with the moves, swaps and tool changes that go with re-tooling it, using the full employee model: saved specialisation per good, Specialist, Craftsman and Laborer, tools, coworkers, wages and retirement. The planner can switch a company again if a better good turns up once others have moved.</p><p><strong>Win at both prices:</strong> the planner recommends a switch only if the plan still gains at the worse of today's margin (recent trades) and the game's slower average, after the planner's minimum gain. <strong>Spike: hold</strong> means a good pays at today's prices only, and its margin is far above the game's average, so it may soon drop.</p><p><strong>Gain / day</strong> is the switch's extra profit over the plan's horizon, net of the concrete, with today's prices first and the game's below. A move or swap that would pay on its own keeps its own gain, so the switch has to pay on top of it, at both prices. <strong>Payback</strong> is the concrete over the gain a day at the worse price. <strong>Break-even</strong> is the share of the old good's margin per PP the new good must keep for the switch to pay.</p><p>The planner measures each switch's gain when it takes the switch, after the moves it took before. Later moves can change a company's figures, so the step values on the Assignments tab can split the same gain differently.</p><p><strong>What a switch loses:</strong> the game saves specialisation per good and it never decays, so employees resume the new good's saved days and regain 1% a day (2% with Quick Study). Tools stay equipped. Specialist only works on their own good. The planner changes nothing in the game.</p>`)}</div>`;
     const searching = !!planRunning();
     const busy = text => `<div class="tr-refine" role="status"><span>${text}</span>${EmployeeAssignments.busyBar()}</div>`;
     if (!market || !shown) { $body.innerHTML = `${heading}${searching ? busy('The planner is comparing products with employee moves…') : '<p class="tr-muted">Loading prices and the plan…</p>'}`; return; }
@@ -2614,7 +2613,6 @@ const EmployeeTrainingTool = (() => {
       esc: escapeHtml, productIcon, productName, perDay, tile, money: v => `₿${v.toFixed(3)}`, margin: v => `₿${v.toFixed(4)}`,
       company: id => companyLink(entry(id).company), companyName: id => entry(id) ? companyName(entry(id).company) : 'another company',
       colour: id => companyColour(entry(id).company), employee: id => emps.get(id) || null, today,
-      tool: id => shown.products.tools.find(t => t.id === id) || null,
     });
     const stale = shown !== currentPlan();
     $body.innerHTML = `${heading}${stale ? busy(searching ? 'The planner is comparing products again. The last results stay below until it finishes.' : 'Waiting to compare again. The last results stay below until it does.') : ''}

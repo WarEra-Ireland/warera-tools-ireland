@@ -14,8 +14,7 @@
 //! - Saved specialisation is stored per good in days and never decays; the
 //!   game reads it as min(days * percentPerDay, maxPercent). Only the
 //!   current good gains a day. Switching back resumes from the saved days.
-//! - Held tools stay equipped when the new good takes the same tool type;
-//!   otherwise they go back to inventory as spares.
+//! - Held tools stay equipped: every tool works in every company.
 //! - The regional bonus is per good and boosts the automated engine only.
 //!   It has been 0 everywhere since v0.27 removed deposits.
 //! - Specialist's good is its trait arg; Craftsman and Laborer follow the
@@ -25,8 +24,8 @@
 use crate::check::Assignment;
 use crate::model::known;
 use crate::planner::{
-    Env, Holder, LiveAndGame, Placement, Plan, PlanCompany, SavedDaysOverride, Totals, churn,
-    tool_type_id,
+    Env, Holder, LiveAndGame, Placement, PlanCompany, SavedDaysOverride, Totals, churn,
+    sort_best_tool_first, tool_type_id,
 };
 use crate::project::{intern, string};
 use crate::snapshot::OrderedMap;
@@ -250,7 +249,6 @@ pub struct Retooled {
     pub from_type: u32,
     pub cost: Option<f64>,
     pub concrete: f64,
-    pub tool_type_changes: bool,
     pub engine_daily: f64,
 }
 
@@ -299,7 +297,6 @@ pub fn retool(
         from_type,
         cost,
         concrete,
-        tool_type_changes: tool_type_id(company.product) != tool_type_id(product),
         engine_daily: company.engine_daily_prod * (1.0 + engine_bonus),
     }
 }
@@ -357,7 +354,7 @@ pub struct RetoolOut {
 }
 
 /// A company's switch: `{ from, fromType, to, cost, concrete,
-/// toolTypeChanges, engineDaily }` (engineDaily: engine PP a day).
+/// engineDaily }` (engineDaily: engine PP a day).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SwitchOut {
@@ -366,7 +363,6 @@ struct SwitchOut {
     to: String,
     cost: Option<f64>,
     concrete: f64,
-    tool_type_changes: bool,
     engine_daily: f64,
 }
 
@@ -404,7 +400,6 @@ impl RetoolInput {
                 to: self.product,
                 cost: r.cost,
                 concrete: r.concrete,
-                tool_type_changes: r.tool_type_changes,
                 engine_daily: r.engine_daily,
             },
         }
@@ -463,7 +458,8 @@ impl SwitchContext {
             .live_entries
             .iter()
             .map(|x| x.code)
-            .filter(|c| item_types.get(c).is_some_and(|t| *t > 1) && tool_type_id(*c) != 0)
+            // Goods a company makes: those with an item type.
+            .filter(|c| item_types.get(c).is_some_and(|t| *t > 1))
             .collect();
         // Ties stay in the market's order.
         sort_list(&mut codes, &|&a, &b| {
@@ -545,16 +541,10 @@ impl SwitchContext {
 
 /// A company re-tooled where it stands, as Top Products tries each good:
 /// the re-tooled record takes the company's place, its members read their
-/// saved days on the new good (capped), and held tools that don't fit the
-/// good come off as spares.
+/// saved days on the new good (capped), and keep their tools.
 pub struct InPlace {
     /// The re-tooled record's index in `plan.companies`.
     at: usize,
-    tool_type: u32,
-    /// Each employee's tool once the ones that don't fit are off.
-    equipped: Vec<Option<usize>>,
-    /// The tools taken off.
-    spares: Vec<usize>,
     /// `validate` on the re-tooled snapshot: only the company's record
     /// changed, and its margin is known (`retool`).
     valid: bool,
@@ -572,7 +562,6 @@ impl InPlace {
         product: u32,
     ) -> Option<InPlace> {
         let company = switches.retool(&env.plan.companies[slot], product)?;
-        let tool_type = tool_type_id(product);
         let overrides = members
             .iter()
             .map(|&e| SavedDaysOverride {
@@ -581,16 +570,6 @@ impl InPlace {
                 days: saved_specialization(env.saved_days(e, product)),
             })
             .collect();
-        let mut equipped = env.plan.equipped.clone();
-        let mut spares = Vec::new();
-        for &e in members {
-            if let Some(t) = equipped[e]
-                && !fits(&env.plan, tool_type, t)
-            {
-                spares.push(t);
-                equipped[e] = None;
-            }
-        }
         let valid =
             matches!(company.record.item_type_text.as_deref(), Some("raw" | "product" | "weapon"))
                 && company.record.bonus.is_finite()
@@ -601,7 +580,7 @@ impl InPlace {
         let at = env.plan.companies.len() - 1;
         env.company_at[slot] = at;
         env.set_saved_days_overrides(overrides);
-        Some(InPlace { at, tool_type, equipped, spares, valid })
+        Some(InPlace { at, valid })
     }
 
     /// The company at `slot` back as it was.
@@ -610,22 +589,11 @@ impl InPlace {
         env.set_saved_days_overrides(Vec::new());
         env.plan.companies.pop();
     }
-
-    /// Whether tool `t` fits the new good.
-    fn fits(&self, plan: &Plan, t: usize) -> bool {
-        fits(plan, self.tool_type, t)
-    }
-}
-
-/// Whether tool `t` takes `tool_type` (0: a good no tool fits).
-fn fits(plan: &Plan, tool_type: u32, t: usize) -> bool {
-    tool_type != 0 && plan.tools[t].tool_type == tool_type
 }
 
 /// `evaluateRetooled`'s input: `{ company, product, switches, arrangement }`,
 /// the company's place in the snapshot, the good, the switch context's
-/// input (`SwitchInput`) and an arrangement (unset: as it stands, with the
-/// tools that no longer fit taken off).
+/// input (`SwitchInput`) and an arrangement (unset: as it stands).
 #[derive(Deserialize)]
 pub struct RetooledInput {
     pub company: usize,
@@ -634,26 +602,25 @@ pub struct RetooledInput {
     pub arrangement: Option<Vec<Assignment>>,
 }
 
-/// `evaluateRetooled`'s result: the totals with rows and the ids of the
-/// tools taken off; or why the company can't be projected on the good,
+/// `evaluateRetooled`'s result: the totals with rows; or why the company
+/// can't be projected on the good,
 /// `problem`: `unknownCompany`, `noMargin` (the good has no known margin)
 /// or `notPlannable` (the re-tooled company fails `validate`).
 #[derive(Serialize)]
 pub struct RetooledTotals {
     totals: Option<Totals>,
-    spares: Vec<Rc<str>>,
     problem: Option<&'static str>,
 }
 
 impl RetooledTotals {
     fn problem(kind: &'static str) -> RetooledTotals {
-        RetooledTotals { totals: None, spares: Vec::new(), problem: Some(kind) }
+        RetooledTotals { totals: None, problem: Some(kind) }
     }
 }
 
 /// The company at place `slot` re-tooled where it stands onto `product`,
 /// as Top Products tries it, and projected over `arrangement` (None: as it
-/// stands, with the tools that don't fit taken off).
+/// stands).
 pub fn evaluate_retooled(
     mut env: Env,
     switches: &SwitchContext,
@@ -674,19 +641,15 @@ pub fn evaluate_retooled(
     if !retooled.valid {
         return RetooledTotals::problem("notPlannable");
     }
-    let placements = arrangement.unwrap_or_else(|| {
-        (0..env.plan.people.len())
-            .map(|e| Placement { company: env.plan.company_of[e], tool: retooled.equipped[e] })
-            .collect()
-    });
+    let placements = arrangement.unwrap_or_else(|| env.initial());
     let totals = env.totals(&placements, /* rows */ true);
-    let spares = retooled.spares.iter().map(|&t| env.plan.tools[t].id.clone()).collect();
-    RetooledTotals { totals: Some(totals), spares, problem: None }
+    RetooledTotals { totals: Some(totals), problem: None }
 }
 
 // --- Top Products: each company's best switch on its own ---
 
-/// A company's switch to a good, with free tools or without.
+/// A company's switch to a good, with free tools or without. With them, its
+/// gains are against staying with the same tools: they fit either good.
 #[derive(Clone)]
 pub struct SwitchCandidate {
     to: u32,
@@ -757,48 +720,47 @@ pub fn single_switches(mut env: Env, switches: &SwitchContext) -> SingleSwitches
         let members: Vec<usize> = (0..employee_count)
             .filter(|&e| env.plan.company_of[e].is_some_and(|x| env.plan.companies[x].id == c.id))
             .collect();
+        // Members without a tool, the most productive first, each take the
+        // best free tool left. The same tools count where the company
+        // stays: they fit its good too.
+        let plan = &env.plan;
+        let mut free: Vec<usize> = (0..plan.tool_count)
+            .filter(|&t| plan.tools[t].hours > 0.0 && plan.tools[t].holder == Holder::Free)
+            .collect();
+        sort_best_tool_first(&mut free, &plan.tools);
+        let mut bare: Vec<usize> =
+            members.iter().copied().filter(|&e| plan.equipped[e].is_none()).collect();
+        sort_places(&mut bare, &|a, b| {
+            (plan.people[b].production).total_cmp(&plan.people[a].production).then(a.cmp(&b))
+        });
+        bare.truncate(free.len());
+        let mut with_tools = initial.clone();
+        for (i, &e) in bare.iter().enumerate() {
+            with_tools[e].tool = Some(free[i]);
+        }
+        // Staying with those tools, as (live, game) value.
+        let stay_with_tools = (!bare.is_empty()).then(|| {
+            env.reset_projector();
+            let r = env.totals(&with_tools, /* rows */ false);
+            (r.value, game_value(&env, &r))
+        });
         for product in switches.products(c.record.product) {
             let Some(retooled) = InPlace::apply(&mut env, switches, slot, &members, product) else {
                 continue;
             };
-            let fits = |t: usize| retooled.fits(&env.plan, t);
-            let holder = |t: usize| {
-                if retooled.spares.contains(&t) { Holder::Free } else { env.plan.tools[t].holder }
-            };
-            let as_is: Vec<Placement> = (0..employee_count)
-                .map(|e| Placement { company: env.plan.company_of[e], tool: retooled.equipped[e] })
-                .collect();
-            let plan = &env.plan;
-            let mut free: Vec<usize> = (0..plan.tool_count)
-                .filter(|&t| plan.tools[t].hours > 0.0 && holder(t) == Holder::Free && fits(t))
-                .collect();
-            sort_places(&mut free, &|a, b| {
-                let (x, y) = (&plan.tools[a], &plan.tools[b]);
-                y.bonus.total_cmp(&x.bonus).then(y.hours.total_cmp(&x.hours)).then(a.cmp(&b))
-            });
-            let mut bare: Vec<usize> =
-                members.iter().copied().filter(|&e| retooled.equipped[e].is_none()).collect();
-            sort_places(&mut bare, &|a, b| {
-                (plan.people[b].production).total_cmp(&plan.people[a].production).then(a.cmp(&b))
-            });
-            bare.truncate(free.len());
             // The arrangement as it is, and (if anyone is bare) with free tools.
-            let mut variants = vec![(as_is.clone(), false)];
-            if !bare.is_empty() {
-                let mut with_tools = as_is.clone();
-                for (i, &e) in bare.iter().enumerate() {
-                    with_tools[e].tool = Some(free[i]);
-                }
-                variants.push((with_tools, true));
+            let mut variants = vec![(&initial, (base.value, base_game), false)];
+            if let Some(stay) = stay_with_tools {
+                variants.push((&with_tools, stay, true));
             }
-            for (arrangement, tools) in variants {
+            for (arrangement, (stay_live, stay_game), tools) in variants {
                 if !retooled.valid {
                     continue;
                 }
                 env.reset_projector();
-                let r = env.totals(&arrangement, /* rows */ false);
-                let live = r.value - base.value;
-                let game = game_value(&env, &r) - base_game;
+                let r = env.totals(arrangement, /* rows */ false);
+                let live = r.value - stay_live;
+                let game = game_value(&env, &r) - stay_game;
                 let worse = live.min(game);
                 let cost = env.plan.companies[retooled.at].cost;
                 let gross = (worse + cost.unwrap_or(0.0)) / days;

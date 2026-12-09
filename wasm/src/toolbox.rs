@@ -1,6 +1,6 @@
 //! What one more toolbox is worth to a workforce, in money (`toolboxValue`).
 //!
-//! A toolbox only opens. It gives one tool: its type any of the tool types,
+//! A toolbox only opens. It gives one tool, which works in every company:
 //! its rarity and bonus from the loot table (`cfg::TOOL_RARITIES`). A tool
 //! can't be sold, but it can be dismantled for scraps at any time, so it is
 //! worth the larger of
@@ -13,15 +13,14 @@
 //! `point` is what one point of bonus adds to the holder's output, in money
 //! an hour (a tool's bonus adds to the holder's other bonuses). A tool is
 //! used only where that is above 0: a legendary or mythic tool can be worth
-//! more as scrap than at work for a weak employee. A type no planned company
-//! uses is worth its scrap.
+//! more as scrap than at work for a weak employee. With no planned company
+//! working, a tool is worth its scrap.
 //!
 //! Who would use it is read off the snapshot (`seats`): the employees of
-//! the planned companies whose good takes the type, with the tool each
-//! works with now, spare tools counted on those without one. Whether the
-//! tool gets its hours depends on how many toolboxes the workforce finds
-//! (`found_per_hour`, a sixth of them of each type) against the tools its
-//! seats wear out, one per seat every 500 worked hours:
+//! the planned companies, with the tool each works with now, spare tools
+//! counted on those without one. Whether the tool gets its hours depends on
+//! how many toolboxes the workforce finds (`found_per_hour`) against the
+//! tools its seats wear out, one per seat every 500 worked hours:
 //! - while fewer are found than wear out, every tool is worked to the end
 //!   somewhere, so it is worth its hours at the best seat it can have: at
 //!   once where it beats the tool held (or none is), else once the better
@@ -30,6 +29,12 @@
 //!   worse one, which is dismantled with the durability it has left. It is
 //!   worth the difference between the two, hour by hour, at the best such
 //!   seat, and its scrap where it beats none.
+//!
+//! A seat without a tool now stays empty only until the finds fill every
+//! seat (`fill_hours`), so a tool found beyond the wear-out works there in
+//! full until then, and after it takes the place of the tool the seat would
+//! hold by then: its gain is averaged over the toolbox tools a seat may
+//! hold, each by its share of toolboxes.
 //!
 //! A toolbox is counted as the first kind for the share the wear-out makes
 //! room for (`worn out / found`, at most 1) and as the second for the rest.
@@ -40,7 +45,8 @@
 //! An estimate, not a simulation of the tool pool. It takes each tool to
 //! its best seat as if it were the only one found, keeps a tool at one seat
 //! (one whose holder retires is dismantled, not handed on), reads seats and
-//! tools as they are now, and doesn't round scraps down as the game does.
+//! the tools held as they are now (an empty seat fills as above), and
+//! doesn't round scraps down as the game does.
 //! Hours are worked hours, for the bonus and the wear alike: like the
 //! projection, it takes a planned company to bank every hour (see
 //! `Config::tool_durability` for an hour with the storage full).
@@ -80,7 +86,7 @@ pub fn value(s: &Snapshot) -> f64 {
     let types = TOOL_TYPES.len() as f64;
     let found = found_per_hour(s) / types;
     let mut total = 0.0;
-    for (tool_type, _) in TOOL_TYPES {
+    for tool_type in TOOL_TYPES {
         total += type_value(&seats(s, intern(tool_type), horizon, price), found, price);
     }
     total / types
@@ -116,6 +122,15 @@ fn type_value(seats: &[Seat], found: f64, price: f64) -> f64 {
     let life = tool_hours();
     let worn = seats.len() as f64 / life;
     let room = if found > worn { worn / found } else { 1.0 };
+    let fill = if found > worn { fill_hours(seats, found) } else { f64::INFINITY };
+    // The tools a toolbox holds: bonus, wear an hour, and share of toolboxes.
+    let mut loot: Vec<(f64, f64, f64)> = Vec::new();
+    for rarity in &TOOL_RARITIES {
+        let count = (rarity.bonus_max - rarity.bonus_min + 1) as f64;
+        for bonus in rarity.bonus_min..=rarity.bonus_max {
+            loot.push((bonus as f64, wear(rarity, price), rarity.share / 100.0 / count));
+        }
+    }
     mean_tool(|rarity, bonus| {
         let wear = wear(rarity, price);
         // Above its scrap: worked to the end, and in place of a worse tool.
@@ -126,7 +141,20 @@ fn type_value(seats: &[Seat], found: f64, price: f64) -> f64 {
             match seat.held {
                 None => {
                     worked = worked.max(hours * hour);
-                    replacing = replacing.max(hours * hour);
+                    // Empty until the seats fill, then holding a toolbox
+                    // tool: the gain over it is averaged over the toolbox
+                    // tools the seat may hold, by their share of toolboxes.
+                    let empty = hours.min(fill);
+                    let mut over_held = 0.0;
+                    if hours > empty {
+                        for &(held, held_wear, share) in &loot {
+                            if held < bonus {
+                                let held_hour = (held * seat.point - held_wear).max(0.0);
+                                over_held += share * (hour - held_hour).max(0.0);
+                            }
+                        }
+                    }
+                    replacing = replacing.max(empty * hour + (hours - empty) * over_held);
                 }
                 Some(held) if held.bonus < bonus => {
                     worked = worked.max(hours * hour);
@@ -141,6 +169,18 @@ fn type_value(seats: &[Seat], found: f64, price: f64) -> f64 {
         }
         price * (rarity.base_scrap + rarity.bonus_scrap) + room * worked + (1.0 - room) * replacing
     })
+}
+
+/// The worked hours until the tools found fill every seat, when more are
+/// found than wear out. A held tool wears out after `life` hours, so with
+/// `n` seats holding one, `n` grows by `found - n / life` an hour toward
+/// `life x found`, above the seats: it reaches them after
+/// `life x ln((life x found - held now) / (life x found - seats))`.
+fn fill_hours(seats: &[Seat], found: f64) -> f64 {
+    let life = tool_hours();
+    let held = seats.iter().filter(|s| s.held.is_some()).count() as f64;
+    let steady = life * found;
+    life * ((steady - held) / (steady - seats.len() as f64)).ln()
 }
 
 /// The employees who can work with a tool of `tool_type`, in snapshot
@@ -297,7 +337,13 @@ mod tests {
     fn tool(holder: Option<&str>, tool_type: &str, bonus: f64, hours: f64) -> Tool {
         Tool {
             id: intern("tool"),
-            tool: project::Tool { tool_type: intern(tool_type), bonus, hours },
+            tool: project::Tool {
+                tool_type: intern(
+                    crate::pricing::tool_type_of_code(tool_type).unwrap_or(tool_type),
+                ),
+                bonus,
+                hours,
+            },
             holder: holder.map_or(0, intern),
         }
     }
@@ -314,17 +360,12 @@ mod tests {
         }
     }
 
-    /// A grain company (sickles) where a point of tool bonus adds 0.05 money
+    /// A grain company where a point of tool bonus adds 0.05 money
     /// an hour to its one employee's output, who has `luck` Luck.
     fn farm(luck: f64, tools: Vec<Tool>) -> Snapshot {
         snapshot(vec![company("c", "grain", 0.5)], vec![employee("e", "c", 40.0, luck)], tools)
     }
     const POINT: f64 = 0.05;
-
-    /// A toolbox whose sickle is worth `sickle`, its other five types scrap.
-    fn toolbox(sickle: f64) -> f64 {
-        (sickle + 5.0 * PRICE * SCRAPS) / 6.0
-    }
 
     #[test]
     fn the_tables_give_the_measured_averages() {
@@ -338,18 +379,17 @@ mod tests {
     }
 
     #[test]
-    fn a_workforce_that_uses_no_tool_type_gets_the_scrap() {
+    fn a_workforce_that_can_use_no_tool_gets_the_scrap() {
         let scrap = PRICE * SCRAPS;
         close(value(&snapshot(Vec::new(), Vec::new(), Vec::new())), scrap);
-        // A good that takes no tool, a company that isn't planned, one that
-        // is disabled and one that loses money on every point.
+        // A company that isn't planned, one that is disabled and one that
+        // loses money on every point.
         let mut unplanned = company("b", "grain", 0.5);
         unplanned.excluded = true;
         let mut disabled = company("c", "iron", 0.5);
         disabled.record.disabled = true;
-        let companies =
-            vec![company("a", "tank", 0.5), unplanned, disabled, company("d", "steel", -0.1)];
-        let employees = ["a", "b", "c", "d"].map(|c| employee(c, c, 40.0, 2.0)).to_vec();
+        let companies = vec![unplanned, disabled, company("d", "steel", -0.1)];
+        let employees = ["b", "c", "d"].map(|c| employee(c, c, 40.0, 2.0)).to_vec();
         close(value(&snapshot(companies, employees, Vec::new())), scrap);
     }
 
@@ -358,16 +398,16 @@ mod tests {
         // Every tool earns more at work than its wear: 500 hours of its
         // bonus, and its base scrap at the end.
         let base = PRICE * mean_tool(|r, _| r.base_scrap);
-        close(value(&farm(2.0, Vec::new())), toolbox(base + 500.0 * BONUS * POINT));
+        close(value(&farm(2.0, Vec::new())), base + 500.0 * BONUS * POINT);
         // Retiring after 10 days: 240 hours, and the scrap left then.
         let mut retiring = farm(2.0, Vec::new());
         retiring.employees[0].record.retire_in_days = Some(10.0);
         let left = PRICE * mean_tool(|r, _| r.base_scrap + r.bonus_scrap * (1.0 - 240.0 / 500.0));
-        close(value(&retiring), toolbox(left + 240.0 * BONUS * POINT));
+        close(value(&retiring), left + 240.0 * BONUS * POINT);
         // A horizon of 5 days ends it sooner still.
         retiring.days = 5.0;
         let left = PRICE * mean_tool(|r, _| r.base_scrap + r.bonus_scrap * (1.0 - 120.0 / 500.0));
-        close(value(&retiring), toolbox(left + 120.0 * BONUS * POINT));
+        close(value(&retiring), left + 120.0 * BONUS * POINT);
     }
 
     #[test]
@@ -387,7 +427,7 @@ mod tests {
                 .max(PRICE * (r.base_scrap + r.bonus_scrap))
         });
         assert!(larger > used && larger > scrapped);
-        close(value(&weak), toolbox(larger));
+        close(value(&weak), larger);
     }
 
     #[test]
@@ -395,28 +435,28 @@ mod tests {
         // The employee holds an uncommon sickle, +10 % with 400 hours left.
         let held = || vec![tool(Some("e"), "sickle", 10.0, 400.0)];
         let base = PRICE * mean_tool(|r, _| r.base_scrap);
-        let full = toolbox(base + 500.0 * BONUS * POINT);
-        // Below the wear-out (one tool every 500 hours, a sixth of the
-        // toolboxes found being sickles: Luck 12) every tool is worked.
+        let full = base + 500.0 * BONUS * POINT;
+        // Up to the wear-out (one tool every 500 hours: Luck 2) every tool
+        // is worked.
+        close(value(&farm(1.0, held())), full);
         close(value(&farm(2.0, held())), full);
-        close(value(&farm(12.0, held())), full);
         // Past it the value falls, toward what a better tool adds over the
         // held one, less the scrap it wears off beyond the held one's.
         let uncommon = wear(rarity_of(10.0), PRICE);
-        let upgrade = toolbox(mean_tool(|r, bonus| {
+        let upgrade = mean_tool(|r, bonus| {
             let over = 500.0 * ((bonus - 10.0) * POINT - (wear(r, PRICE) - uncommon));
             PRICE * (r.base_scrap + r.bonus_scrap) + if bonus > 10.0 { over.max(0.0) } else { 0.0 }
-        }));
+        });
         assert!(upgrade > PRICE * SCRAPS && upgrade < full);
         let mut last = full;
-        for luck in [13.0, 24.0, 100.0, 1e4, 1e9] {
+        for luck in [3.0, 4.0, 100.0, 1e4, 1e9] {
             let v = value(&farm(luck, held()));
             assert!(v < last && v > upgrade, "Luck {luck}: {v}");
             last = v;
         }
         assert!((last - upgrade).abs() < 1e-5);
-        // Luck 24 finds twice what wears out: half and half.
-        close(value(&farm(24.0, held())), (full + upgrade) / 2.0);
+        // Luck 4 finds twice what wears out: half and half.
+        close(value(&farm(4.0, held())), (full + upgrade) / 2.0);
         // No tool beats a +65 %: the scrap is what is left.
         let best = || vec![tool(Some("e"), "sickle", 65.0, 400.0)];
         close(value(&farm(2.0, best())), full);
@@ -425,21 +465,57 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_seat_fills_then_a_tool_found_replaces_a_toolbox_tool() {
+        // No tool held. Luck 4 finds two tools for every one that wears out:
+        // the seat is empty for 500 x ln 2 hours, then holds a toolbox tool,
+        // averaged over the toolbox tools it may hold.
+        let full = PRICE * mean_tool(|r, _| r.base_scrap) + 500.0 * BONUS * POINT;
+        let hour = |r: &ToolRarity, bonus: f64| bonus * POINT - wear(r, PRICE);
+        let over_held =
+            |r: &ToolRarity, bonus: f64| {
+                let found = hour(r, bonus);
+                mean_tool(|h, held| {
+                    if held < bonus { (found - hour(h, held).max(0.0)).max(0.0) } else { 0.0 }
+                })
+            };
+        let fill = 500.0 * 2.0_f64.ln();
+        let scrap = |r: &ToolRarity| PRICE * (r.base_scrap + r.bonus_scrap);
+        let luck4 = mean_tool(|r, bonus| {
+            let replacing = fill * hour(r, bonus) + (500.0 - fill) * over_held(r, bonus);
+            scrap(r) + 0.5 * 500.0 * hour(r, bonus) + 0.5 * replacing
+        });
+        close(value(&farm(4.0, Vec::new())), luck4);
+        // More Luck fills the seat sooner: the value falls toward replacing
+        // a toolbox tool, from the full use up to the wear-out.
+        close(value(&farm(2.0, Vec::new())), full);
+        // Luck 3 leaves it empty for 500 x ln 3 hours, longer than a tool
+        // lasts.
+        close(value(&farm(3.0, Vec::new())), full);
+        let steady = mean_tool(|r, bonus| scrap(r) + 500.0 * over_held(r, bonus));
+        assert!(steady > PRICE * SCRAPS && steady < luck4);
+        let mut last = full;
+        for luck in [4.0, 10.0, 100.0, 1e4, 1e9] {
+            let v = value(&farm(luck, Vec::new()));
+            assert!(v < last && v >= steady - 1e-9, "Luck {luck}: {v}");
+            last = v;
+        }
+        assert!((last - steady).abs() < 1e-5);
+    }
+
+    #[test]
     fn spare_tools_count_at_the_seats_without_one() {
-        // A spare +65 % covers the seat; one of another type doesn't, nor
-        // one that is used up, nor one held in a company that isn't planned.
-        let covered = value(&farm(1e9, vec![tool(None, "sickle", 65.0, 500.0)]));
-        assert!(covered - PRICE * SCRAPS < 1e-5);
+        // A spare +65 % of any code covers the seat; one that is used up
+        // doesn't, nor one held in a company that isn't planned.
+        for code in ["sickle", "hammer", "caliper6"] {
+            let covered = value(&farm(1e9, vec![tool(None, code, 65.0, 500.0)]));
+            assert!(covered - PRICE * SCRAPS < 1e-5, "{code}");
+        }
         let open = value(&farm(1e9, Vec::new()));
-        close(value(&farm(1e9, vec![tool(None, "hammer", 65.0, 500.0)])), open);
         close(value(&farm(1e9, vec![tool(None, "sickle", 65.0, 0.0)])), open);
         let mut elsewhere = farm(1e9, vec![tool(Some("x"), "sickle", 65.0, 500.0)]);
-        elsewhere.companies.push(Company { excluded: true, ..company("u", "tank", 0.5) });
+        elsewhere.companies.push(Company { excluded: true, ..company("u", "grain", 0.5) });
         elsewhere.employees.push(employee("x", "u", 40.0, 0.0));
         close(value(&elsewhere), open);
-        // Held in a planned company that can't use it, it is handed on.
-        elsewhere.companies[1].excluded = false;
-        assert!(value(&elsewhere) - PRICE * SCRAPS < 1e-5);
     }
 
     #[test]
@@ -462,7 +538,7 @@ mod tests {
         // Without a scrap price there is no floor, and no wear to pay.
         let mut unpriced = farm(2.0, Vec::new());
         unpriced.scrap_price = 0.0;
-        close(value(&unpriced), 500.0 * BONUS * POINT / 6.0);
+        close(value(&unpriced), 500.0 * BONUS * POINT);
     }
 
     #[test]

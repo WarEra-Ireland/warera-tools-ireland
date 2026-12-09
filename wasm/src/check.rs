@@ -274,7 +274,7 @@ pub fn validate(env: &Env, arrangement: &[ArrangementEntry]) -> Vec<Problem> {
             Some(t) => {
                 let h = &checks.tools[t];
                 used.contains(&a.tool)
-                    || (!env.compatible(t, env.company_at[s])
+                    || (!env.takes_tool(env.company_at[s])
                         && (a.company != home || a.tool != equipped))
                     || (h.holder != 0
                         && h.holder_at.is_some_and(frozen)
@@ -358,8 +358,7 @@ pub fn data_problems(env: &Env) -> Vec<Problem> {
         if holder.is_some_and(frozen) {
             continue;
         }
-        let known =
-            string(x.tool_type).is_some_and(|ty| TOOL_TYPES.iter().any(|(t, _)| *t == &*ty));
+        let known = string(x.tool_type).is_some_and(|ty| TOOL_TYPES.contains(&&*ty));
         if !known || !(3.0..=65.0).contains(&x.bonus) || !(0.0..=10000.0).contains(&x.hours) {
             out.push(ToolData(t));
         }

@@ -4,16 +4,6 @@ const EmployeePlanner = (() => {
   const EC = typeof module !== 'undefined' ? require('./employee-core.js') : EmployeeCore;
   const has = (e, code) => e.traits.some(t => t.code === code);
   const byId = (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  // The tool types and the goods each fits are the module's (TOOL_TYPES).
-  let toolOf = null;
-  const TOOL_OF = () => toolOf ||= Object.fromEntries(Object.entries(MODEL.TOOL_TYPES).flatMap(([type, goods]) => goods.map(g => [g, type])));
-  const compatible = (tool, company) => TOOL_OF()[company.product] === tool.type;
-  // A move into a company the held tool does not fit sends it back to
-  // inventory, where it is a spare for anyone else in the plan.
-  const returnsTool = (e, a, tools, companies) => {
-    const t = e.equipped && tools.find(t => t.id === e.equipped.id), c = companies.find(c => c.id === a.company);
-    return t && c && a.company !== e.company && a.tool !== t.id && !compatible(t, c) ? t : null;
-  };
   const initial = s => s.employees.map(e => ({ employee: e.id, company: e.company, tool: e.equipped?.id || null }));
 
   /* --- The employee model (wasm/src) ---
@@ -68,8 +58,8 @@ const EmployeePlanner = (() => {
   function coverage(s, threshold = null, recruiter = s.employees.some(e => has(e, 'recruiter'))) {
     const notes = ['Earnings assume employees stay, and leave out the chance they quit and future price changes.'];
     if (threshold) notes.push(`Minimum gain: prices come from recent trades, so the planner first takes ${100 * threshold.priceUncertainty}% off the output whose value depends on prices, netted by product. It recommends a change only if what is left still gains ${threshold.floor.toFixed(2)}, which is ${100 * threshold.floorShare}% of the planned companies' profit over the horizon. Moving or swapping someone moved in the last ${threshold.recentHours / 24} days needs ${threshold.recentFactor} times as much.`);
-    if (s.tools.length) notes.push("When a tool runs out, its holder gets the best free tool that fits. A retiring employee's tool passes on with its hours left, to whoever it raises output most. Spares replace only tools that ran out.");
-    if (s.toolboxValue > 0) notes.push(`Luck finds toolboxes. A toolbox counts as ${Number(s.toolboxValue).toFixed(2)}, which is what its tool would earn in your companies, or what the tool's scraps sell for when that is more.`);
+    if (s.tools.length) notes.push("When a tool runs out, its holder gets the best free tool. A retiring employee's tool passes on with its hours left, to whoever it raises output most. Spares replace only tools that ran out.");
+    if (s.toolboxValue > 0) notes.push(`Luck finds toolboxes. A toolbox counts as ${Number(s.toolboxValue).toFixed(2)}, which is what its tool would earn in your companies, or what the tool's scraps sell for when that is more. Tools move freely between your employees and companies, so this counts your whole workforce: when all your companies together find more toolboxes than their tools wear out, every employee soon has a tool and a new one can only replace a worse one, so more Luck makes each toolbox count for less.`);
     else notes.push('Toolboxes count as nothing, because scraps have no recent price and no planned employee could use a tool.');
     if (!s.trainingQuota) notes.push('Trainer and coworker Luck add nothing through training, because nobody has potential left to train or you have no energy for training.');
     else notes.push('Trainer and coworker Luck use an estimate of what extra trainings are worth, at today\'s training values, with an equal share of each day\'s energy.');
@@ -242,11 +232,11 @@ const EmployeePlanner = (() => {
    *   concretePrice unit price of concrete, for the switch cost
    *   changeItemCost concrete a switch takes (gameConfig; default 5)
    * Every company is a candidate on every other good with a live margin,
-   * item type and tool type, re-tooled from its record; how the switches
+   * and item type, re-tooled from its record; how the switches
    * are scored, bounded and pruned is in wasm/src/planner.rs. A change with
    * a switch is taken only if it gains at the worse of today's prices and
    * the game's average margins, after the churn floor. */
-  const SWITCH_NOTE = "Product switches: the planner tries every company on every good with a market price, with the moves, swaps and tool changes that re-tooling it needs. It re-tools a company only if the plan still gains at the worse of today's prices and the game's average margins, after the minimum gain, and it pays for the switch's concrete at the start. The game keeps saved specialisation per good, and tools that don't fit the new good go back to inventory.";
+  const SWITCH_NOTE = "Product switches: the planner tries every company on every good with a market price, with the moves, swaps and tool changes that re-tooling it needs. It re-tools a company only if the plan still gains at the worse of today's prices and the game's average margins, after the minimum gain, and it pays for the switch's concrete at the start. The game keeps saved specialisation per good, and tools stay equipped.";
   const SWITCH_CUT_NOTE = 'The planner hit its search limit before comparing every product switch, so a better switch may exist.';
 
   /* The two price sets, built once per load: `live` from the market list
@@ -271,7 +261,7 @@ const EmployeePlanner = (() => {
    *   concretePrice  unit price of concrete, for the switch cost
    *   changeItemCost concrete per switch (gameConfig company.changeItemCost)
    * Returns the company re-tooled, with `switch`: { from, to, cost, concrete,
-   * toolTypeChanges, engineDaily } (engineDaily: engine PP a day). Its margin
+   * engineDaily } (engineDaily: engine PP a day). Its margin
    * is the context's for the good, or on its own good the company's; null
    * when neither is known. The same product is no switch and costs nothing.
    * The game's switching rules are in wasm/src/switch.rs. */
@@ -368,7 +358,7 @@ const EmployeePlanner = (() => {
         : k.kind === 'move' ? `m:${k.employee}:${k.company}:${classOf(k.tool)}`
         : k.kind === 'swap' ? `s:${k.employees.join(':')}:${typeof k.tools === 'string' ? k.tools : `${k.tools.employee}:${classOf(k.tools.tool)}`}`
         : k.kind === 'product' ? `p:${k.company}:${k.product}${k.tools ? ':tools' : ''}${k.followUp ? `|${keyText(k.followUp)}` : ''}`
-        : `o:${k.company}:${k.toolType}|${keyText(k.followUp)}`;
+        : `o:${k.company}|${keyText(k.followUp)}`;
       const name = r => {
         if (r.switches) for (const w of r.switches) { w.name = names.get(w.company); w.followUp = keyText(w.followUp); }
         for (const a of r.search.accepted) a.key = keyText(a.key);
@@ -453,8 +443,8 @@ const EmployeePlanner = (() => {
     notPlannable: 'The company cannot be planned on the good.' };
   /* Company `companyId` re-tooled where it stands onto `product`, as Top
    * Products tries it, and projected like `evaluate`: its employees read
-   * their saved days on the good, capped, and held tools that don't fit
-   * the good come off (`spares`: their ids). With `arrangement`, that
+   * their saved days on the good, capped; held tools stay on. With
+   * `arrangement`, that
    * arrangement is projected instead of the roster as it stands.
    * `switches` as singleSwitches takes them. `company` is the company
    * re-tooled (`retool`). */
@@ -468,7 +458,7 @@ const EmployeePlanner = (() => {
       if (errors.length) return { valid: false, errors };
       const r = api().evaluateRetooled(h, { company: place, product, switches: sw.input, arrangement });
       if (r.problem) return { valid: false, errors: [RETOOL_TEXT[r.problem]] };
-      return { valid: true, ...r.totals, company: sw.retool(snapshot.companies[place], product), spares: r.spares,
+      return { valid: true, ...r.totals, company: sw.retool(snapshot.companies[place], product),
         warnings: riskWarnings(snapshot, r.totals.employees, h), coverage: coverage(snapshot) };
     });
   }
@@ -644,9 +634,9 @@ const EmployeePlanner = (() => {
     return { employee, arms, skipped: Array.from(career.skipped()), seed, start, count, rules, horizon, career };
   }
 
-  const EP = { careerOptions, returnsTool, evaluate, withExclusions, switchContext, recommend, recommendWith, outputOnlySearch, priceSets, retool, singleSwitches, evaluateRetooled, cardSession, retentionSession, keepSession, CARD_PLAN_CAP };
+  const EP = { careerOptions, evaluate, withExclusions, switchContext, recommend, recommendWith, outputOnlySearch, priceSets, retool, singleSwitches, evaluateRetooled, cardSession, retentionSession, keepSession, CARD_PLAN_CAP };
   // The module's tables, read once it is ready.
-  for (const k of ['CHURN', 'TOOL_TYPES', 'SPECIALIZATION', 'CHANGE_ITEM_COST', 'SPIKE_RATIO']) Object.defineProperty(EP, k, { enumerable: true, get: () => MODEL[k] });
+  for (const k of ['CHURN', 'SPECIALIZATION', 'CHANGE_ITEM_COST', 'SPIKE_RATIO']) Object.defineProperty(EP, k, { enumerable: true, get: () => MODEL[k] });
   return EP;
 })();
 if (typeof module !== 'undefined') module.exports = EmployeePlanner;

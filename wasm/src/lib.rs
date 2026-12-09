@@ -507,24 +507,11 @@ pub fn game_margins(
     Js::new(&OrderedMap(margins))
 }
 
-/// The tool types in index order, as `{ type: [goods] }`.
-pub struct ToolTypes;
-
-impl Serialize for ToolTypes {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let mut map = serializer.serialize_map(Some(pricing::TOOL_TYPES.len()))?;
-        for (tool_type, goods) in pricing::TOOL_TYPES {
-            map.serialize_entry(tool_type, goods)?;
-        }
-        map.end()
-    }
-}
-
-/// `TOOL_TYPES`.
-#[wasm_bindgen(js_name = toolTypes)]
-pub fn tool_types() -> Result<Js<ToolTypes>, JsValue> {
-    Js::new(&ToolTypes)
+/// `toolTypeOfCode`: a tool's type from its item code (`sickle3`), or
+/// undefined for an item that isn't a tool.
+#[wasm_bindgen(js_name = toolTypeOfCode)]
+pub fn tool_type_of_item_code(code: &str) -> Option<String> {
+    pricing::tool_type_of_code(code).map(String::from)
 }
 
 /// Luck or Management as the odds read them: one that isn't a finite

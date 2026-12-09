@@ -27,21 +27,23 @@ const EmployeeModel = (() => {
   const tag = (worker ? new URL(self.location.href).searchParams.get('model') : script?.match(/[?&]v=([\w.-]+)/)?.[1]) || '';
   const glue = typeof wasm_bindgen === 'undefined' ? null : wasm_bindgen;
 
+  // A tool's type from its item code (`sickle3`), or undefined for an item
+  // that isn't a tool: the module reads the code.
+  const toolTypeOfCode = code => typeof code === 'string' ? glue.toolTypeOfCode(code) : undefined;
   const freeze = v => {
     if (v && typeof v === 'object' && !Object.isFrozen(v)) { Object.values(v).forEach(freeze); Object.freeze(v); }
     return v;
   };
 
-  // `api` is the module's exports: the facades (js/employee-core.js,
-  // employee-planner.js) and the UI call it directly where no input needs
+  // `api` is the module's exports: the facades (EmployeeCore,
+  // EmployeePlanner) and the UI call it directly where no input needs
   // shaping. TABLES holds the other init-time tables (the defaults);
-  // CHURN the planner's minimum gain, TOOL_TYPES each tool type's goods,
-  // SPECIALIZATION how saved specialisation reads ({ percentPerDay,
+  // CHURN the planner's minimum gain, SPECIALIZATION how saved specialisation reads ({ percentPerDay,
   // maxPercent }), CHANGE_ITEM_COST a product switch's concrete,
   // SPIKE_RATIO a live margin's spike over the game's, MAX_REROLLS the
   // career simulation's Reroll cap.
   const model = { tag, ready: null, version: null, CFG: null, TRAIT_RULES: null, EXCLUSIVE: null, NUMERIC_CARDS: null, TABLES: null,
-    CHURN: null, TOOL_TYPES: null, SPECIALIZATION: null, CHANGE_ITEM_COST: null, SPIKE_RATIO: null, MAX_REROLLS: null, Snapshot: null, api: null };
+    CHURN: null, toolTypeOfCode, SPECIALIZATION: null, CHANGE_ITEM_COST: null, SPIKE_RATIO: null, MAX_REROLLS: null, Snapshot: null, api: null };
 
   // The game constants. traitProductionPaid is the module's switch for the
   // paid rule (off, as the game has it): setting it turns the rule on.
@@ -68,7 +70,6 @@ const EmployeeModel = (() => {
       NUMERIC_CARDS: freeze(glue.numericCards()),
       TABLES: freeze(glue.tables()),
       CHURN: freeze(planner.churn),
-      TOOL_TYPES: freeze(glue.toolTypes()),
       SPECIALIZATION: freeze(planner.specialization),
       CHANGE_ITEM_COST: planner.changeItemCost,
       SPIKE_RATIO: planner.spikeRatio,

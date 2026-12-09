@@ -16,7 +16,7 @@
 //! are the same: settling a span only shortens it past retirement), the
 //! saved days of a re-tooled company's members, the margin and the switch
 //! cost, numbers by their bits. A candidate's key (`CandidateKey`) is the
-//! change by places and tool classes (tools of one class are
+//! change by places and tool classes (tools of one bonus and hours are
 //! interchangeable). Employees, companies and tools go in snapshot order,
 //! and ties break on it: the earlier candidate, tool or employee.
 //!
@@ -59,7 +59,16 @@ fn id_text(x: u32) -> Rc<str> {
     string(x).unwrap_or_else(|| "undefined".into())
 }
 
-/// `TOOL_OF[product]`, interned; 0 when the good takes no tool.
+/// Free tools in the order they are handed out: the highest bonus first,
+/// then the most hours left, then the earlier tool.
+pub fn sort_best_tool_first(tools: &mut [usize], all: &[PlanTool]) {
+    sort_places(tools, &|a, b| {
+        let (x, y) = (&all[a], &all[b]);
+        y.bonus.total_cmp(&x.bonus).then(y.hours.total_cmp(&x.hours)).then(a.cmp(&b))
+    });
+}
+
+/// The tool type a good takes, interned; 0 for no good.
 pub fn tool_type_id(product: u32) -> u32 {
     string(product).and_then(|p| crate::pricing::tool_type_of(&p)).map_or(0, intern)
 }
@@ -73,7 +82,8 @@ pub enum Holder {
     Missing,
 }
 
-/// A tool: id (text and key word), type (interned, 0 undefined), bonus,
+/// A tool: id (text and key word), type (interned, 0 undefined; every
+/// tool is a hammer, which fits every good that takes a tool), bonus,
 /// hours, holder, and its class (`Plan::class_tools`).
 #[derive(Clone)]
 pub struct PlanTool {
@@ -139,7 +149,7 @@ pub struct Plan {
     pub tools: Vec<PlanTool>,
     /// Real tools (synthetic ones for bounds come after).
     pub tool_count: usize,
-    /// Per class (tools of one type, bonus and hours), its first tool.
+    /// Per class (tools of one bonus and hours), its first tool.
     class_tools: Vec<usize>,
     /// How many employees each place has now.
     current_size: Vec<f64>,
@@ -177,8 +187,8 @@ impl Plan {
             .map(|(i, t)| {
                 let same = |u: &usize| {
                     let u = &s.tools[*u].tool;
-                    (u.tool_type, u.bonus.to_bits(), u.hours.to_bits())
-                        == (t.tool.tool_type, t.tool.bonus.to_bits(), t.tool.hours.to_bits())
+                    (u.bonus.to_bits(), u.hours.to_bits())
+                        == (t.tool.bonus.to_bits(), t.tool.hours.to_bits())
                 };
                 let class = class_tools.iter().position(same).unwrap_or_else(|| {
                     class_tools.push(i);
@@ -521,9 +531,9 @@ impl Env {
         &self.plan.companies[self.company_at[slot]]
     }
 
-    /// `compatible(tool, company)`.
-    pub fn compatible(&self, tool: usize, company: usize) -> bool {
-        self.plan.companies[company].record.tool_type == self.plan.tools[tool].tool_type
+    /// Whether `company`'s good takes a tool: then any tool counts there.
+    pub fn takes_tool(&self, company: usize) -> bool {
+        self.plan.companies[company].record.tool_type != 0
     }
 
     /// The tool timelines of `groups`, by group and member, with `spares` as
@@ -550,7 +560,7 @@ impl Env {
             }
             let needs = needs_of(plan, company_at, cache, m.employee, company);
             Some(Need {
-                tool_type: c.record.tool_type,
+                takes_tool: c.record.tool_type != 0,
                 retire: needs.retirement,
                 worth: needs.output_per_margin * c.record.margin,
                 extra: needs.tool_trait_bonus,
@@ -570,7 +580,7 @@ impl Env {
     /// `key`'s words, written into `words`, and the length of its class.
     pub fn key_words(&self, company: usize, members: &[PlanMember], words: &mut Vec<u64>) -> usize {
         // Words that mark a Specialist, a raw or product trait, a tool that
-        // fits or doesn't, and a member's end.
+        // counts or doesn't (on a good that takes none), and a member's end.
         const S: u64 = 1;
         const R: u64 = 2;
         const P: u64 = 3;
@@ -600,18 +610,10 @@ impl Env {
                         _ => {}
                     }
                 }
-                let mark = |t: usize| if self.compatible(t, company) { PLUS } else { MINUS };
+                let mark = if self.takes_tool(company) { PLUS } else { MINUS };
                 match &m.line {
-                    Some(line) => {
-                        for x in line.iter() {
-                            words.push(mark(x.tool))
-                        }
-                    }
-                    None => {
-                        if let Some(t) = m.tool {
-                            words.push(mark(t))
-                        }
-                    }
+                    Some(line) => words.extend(line.iter().map(|_| mark)),
+                    None => words.extend(m.tool.map(|_| mark)),
                 }
                 words.push(END);
             }
@@ -1183,11 +1185,11 @@ enum CandidateKey {
     /// tools for the bare (`equip`), or with a follow-up.
     Product { company: usize, product: u32, equip: bool, follow_up: Option<Rc<CandidateKey>> },
     /// A switch's follow-up made without the switch.
-    Alone { company: usize, tool_type: u32, follow_up: Rc<CandidateKey> },
+    Alone { company: usize, follow_up: Rc<CandidateKey> },
 }
 
-/// A swap's tools: each keeps theirs where it fits, each takes the other's,
-/// or one takes a free tool of a class.
+/// A swap's tools: each keeps theirs, each takes the other's, or one takes
+/// a free tool of a class.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum SwapTools {
     Keep,
@@ -1270,12 +1272,6 @@ struct CompanyDependency {
     key: Option<Key>,
 }
 
-/// A remembered score's dependency: a tool type's signature when it was taken.
-struct TypeDependency {
-    tool_type: u32,
-    signature: Option<Rc<[u32]>>,
-}
-
 struct MemoEntry {
     gain: Option<f64>,
     exposure: f64,
@@ -1285,15 +1281,16 @@ struct MemoEntry {
     scored_company: Option<Rc<ScoredCompany>>,
     own_gain: Option<LiveAndGame>,
     companies: Vec<CompanyDependency>,
-    types: Vec<TypeDependency>,
+    /// The tool signature when it was taken, if the score read the tools.
+    tools: Option<Rc<[u32]>>,
 }
 
-/// What the last score read: companies and tool types (what it depends
-/// on) and the re-tooled company.
+/// What the last score read: companies and whether tools (what it depends
+/// on), and the re-tooled company.
 #[derive(Default)]
 struct Reads {
     companies: Vec<usize>,
-    types: Vec<u32>,
+    tools: bool,
     scored_company: Option<Rc<ScoredCompany>>,
     own_gain: Option<LiveAndGame>,
 }
@@ -1397,7 +1394,6 @@ pub struct Report {
     spike: bool,
     ratio: Option<f64>,
     ramp: Vec<Ramp>,
-    tools_off: Vec<usize>,
     traits: Vec<TraitShift>,
     moves: Vec<usize>,
     follow_up: Option<Rc<CandidateKey>>,
@@ -1488,12 +1484,6 @@ impl RecommendInput {
             follow_ups: flag(&self.follow_ups, true),
         }
     }
-}
-
-/// The tools of a type, in snapshot order.
-struct ToolsOfType {
-    tool_type: u32,
-    tools: Vec<usize>,
 }
 
 /// A bound taken earlier: the companies' versions then, and the live and
@@ -1596,8 +1586,7 @@ struct EstimateBuffers {
     key: Vec<usize>,
 }
 
-/// The most a follow-up added in a round to switching a place to a tool
-/// type.
+/// The most a follow-up added in a round to switching a place.
 #[derive(Clone, Copy)]
 struct Ripple {
     round: u32,
@@ -1616,8 +1605,6 @@ pub struct Search {
     manual: Vec<usize>,
     /// Their classes (`Plan::class_tools`), in order.
     classes: Vec<usize>,
-    /// A tool of each class.
-    class_sample: FastMap<usize, usize>,
     holder: Vec<Option<usize>>,
     /// Per place: the employees there.
     roster: Vec<Vec<usize>>,
@@ -1628,13 +1615,15 @@ pub struct Search {
     money: Vec<f64>,
     game_value: Vec<f64>,
     versions: Vec<u64>,
-    /// Per place: the tool type of its good (`toolTypeOf`; 0 unplanned),
-    /// the types its members hold and the members.
-    tool_types: Vec<u32>,
-    held_types: Vec<Vec<u32>>,
+    /// Per place: whether it is planned and its good takes a tool, whether
+    /// a member holds one, and the members.
+    takes_tool: Vec<bool>,
+    holds_tool: Vec<bool>,
     current_members: Vec<Vec<PlanMember>>,
-    tools_of_type: Vec<ToolsOfType>,
-    type_signatures: FastMap<u32, Rc<[u32]>>,
+    /// The planned places that take or hold a tool, then each tool's
+    /// holder (0 for none, else employee + 1): what hand-offs read. Empty
+    /// without tools.
+    tool_signature: Rc<[u32]>,
     baseline: Totals,
     floor: f64,
     steps: Vec<Step>,
@@ -1657,10 +1646,25 @@ pub struct Search {
     game_gain: f64,
     switch_production_points: f64,
     memo: FastMap<(bool, CandidateKey), MemoEntry>,
+    /// Per place: how often its members or their tools changed.
+    composition: Vec<u64>,
+    /// Whether the next round scores every change in full.
+    full: bool,
+    /// Per tool, its price this round (`price_of`, `freed_price`): NaN
+    /// until asked.
+    prices: Vec<f64>,
+    /// Per place: its value with its members' own tools alone
+    /// (`own_tools_value`) and its composition then.
+    own_values: Vec<Option<(u64, f64)>>,
+    /// Per change: `screen_local`'s value and the places it touches, with
+    /// their compositions then.
+    screen_values: FastMap<CandidateKey, (Vec<(usize, u64)>, Option<f64>)>,
     reads: Reads,
-    best_bonus: FastMap<u32, f64>,
+    /// The best bonus of a tool with hours left, if any.
+    best_bonus: Option<f64>,
     full_tools: FastMap<u32, usize>,
-    ripple: FastMap<(usize, u32), Ripple>,
+    /// By place.
+    ripple: FastMap<usize, Ripple>,
     /// By record, good and members (`best_value`).
     best_values: FastMap<Box<[usize]>, Option<LiveAndGame>>,
     /// Buffers reused from candidate to candidate: `estimate`'s, and the
@@ -1688,6 +1692,13 @@ pub struct Search {
 
 const NONE_TYPE: &str = "none";
 
+/// The changes a screened round scores in full (`Search::step`): a
+/// sixteenth of those it screens, at least `SCREEN_MIN` and at most
+/// `SCREEN_MAX`.
+const SCREEN_SHARE: usize = 16;
+const SCREEN_MIN: usize = 20;
+const SCREEN_MAX: usize = 60;
+
 impl Search {
     pub fn new(plan: Plan, switches: Option<SwitchContext>, options: Options) -> Search {
         let mut env = Env::new(plan);
@@ -1712,13 +1723,11 @@ impl Search {
             })
             .collect();
         let mut classes: Vec<usize> = Vec::new();
-        let mut class_sample = FastMap::default();
         for &t in &manual {
             let k = plan.tools[t].class;
             if !classes.contains(&k) {
                 classes.push(k);
             }
-            class_sample.insert(k, t);
         }
         sort_places(&mut classes, &by_place);
         let mut holder = vec![None; plan.tool_count];
@@ -1734,23 +1743,14 @@ impl Search {
                 roster[c].push(e);
             }
         }
-        let tool_types = (0..company_count)
-            .map(|s| if env.is_planned[s] { plan.companies[s].tool_type_of() } else { 0 })
-            .collect();
-        let mut tools_of_type: Vec<ToolsOfType> = Vec::new();
-        for t in 0..plan.tool_count {
-            let tool_type = plan.tools[t].tool_type;
-            match tools_of_type.iter_mut().find(|x| x.tool_type == tool_type) {
-                Some(x) => x.tools.push(t),
-                None => tools_of_type.push(ToolsOfType { tool_type, tools: vec![t] }),
-            }
-        }
-        let mut best_bonus: FastMap<u32, f64> = FastMap::default();
-        for t in &plan.tools {
-            if t.hours > 0.0 && !best_bonus.get(&t.tool_type).is_some_and(|&b| t.bonus <= b) {
-                best_bonus.insert(t.tool_type, t.bonus);
-            }
-        }
+        let takes_tool =
+            (0..company_count).map(|s| env.is_planned[s] && env.takes_tool(s)).collect();
+        let best_bonus = plan
+            .tools
+            .iter()
+            .filter(|t| t.hours > 0.0)
+            .map(|t| t.bonus)
+            .fold(None, |b: Option<f64>, x| Some(b.map_or(x, |b| if x <= b { b } else { x })));
         let horizon_days = plan.hours.unwrap_or(plan.days * 24.0) / 24.0;
         let max_rounds = (2 * people.len()
             + manual.len()
@@ -1770,7 +1770,6 @@ impl Search {
             assignment,
             manual,
             classes,
-            class_sample,
             holder,
             roster,
             keys: vec![None; company_count],
@@ -1778,11 +1777,10 @@ impl Search {
             money: vec![0.0; company_count],
             game_value: vec![0.0; company_count],
             versions: vec![0; company_count],
-            tool_types,
-            held_types: vec![Vec::new(); company_count],
+            takes_tool,
+            holds_tool: vec![false; company_count],
             current_members: vec![Vec::new(); company_count],
-            tools_of_type,
-            type_signatures: FastMap::default(),
+            tool_signature: Rc::default(),
             baseline: Totals {
                 value: 0.0,
                 daily: Vec::new(),
@@ -1807,6 +1805,11 @@ impl Search {
             game_gain: 0.0,
             switch_production_points: 0.0,
             memo: FastMap::default(),
+            composition: vec![0; company_count],
+            full: false,
+            prices: Vec::new(),
+            own_values: vec![None; company_count],
+            screen_values: FastMap::default(),
             reads: Reads::default(),
             best_bonus,
             full_tools: FastMap::default(),
@@ -1853,8 +1856,9 @@ impl Search {
             .copied()
             .find(|&t| self.env.plan.tools[t].class == k && self.holder[t].is_none())
     }
-    fn compatible_tool(&self, tool: Option<usize>, company: usize) -> Option<usize> {
-        tool.filter(|&t| self.env.compatible(t, company))
+    /// `tool` where `company`'s good takes one, else none.
+    fn tool_at(&self, tool: Option<usize>, company: usize) -> Option<usize> {
+        tool.filter(|_| self.env.takes_tool(company))
     }
     /// The place of a planned employee's company: everyone planned has one.
     fn place_of(&self, e: usize) -> usize {
@@ -1881,32 +1885,23 @@ impl Search {
         }
         for g in groups {
             let slot = self.env.plan.companies[g.company].slot;
-            let mut types: Vec<u32> = Vec::new();
-            for m in &g.members {
-                if let Some(t) = m.tool {
-                    let ty = self.env.plan.tools[t].tool_type;
-                    if !types.contains(&ty) {
-                        types.push(ty);
-                    }
-                }
-            }
-            self.held_types[slot] = types;
+            self.holds_tool[slot] = g.members.iter().any(|m| m.tool.is_some());
             self.current_members[slot] = g.members;
         }
-        for of_type in &self.tools_of_type {
-            let ty = of_type.tool_type;
+        if self.env.plan.tool_count > 0 {
             let mut signature: Vec<u32> = self
                 .env
                 .planned
                 .iter()
                 .copied()
-                .filter(|&c| self.tool_types[c] == ty || self.held_types[c].contains(&ty))
+                .filter(|&c| self.takes_tool[c] || self.holds_tool[c])
                 .map(|c| c as u32)
                 .collect();
             signature.push(u32::MAX);
-            signature
-                .extend(of_type.tools.iter().map(|&t| self.holder[t].map_or(0, |e| e as u32 + 1)));
-            self.type_signatures.insert(ty, signature.into());
+            signature.extend(
+                (0..self.env.plan.tool_count).map(|t| self.holder[t].map_or(0, |e| e as u32 + 1)),
+            );
+            self.tool_signature = signature.into();
         }
     }
 
@@ -1930,46 +1925,62 @@ impl Search {
             * if company.switched_age < churn::RECENT_HOURS { churn::RECENT_FACTOR } else { 1.0 }
     }
 
-    /// The best free tool class of each type.
-    fn best_spare_classes(&self) -> Vec<usize> {
+    /// The class of the best free tool (the highest bonus, then the most
+    /// hours, then the first), if any.
+    fn best_spare_class(&self) -> Option<usize> {
         let tools = &self.env.plan.tools;
-        // (tool type, its best free tool), types in the order they come up.
-        let mut best: Vec<(u32, usize)> = Vec::new();
+        let mut best: Option<usize> = None;
         for &t in &self.manual {
             if self.holder[t].is_some() {
                 continue;
             }
             let x = &tools[t];
-            match best.iter_mut().find(|(tool_type, _)| *tool_type == x.tool_type) {
-                None => best.push((x.tool_type, t)),
-                Some((_, b)) => {
-                    let y = &tools[*b];
-                    if x.bonus > y.bonus
-                        || x.bonus == y.bonus && (x.hours > y.hours || x.hours == y.hours && t < *b)
-                    {
-                        *b = t;
-                    }
-                }
+            if best.is_none_or(|b| {
+                let y = &tools[b];
+                x.bonus > y.bonus || x.bonus == y.bonus && x.hours > y.hours
+            }) {
+                best = Some(t);
             }
         }
-        let mut out: Vec<usize> = best.iter().map(|&(_, b)| tools[b].class).collect();
-        sort_places(&mut out, &by_place);
-        out
+        best.map(|b| tools[b].class)
     }
 
-    /// The candidates to weigh. `only_to`: only moves into that company; `best`:
-    /// moves and swaps are offered the best free tool of each type only.
+    /// Whether a tool of class `k` beats `tool` (a higher bonus, or as high
+    /// with more hours), or there is none.
+    fn improves(&self, k: usize, tool: Option<usize>) -> bool {
+        let plan = &self.env.plan;
+        let x = &plan.tools[plan.class_tools[k]];
+        tool.is_none_or(|t| {
+            let y = &plan.tools[t];
+            x.bonus > y.bonus || x.bonus == y.bonus && x.hours > y.hours
+        })
+    }
+
+    /// Whether a tool earns more in company `there` than in `here`: a
+    /// higher margin, or `here` can't use one (its good takes none, or it
+    /// isn't working).
+    fn earns_more(&self, here: usize, there: usize) -> bool {
+        let (a, b) =
+            (&self.env.plan.companies[here].record, &self.env.plan.companies[there].record);
+        !self.env.takes_tool(here) || a.disabled || a.margin < b.margin
+    }
+
+    /// The candidates to weigh. `only_to`: only moves into that company.
+    /// Any tool fits anywhere, so tools are offered only to someone they
+    /// improve on: taking one where they work with each better free class
+    /// (or from each holder of a better class with none free), and moves
+    /// with the best free tool only. A swap hands it only to someone moving
+    /// where a tool earns more: elsewhere taking it first and swapping after
+    /// gets there in two steps.
     fn candidates_for(
         &self,
         e: usize,
         partners: &[usize],
         only_to: Option<usize>,
-        best: bool,
     ) -> Vec<Candidate> {
-        let offered = if best { self.best_spare_classes() } else { self.classes.clone() };
+        let offered = self.best_spare_class();
         let (here_slot, own_tool) = (self.place_of(e), self.assignment[e].tool);
         let here = self.env.company_at[here_slot];
-        let own_class = self.class_of(own_tool);
         let mut out = Vec::new();
         let mut add = |changes: Vec<Change>, key: CandidateKey, step: Option<Step>| {
             out.push(Candidate::new(Rc::new(changes), key, step.map(|x| Rc::from([x]))))
@@ -1982,8 +1993,10 @@ impl Search {
             );
         }
         if only_to.is_none() {
+            // Only a better tool than their own: one that isn't is no use to
+            // them, and between two holders the other side offers the trade.
             for &k in &self.classes {
-                if Some(k) == own_class || !self.env.compatible(self.class_sample[&k], here) {
+                if !self.improves(k, own_tool) || !self.env.takes_tool(here) {
                     continue;
                 }
                 if let Some(unit) = self.free_unit(k) {
@@ -2008,7 +2021,7 @@ impl Search {
                             Change {
                                 employee: other,
                                 company: self.env.plan.companies[there].slot,
-                                tool: self.compatible_tool(own_tool, there),
+                                tool: self.tool_at(own_tool, there),
                             },
                         ],
                         CandidateKey::Tool { employee: e, class: Some(k), from: Some(other) },
@@ -2031,24 +2044,21 @@ impl Search {
                 continue;
             }
             let step = Step::Move { employee: e, to: cs };
-            let keep = self.compatible_tool(own_tool, c);
+            let keep = self.tool_at(own_tool, c);
             add(
                 vec![Change { employee: e, company: cs, tool: keep }],
                 CandidateKey::Move { employee: e, company: cs, class: self.class_of(keep) },
                 Some(step.clone()),
             );
-            for &k in &offered {
-                if !self.env.compatible(self.class_sample[&k], c) {
-                    continue;
-                }
-                let unit = if own_class == Some(k) { None } else { self.free_unit(k) };
-                if let Some(unit) = unit {
-                    add(
-                        vec![Change { employee: e, company: cs, tool: Some(unit) }],
-                        CandidateKey::Move { employee: e, company: cs, class: Some(k) },
-                        Some(step.clone()),
-                    );
-                }
+            if let Some(k) =
+                offered.filter(|&k| self.improves(k, own_tool) && self.env.takes_tool(c))
+                && let Some(unit) = self.free_unit(k)
+            {
+                add(
+                    vec![Change { employee: e, company: cs, tool: Some(unit) }],
+                    CandidateKey::Move { employee: e, company: cs, class: Some(k) },
+                    Some(step.clone()),
+                );
             }
         }
         if only_to.is_some() {
@@ -2070,13 +2080,9 @@ impl Search {
                     Change {
                         employee: e,
                         company: there_slot,
-                        tool: self.compatible_tool(own_tool, there),
+                        tool: self.tool_at(own_tool, there),
                     },
-                    Change {
-                        employee: f,
-                        company: here_slot,
-                        tool: self.compatible_tool(theirs, here),
-                    },
+                    Change { employee: f, company: here_slot, tool: self.tool_at(theirs, here) },
                 ],
                 swap(SwapTools::Keep),
                 Some(step.clone()),
@@ -2087,43 +2093,48 @@ impl Search {
                         Change {
                             employee: e,
                             company: there_slot,
-                            tool: self.compatible_tool(theirs, there),
+                            tool: self.tool_at(theirs, there),
                         },
                         Change {
                             employee: f,
                             company: here_slot,
-                            tool: self.compatible_tool(own_tool, here),
+                            tool: self.tool_at(own_tool, here),
                         },
                     ],
                     swap(SwapTools::Stay),
                     Some(step.clone()),
                 );
             }
-            for &k in &offered {
-                let Some(unit) = self.free_unit(k) else {
-                    continue;
-                };
-                if self.env.compatible(unit, there) {
+            if let Some(k) = offered
+                && let Some(unit) = self.free_unit(k)
+            {
+                if self.env.takes_tool(there)
+                    && self.improves(k, own_tool)
+                    && self.earns_more(here, there)
+                {
                     add(
                         vec![
                             Change { employee: e, company: there_slot, tool: Some(unit) },
                             Change {
                                 employee: f,
                                 company: here_slot,
-                                tool: self.compatible_tool(theirs, here),
+                                tool: self.tool_at(theirs, here),
                             },
                         ],
                         swap(SwapTools::Give { employee: e, class: k }),
                         Some(step.clone()),
                     );
                 }
-                if self.env.compatible(unit, here) {
+                if self.env.takes_tool(here)
+                    && self.improves(k, theirs)
+                    && self.earns_more(there, here)
+                {
                     add(
                         vec![
                             Change {
                                 employee: e,
                                 company: there_slot,
-                                tool: self.compatible_tool(own_tool, there),
+                                tool: self.tool_at(own_tool, there),
                             },
                             Change { employee: f, company: here_slot, tool: Some(unit) },
                         ],
@@ -2136,19 +2147,11 @@ impl Search {
         out
     }
 
-    /// The planner's own changes that touch place `slot` once
-    /// it is re-tooled as `next` with `drops` made, on that state, undone after.
-    fn follow_ups(&mut self, slot: usize, next: usize, drops: &[Change]) -> Vec<Candidate> {
+    /// The planner's own changes that touch place `slot` once it is
+    /// re-tooled as `next`, on that state, undone after.
+    fn follow_ups(&mut self, slot: usize, next: usize) -> Vec<Candidate> {
         let was = self.env.company_at[slot];
-        let before: Vec<(usize, Placement)> =
-            drops.iter().map(|d| (d.employee, self.assignment[d.employee])).collect();
         self.env.company_at[slot] = next;
-        for &Change { employee: e, company, tool } in drops {
-            if let Some(t) = self.assignment[e].tool {
-                self.holder[t] = None;
-            }
-            self.assignment[e] = Placement { company: Some(company), tool };
-        }
         let partners: Vec<usize> = self
             .people
             .iter()
@@ -2157,16 +2160,10 @@ impl Search {
             .collect();
         let mut out = Vec::new();
         for e in self.roster[slot].clone() {
-            out.extend(self.candidates_for(e, &partners, None, /* best */ true));
+            out.extend(self.candidates_for(e, &partners, None));
         }
         for &f in &partners {
-            out.extend(self.candidates_for(f, &[], Some(slot), /* best */ true));
-        }
-        for (e, placement) in before {
-            self.assignment[e] = placement;
-            if let Some(t) = placement.tool {
-                self.holder[t] = Some(e);
-            }
+            out.extend(self.candidates_for(f, &[], Some(slot)));
         }
         self.env.company_at[slot] = was;
         out
@@ -2180,13 +2177,10 @@ impl Search {
             .map(|&change| {
                 let there = self.env.company_at[change.company];
                 let own = self.assignment[change.employee].tool;
-                if change.tool.is_some_and(|t| self.env.compatible(t, there)) {
+                if change.tool.is_some() && self.env.takes_tool(there) {
                     return change;
                 }
-                Change {
-                    tool: own.filter(|&o| !used.contains(&o) && self.env.compatible(o, there)),
-                    ..change
-                }
+                Change { tool: self.tool_at(own.filter(|o| !used.contains(o)), there), ..change }
             })
             .collect()
     }
@@ -2224,122 +2218,86 @@ impl Search {
             let products = self.switches.as_ref().map_or_else(Vec::new, |switches| {
                 switches.products(self.env.plan.companies[c].record.product)
             });
-            // The goods by the tool type they take, types in the order they come up.
-            let mut by_type: Vec<(u32, Vec<u32>)> = Vec::new();
+            // Held tools stay on through a switch: the bare get free tools,
+            // the best to the most productive.
+            let plan = &self.env.plan;
+            let mut bare: Vec<usize> =
+                ids.iter().copied().filter(|&id| self.assignment[id].tool.is_none()).collect();
+            sort_places(&mut bare, &|a, b| {
+                (plan.people[b].production).total_cmp(&plan.people[a].production).then(a.cmp(&b))
+            });
+            let mut free: Vec<usize> =
+                self.manual.iter().copied().filter(|&t| self.holder[t].is_none()).collect();
+            sort_best_tool_first(&mut free, &plan.tools);
+            let equip: Vec<Change> = bare
+                .iter()
+                .zip(&free)
+                .map(|(&id, &t)| Change { employee: id, company: cs, tool: Some(t) })
+                .collect();
+            let mut after = Vec::new();
             for product in products {
-                let ty = tool_type_id(product);
-                match by_type.iter_mut().find(|(t, _)| *t == ty) {
-                    Some((_, goods)) => goods.push(product),
-                    None => by_type.push((ty, vec![product])),
-                }
+                let next =
+                    if product == home_product { Some(home) } else { self.variant(home, product) };
+                after.extend(next);
             }
             let (mut alone, mut follow) = (Vec::new(), Vec::new());
-            for (ty, goods) in by_type {
-                let fits = |t: usize| self.env.plan.tools[t].tool_type == ty;
-                let drops: Vec<Change> = ids
-                    .iter()
-                    .filter(|&&id| self.assignment[id].tool.is_some_and(|t| !fits(t)))
-                    .map(|&id| Change { employee: id, company: cs, tool: None })
-                    .collect();
-                let mut bare: Vec<usize> = ids
-                    .iter()
-                    .copied()
-                    .filter(|&id| {
-                        self.assignment[id].tool.is_none() || drops.iter().any(|d| d.employee == id)
-                    })
-                    .collect();
-                let plan = &self.env.plan;
-                sort_places(&mut bare, &|a, b| {
-                    (plan.people[b].production)
-                        .total_cmp(&plan.people[a].production)
-                        .then(a.cmp(&b))
-                });
-                let mut free: Vec<usize> = self
-                    .manual
-                    .iter()
-                    .copied()
-                    .filter(|&t| self.holder[t].is_none() && fits(t))
-                    .collect();
-                sort_places(&mut free, &|a, b| {
-                    let (x, y) = (&plan.tools[a], &plan.tools[b]);
-                    y.bonus.total_cmp(&x.bonus).then(y.hours.total_cmp(&x.hours)).then(a.cmp(&b))
-                });
-                let equip: Vec<Change> = bare
-                    .iter()
-                    .zip(&free)
-                    .map(|(&id, &t)| Change { employee: id, company: cs, tool: Some(t) })
-                    .collect();
-                let mut after = Vec::new();
-                for &product in &goods {
-                    let next = if product == home_product {
-                        Some(home)
-                    } else {
-                        self.variant(home, product)
-                    };
-                    after.extend(next);
-                }
-                if after.is_empty() {
-                    continue;
-                }
-                // Per good: the company on it and the good.
-                let each: Vec<(usize, u32)> = after
-                    .iter()
-                    .map(|&next| (next, self.env.plan.companies[next].record.product))
-                    .collect();
-                let add_variants =
-                    |list: &mut Vec<Candidate>,
-                     changes: Rc<Vec<Change>>,
-                     equip: bool,
-                     then: &[Step],
-                     follow: Option<(Rc<CandidateKey>, Rc<Unswitched>)>| {
-                        let mut first: Option<Rc<RefCell<CandidateState>>> = None;
-                        let then: Option<Rc<[Step]>> = (!then.is_empty()).then(|| then.into());
-                        for &(next, product) in &each {
-                            let key = CandidateKey::Product {
-                                company: cs,
-                                product,
-                                equip,
-                                follow_up: follow.as_ref().map(|(f, _)| f.clone()),
-                            };
-                            let mut c = Candidate::new(changes.clone(), key, then.clone());
-                            c.retool = Some(Retool { slot: cs, company: next });
-                            c.sibling_state = first.clone();
-                            if let Some((follow_up, alone)) = &follow {
-                                c.follow_up = Some(follow_up.clone());
-                                c.alone = Some(alone.clone());
-                            }
-                            if first.is_none() {
-                                let state = Rc::default();
-                                c.state = Some(Rc::clone(&state));
-                                first = Some(state);
-                            }
-                            list.push(c);
+            if after.is_empty() {
+                lists.push(alone);
+                continue;
+            }
+            // Per good: the company on it and the good.
+            let each: Vec<(usize, u32)> = after
+                .iter()
+                .map(|&next| (next, self.env.plan.companies[next].record.product))
+                .collect();
+            let add_variants =
+                |list: &mut Vec<Candidate>,
+                 changes: Rc<Vec<Change>>,
+                 equip: bool,
+                 then: &[Step],
+                 follow: Option<(Rc<CandidateKey>, Rc<Unswitched>)>| {
+                    let mut first: Option<Rc<RefCell<CandidateState>>> = None;
+                    let then: Option<Rc<[Step]>> = (!then.is_empty()).then(|| then.into());
+                    for &(next, product) in &each {
+                        let key = CandidateKey::Product {
+                            company: cs,
+                            product,
+                            equip,
+                            follow_up: follow.as_ref().map(|(f, _)| f.clone()),
+                        };
+                        let mut c = Candidate::new(changes.clone(), key, then.clone());
+                        c.retool = Some(Retool { slot: cs, company: next });
+                        c.sibling_state = first.clone();
+                        if let Some((follow_up, alone)) = &follow {
+                            c.follow_up = Some(follow_up.clone());
+                            c.alone = Some(alone.clone());
                         }
-                    };
-                let drops_rc = Rc::new(drops.clone());
-                add_variants(&mut alone, drops_rc, false, &[], None);
-                if !equip.is_empty() {
-                    add_variants(&mut alone, Rc::new(merge(&drops, &equip)), true, &[], None);
-                }
-                if self.stuck {
-                    for f in self.follow_ups(cs, after[0], &drops) {
-                        let follow_up = Rc::new(f.key);
-                        let unswitched = Rc::new(Unswitched {
-                            changes: Rc::new(self.unswitched(&f.changes)),
-                            key: CandidateKey::Alone {
-                                company: cs,
-                                tool_type: ty,
-                                follow_up: follow_up.clone(),
-                            },
-                        });
-                        add_variants(
-                            &mut follow,
-                            Rc::new(merge(&drops, &f.changes)),
-                            false,
-                            f.steps.as_deref().unwrap_or(&[]),
-                            Some((follow_up, unswitched)),
-                        );
+                        if first.is_none() {
+                            let state = Rc::default();
+                            c.state = Some(Rc::clone(&state));
+                            first = Some(state);
+                        }
+                        list.push(c);
                     }
+                };
+            add_variants(&mut alone, Rc::default(), false, &[], None);
+            if !equip.is_empty() {
+                add_variants(&mut alone, Rc::new(equip), true, &[], None);
+            }
+            if self.stuck {
+                for f in self.follow_ups(cs, after[0]) {
+                    let follow_up = Rc::new(f.key);
+                    let unswitched = Rc::new(Unswitched {
+                        changes: Rc::new(self.unswitched(&f.changes)),
+                        key: CandidateKey::Alone { company: cs, follow_up: follow_up.clone() },
+                    });
+                    add_variants(
+                        &mut follow,
+                        f.changes,
+                        false,
+                        f.steps.as_deref().unwrap_or(&[]),
+                        Some((follow_up, unswitched)),
+                    );
                 }
             }
             alone.extend(follow);
@@ -2358,9 +2316,7 @@ impl Search {
         let memo_key = (bound, key.clone());
         if let Some(m) = self.memo.get(&memo_key)
             && m.companies.iter().all(|d| self.keys[d.slot] == d.key)
-            && m.types
-                .iter()
-                .all(|d| self.type_signatures.get(&d.tool_type).cloned() == d.signature)
+            && m.tools.as_ref().is_none_or(|t| *t == self.tool_signature)
         {
             self.exposure = m.exposure;
             self.by_product = m.by_product.clone();
@@ -2384,15 +2340,7 @@ impl Search {
             .iter()
             .map(|&slot| CompanyDependency { slot, key: self.keys[slot].clone() })
             .collect();
-        let types = self
-            .reads
-            .types
-            .iter()
-            .map(|&tool_type| TypeDependency {
-                tool_type,
-                signature: self.type_signatures.get(&tool_type).cloned(),
-            })
-            .collect();
+        let tools = self.reads.tools.then(|| self.tool_signature.clone());
         self.memo.insert(
             memo_key,
             MemoEntry {
@@ -2404,17 +2352,17 @@ impl Search {
                 scored_company: scored_company.clone(),
                 own_gain,
                 companies,
-                types,
+                tools,
             },
         );
         Score { gain, scored_company, own_gain }
     }
 
-    /// The tool type of the good at `slot`, with `retool` made.
-    fn tool_type_at(&self, retool: Option<Retool>, slot: usize) -> u32 {
+    /// Whether the good at `slot` takes a tool, with `retool` made.
+    fn takes_tool_at(&self, retool: Option<Retool>, slot: usize) -> bool {
         match retool {
-            Some(r) if r.slot == slot => self.env.plan.companies[r.company].tool_type_of(),
-            _ => self.tool_types[slot],
+            Some(r) if r.slot == slot => self.env.takes_tool(r.company),
+            _ => self.takes_tool[slot],
         }
     }
 
@@ -2427,14 +2375,11 @@ impl Search {
         // Each changed employee's last change.
         let mut over: Vec<Change> = Vec::new();
         let mut touched: Vec<usize> = Vec::new();
-        let mut types: Vec<u32> = Vec::new();
+        // Whether the score reads the tools: some change involves a tool or
+        // a good that takes one (and the team has tools).
+        let any_tools = self.env.plan.tool_count > 0;
+        let mut tools = false;
         let mut taken: Vec<usize> = Vec::new();
-        let has_type = |s: &Search, x: u32| s.tools_of_type.iter().any(|t| t.tool_type == x);
-        let note = |s: &Search, types: &mut Vec<u32>, x: u32| {
-            if has_type(s, x) && !types.contains(&x) {
-                types.push(x)
-            }
-        };
         let add = |v: &mut Vec<usize>, x: usize| {
             if !v.contains(&x) {
                 v.push(x)
@@ -2442,8 +2387,7 @@ impl Search {
         };
         if let Some(r) = retool {
             add(&mut touched, r.slot);
-            note(self, &mut types, self.tool_types[r.slot]);
-            note(self, &mut types, self.tool_type_at(retool, r.slot));
+            tools |= self.takes_tool[r.slot] || self.takes_tool_at(retool, r.slot);
         }
         for &change in changes {
             let Change { employee: id, company, tool } = change;
@@ -2461,11 +2405,12 @@ impl Search {
             if let Some(t) = tool {
                 taken.push(t);
             }
-            note(self, &mut types, self.tool_type_at(retool, was_slot));
-            note(self, &mut types, self.tool_type_at(retool, company));
-            note(self, &mut types, was.tool.map_or(0, |t| self.env.plan.tools[t].tool_type));
-            note(self, &mut types, tool.map_or(0, |t| self.env.plan.tools[t].tool_type));
+            tools |= self.takes_tool_at(retool, was_slot)
+                || self.takes_tool_at(retool, company)
+                || was.tool.is_some()
+                || tool.is_some();
         }
+        tools &= any_tools;
         let members_of = |s: &Search, c: usize| -> Vec<PlanMember> {
             let mut ids: Vec<usize> = s.roster[c]
                 .iter()
@@ -2492,9 +2437,9 @@ impl Search {
         let mut groups: Vec<CompanyGroup> = Vec::new();
         // Per place: whether its company is in play.
         let mut in_play = vec![false; self.env.plan.company_count];
-        // What the score reads so far: the types its members hold are
-        // noted once every touched company fits.
-        let noted = types.len();
+        // What the score reads so far: its members' tools count only once
+        // every touched company has room for its members.
+        let noted = tools;
         for &id in &touched {
             let members = members_of(self, id);
             let company = match retool {
@@ -2502,50 +2447,34 @@ impl Search {
                 _ => self.env.company_at[id],
             };
             if members.len() as f64 > self.env.plan.companies[company].capacity {
-                types.truncate(noted);
-                self.reads =
-                    Reads { companies: touched, types, scored_company: None, own_gain: None };
+                self.reads = Reads {
+                    companies: touched,
+                    tools: noted,
+                    scored_company: None,
+                    own_gain: None,
+                };
                 return None;
             }
-            for m in &members {
-                if let Some(t) = m.tool {
-                    note(self, &mut types, self.env.plan.tools[t].tool_type);
-                }
-            }
+            tools |= any_tools && members.iter().any(|m| m.tool.is_some());
             in_play[id] = true;
             groups.push(CompanyGroup { company, members, same_members: false });
         }
-        let mut grew = !types.is_empty();
-        while grew {
-            grew = false;
+        // Every tool can go to anyone, so the hand-offs bring in every place
+        // that takes or holds a tool, with its current members.
+        let mut spares = Vec::new();
+        if tools {
             for &c in &self.env.planned {
-                if in_play[c] {
-                    continue;
-                }
-                let own = &self.held_types[c];
-                if !types.contains(&self.tool_types[c]) && !own.iter().any(|t| types.contains(t)) {
+                if in_play[c] || !(self.takes_tool[c] || self.holds_tool[c]) {
                     continue;
                 }
                 in_play[c] = true;
-                // Its members are the place's current ones, read there.
                 groups.push(CompanyGroup {
                     company: self.env.company_at[c],
                     members: Vec::new(),
                     same_members: true,
                 });
-                note(self, &mut types, self.tool_types[c]);
-                for &t in own {
-                    note(self, &mut types, t);
-                }
-                grew = true;
             }
-        }
-        let mut spares = Vec::new();
-        for &ty in &types {
-            let Some(of_type) = self.tools_of_type.iter().find(|x| x.tool_type == ty) else {
-                continue;
-            };
-            for &t in &of_type.tools {
+            for t in 0..self.env.plan.tool_count {
                 let h = self.holder[t];
                 if !taken.contains(&t)
                     && !h.is_some_and(|h| over.iter().find(|o| o.employee == h).is_none())
@@ -2578,7 +2507,7 @@ impl Search {
             })
             .collect();
         let watch = retool.map(|r| r.slot);
-        let Timelines { lines, contended } = if types.is_empty() {
+        let Timelines { lines, contended } = if !tools {
             Timelines {
                 lines: members.iter().map(|m| vec![Vec::new(); m.len()]).collect(),
                 contended: false,
@@ -2680,12 +2609,12 @@ impl Search {
             }
         }
         self.key_buffer = words;
-        if !types.is_empty() {
+        if tools {
             self.handed.keep(Timelines { lines, contended });
         }
         self.exposure = by_product.iter().fold(0.0, |a, x| a + x.money.abs());
         self.by_product = Rc::new(by_product);
-        self.reads.types = types;
+        self.reads.tools = tools;
         Some(gain)
     }
 
@@ -2710,15 +2639,15 @@ impl Search {
         t
     }
 
-    /// Every member with the best tool of the good's type all
-    /// along, or none where that is worth more to them.
+    /// Every member with the best tool all along (where the good takes
+    /// one), or none where that is worth more to them.
     fn best_case(&mut self, company: usize, members: &[PlanMember]) -> Option<Vec<PlanMember>> {
         let c = &self.env.plan.companies[company];
         if c.record.margin < 0.0 || self.game_margin(company) < 0.0 {
             return None;
         }
         let ty = c.tool_type_of();
-        let best = self.best_bonus.get(&ty).copied();
+        let best = if c.record.tool_type != 0 { self.best_bonus } else { None };
         let mut out = Vec::with_capacity(members.len());
         for m in members {
             let handy = if self.env.plan.has(m.employee, Trait::Handy) { 40.0 } else { 0.0 };
@@ -2779,7 +2708,7 @@ impl Search {
 
     fn estimate(&mut self, c: &Candidate) -> Option<LiveAndGame> {
         let Retool { slot: rid, company: rco } = c.retool?;
-        let ripple = *self.ripple.get(&(rid, self.env.plan.companies[rco].tool_type_of()))?;
+        let ripple = *self.ripple.get(&rid)?;
         if ripple.round != self.rounds {
             return None;
         }
@@ -2978,22 +2907,21 @@ impl Search {
                 score.gain
             }
         };
-        if let Some(Retool { slot, company }) = c.retool {
+        if let Some(Retool { slot, .. }) = c.retool {
             self.switch_stats.candidates += 1.0;
             let game_gain = self.game_gain;
             c.note(|st| st.score = Some(RoundScore { round: rounds, gain, game_gain }));
             if c.alone.is_none()
                 && let (Some(g), Some(own)) = (gain, if c.scored_fully { c.own_gain } else { None })
             {
-                let at = (slot, self.env.plan.companies[company].tool_type_of());
                 let (live, game) = ((g - own.live).max(0.0), (self.game_gain - own.game).max(0.0));
-                let next = match self.ripple.get(&at) {
+                let next = match self.ripple.get(&slot) {
                     Some(w) if w.round == rounds => {
                         Ripple { round: rounds, live: w.live.max(live), game: w.game.max(game) }
                     }
                     _ => Ripple { round: rounds, live, game },
                 };
-                self.ripple.insert(at, next);
+                self.ripple.insert(slot, next);
             }
         }
         self.candidates += 1.0;
@@ -3087,6 +3015,261 @@ impl Search {
         Some(gain)
     }
 
+    /// Whether the projections have reached the budget (then the search
+    /// stops).
+    fn over_budget(&mut self) -> bool {
+        self.last_check = self.env.misses;
+        if self.env.misses >= self.options.max_projections {
+            self.limited = true;
+            self.stopped = "budget";
+        }
+        self.limited
+    }
+
+    /// The places `changes` touch (where each changed employee is and goes),
+    /// with their compositions now.
+    fn places_of(&self, changes: &[Change]) -> Vec<(usize, u64)> {
+        let mut out: Vec<(usize, u64)> = Vec::with_capacity(2 * changes.len());
+        for change in changes {
+            for x in [self.place_of(change.employee), change.company] {
+                if !out.iter().any(|&(p, _)| p == x) {
+                    out.push((x, self.composition[x]));
+                }
+            }
+        }
+        out
+    }
+
+    /// Weighs `c`, at `at` (queue, depth) in the round, and makes it the
+    /// round's best if it beats it: within 1e-9, the earlier candidate.
+    fn weigh_at(
+        &mut self,
+        c: &mut Candidate,
+        at: (usize, usize),
+        round: &mut Round,
+        best: &mut Option<(usize, usize)>,
+    ) {
+        let Some(g) = self.weigh(c, round) else { return };
+        let wins = g > round.best_gain + 1e-9
+            || best.is_some_and(|earlier| (g - round.best_gain).abs() <= 1e-9 && at < earlier);
+        if wins {
+            *best = Some(at);
+            round.best_gain = g;
+            c.rank = g;
+            c.by_product = Some(self.by_product.clone());
+            if self.switches.is_some() {
+                c.game_gain = self.game_gain;
+            }
+        }
+    }
+
+    // --- The screen ---
+
+    /// What the team loses, over the places that take or hold a tool
+    /// (`skip` left out), with the free tools `spares` and `alter`'s members
+    /// in place of those at its place: the current plan otherwise.
+    fn pool_loss(
+        &mut self,
+        spares: &[usize],
+        alter: Option<(usize, Vec<PlanMember>)>,
+        skip: Option<usize>,
+    ) -> f64 {
+        let places: Vec<usize> = self
+            .env
+            .planned
+            .iter()
+            .copied()
+            .filter(|&c| self.takes_tool[c] || self.holds_tool[c])
+            .collect();
+        let companies: Vec<usize> = places.iter().map(|&s| self.env.company_at[s]).collect();
+        let members: Vec<&[PlanMember]> = places
+            .iter()
+            .map(|&s| match &alter {
+                Some((a, m)) if *a == s => &m[..],
+                _ => &self.current_members[s][..],
+            })
+            .collect();
+        let Timelines { lines, .. } = self.env.handoffs(&companies, &members, spares, None);
+        let mut words = std::mem::take(&mut self.key_buffer);
+        let mut loss = 0.0;
+        for ((&slot, list), lines) in places.iter().zip(&members).zip(&lines) {
+            if Some(slot) == skip
+                || list
+                    .iter()
+                    .zip(lines)
+                    .all(|(m, l)| m.line.as_deref().is_some_and(|x| x == &l[..]))
+            {
+                continue;
+            }
+            let moved: Vec<PlanMember> = list
+                .iter()
+                .zip(lines)
+                .map(|(m, l)| PlanMember {
+                    employee: m.employee,
+                    tool: m.tool,
+                    line: Some(Rc::from(&l[..])),
+                })
+                .collect();
+            let company = self.env.company_at[slot];
+            let class_len = self.env.key_words(company, &moved, &mut words);
+            loss += self.value[slot] - self.env.value_of(company, &moved, &words, class_len).value;
+        }
+        self.key_buffer = words;
+        loss
+    }
+
+    /// The price of free tool `t` this round: what the team loses when it
+    /// leaves the pool, on the current plan. Nothing for a tool nobody is
+    /// handed.
+    fn price_of(&mut self, t: usize) -> f64 {
+        if !self.prices[t].is_nan() {
+            return self.prices[t];
+        }
+        let handed = self.env.planned.iter().any(|&s| {
+            self.current_members[s]
+                .iter()
+                .any(|m| m.line.as_deref().is_some_and(|l| l.iter().any(|x| x.tool == t)))
+        });
+        let price = if handed {
+            let pool: Vec<usize> = (0..self.env.plan.tool_count)
+                .filter(|&x| x != t && self.holder[x].is_none())
+                .collect();
+            self.pool_loss(&pool, None, None)
+        } else {
+            0.0
+        };
+        self.prices[t] = price;
+        price
+    }
+
+    /// The price of held tool `t` going back to the pool this round: what
+    /// the rest of the team, its holder's place left out, gains.
+    fn freed_price(&mut self, t: usize) -> f64 {
+        if !self.prices[t].is_nan() {
+            return self.prices[t];
+        }
+        let holder = self.holder[t].expect("a freed tool has a holder");
+        let slot = self.place_of(holder);
+        let members: Vec<PlanMember> = self.current_members[slot]
+            .iter()
+            .map(|m| PlanMember {
+                employee: m.employee,
+                tool: if m.employee == holder { None } else { m.tool },
+                line: m.line.clone(),
+            })
+            .collect();
+        let pool: Vec<usize> =
+            (0..self.env.plan.tool_count).filter(|&x| x == t || self.holder[x].is_none()).collect();
+        let price = -self.pool_loss(&pool, Some((slot, members)), Some(slot));
+        self.prices[t] = price;
+        price
+    }
+
+    /// The value of the company at `slot` with `members` and the tools they
+    /// hold alone: no free tool is handed to them, and a tool left at a
+    /// retirement goes only to the others there.
+    fn own_tools_value(&mut self, slot: usize, members: &mut [PlanMember]) -> f64 {
+        let company = self.env.company_at[slot];
+        let Timelines { lines, .. } = self.env.handoffs(&[company], &[&*members], &[], None);
+        let lines = lines.into_iter().next().expect("one group, one set of lines");
+        for (m, l) in members.iter_mut().zip(lines) {
+            m.line = Some(l.into());
+        }
+        let mut words = std::mem::take(&mut self.key_buffer);
+        let class_len = self.env.key_words(company, members, &mut words);
+        let value = self.env.value_of(company, members, &words, class_len).value;
+        self.key_buffer = words;
+        value
+    }
+
+    /// A quick estimate of `c`'s gain, to rank a round's changes before the
+    /// best are scored in full (`step`). Each place it touches is valued
+    /// with its members' own tools alone (`own_tools_value`), after against
+    /// before, which needs no tool handoffs across the team and so is
+    /// projected once per line-up. The handoffs' ripple comes in as prices
+    /// (`price_of`, `freed_price`): less each free tool it takes, plus each
+    /// held tool it leaves free. None when a place would be over capacity.
+    fn screen(&mut self, c: &Candidate) -> Option<f64> {
+        let places = self.places_of(&c.changes);
+        let local = match self.screen_values.get(&c.key) {
+            Some((was, v)) if *was == places => *v,
+            _ => {
+                let v = self.screen_local(&c.changes, &places);
+                self.screen_values.insert(c.key.clone(), (places, v));
+                v
+            }
+        };
+        let mut gain = local?;
+        if self.env.plan.tool_count == 0 {
+            return Some(gain);
+        }
+        for change in c.changes.iter() {
+            if let Some(t) = change.tool
+                && self.holder[t].is_none()
+            {
+                gain -= self.price_of(t);
+            }
+            if let Some(t) = self.assignment[change.employee].tool
+                && !c.changes.iter().any(|x| x.tool == Some(t))
+            {
+                gain += self.freed_price(t);
+            }
+        }
+        Some(gain)
+    }
+
+    /// `screen`'s value of the places a change touches (`places`), after
+    /// against before.
+    fn screen_local(&mut self, changes: &[Change], places: &[(usize, u64)]) -> Option<f64> {
+        let mut gain = 0.0;
+        for &(slot, composition) in places {
+            let mut ids: Vec<usize> = self.roster[slot]
+                .iter()
+                .copied()
+                .filter(|&x| {
+                    changes.iter().rev().find(|o| o.employee == x).is_none_or(|o| o.company == slot)
+                })
+                .collect();
+            for (i, o) in changes.iter().enumerate() {
+                let last = !changes[i + 1..].iter().any(|x| x.employee == o.employee);
+                if last && o.company == slot && self.assignment[o.employee].company != Some(slot) {
+                    ids.push(o.employee);
+                }
+            }
+            let company = self.env.company_at[slot];
+            if ids.len() as f64 > self.env.plan.companies[company].capacity {
+                return None;
+            }
+            sort_places(&mut ids, &by_place);
+            let mut members: Vec<PlanMember> = ids
+                .into_iter()
+                .map(|x| PlanMember {
+                    employee: x,
+                    tool: changes
+                        .iter()
+                        .rev()
+                        .find(|o| o.employee == x)
+                        .map_or(self.assignment[x].tool, |o| o.tool),
+                    line: None,
+                })
+                .collect();
+            gain += self.own_tools_value(slot, &mut members);
+            gain -= match self.own_values[slot] {
+                Some((at, v)) if at == composition => v,
+                _ => {
+                    let mut now: Vec<PlanMember> = self.current_members[slot]
+                        .iter()
+                        .map(|m| PlanMember { employee: m.employee, tool: m.tool, line: None })
+                        .collect();
+                    let v = self.own_tools_value(slot, &mut now);
+                    self.own_values[slot] = Some((composition, v));
+                    v
+                }
+            };
+        }
+        Some(gain)
+    }
+
     /// One round of the search: false when it is done.
     pub fn step(&mut self) -> bool {
         if self.done {
@@ -3118,7 +3301,7 @@ impl Search {
         }
         let mut queues: Vec<Vec<Candidate>> = Vec::new();
         for (i, partners) in lists.iter().enumerate() {
-            queues.push(self.candidates_for(self.people[i], partners, None, /* best */ false));
+            queues.push(self.candidates_for(self.people[i], partners, None));
         }
         queues.extend(self.switch_candidates());
         let start = self.rounds as usize % queues.len().max(1);
@@ -3130,6 +3313,17 @@ impl Search {
             holds: Ordered::new(),
             hold_live: FastMap::default(),
         };
+        // A round ranks the changes that aren't switches by `screen` and
+        // scores only the best of them in full (`SCREEN_SHARE`); switches
+        // are always scored. It takes a change only on its full score, and
+        // a round that finds none that way is scored again in full before
+        // the search ends.
+        let full = std::mem::replace(&mut self.full, false);
+        if !full {
+            self.prices.clear();
+            self.prices.resize(self.env.plan.tool_count, f64::NAN);
+        }
+        let mut ranked: Vec<(f64, usize, usize)> = Vec::new();
         let deepest = queues.iter().map(|q| q.len()).max().unwrap_or(0);
         'outer: for depth in 0..deepest {
             for k in 0..queues.len() {
@@ -3137,34 +3331,32 @@ impl Search {
                 if depth >= queues[qi].len() {
                     continue;
                 }
-                self.last_check = self.env.misses;
-                if self.env.misses >= self.options.max_projections {
-                    self.limited = true;
-                    self.stopped = "budget";
+                if self.over_budget() {
                     if self.switches.is_some() {
                         self.switch_stats.cut =
                             queues.iter().any(|q| q.len() > depth && q[0].retool.is_some());
                     }
                     break 'outer;
                 }
-                let c = &mut queues[qi][depth];
-                let g = self.weigh(c, &mut round);
-                if let Some(g) = g {
-                    // Within 1e-9, the earlier candidate (by queue, then depth).
-                    let wins = g > round.best_gain + 1e-9
-                        || best.is_some_and(|earlier| {
-                            (g - round.best_gain).abs() <= 1e-9 && (qi, depth) < earlier
-                        });
-                    if wins {
-                        best = Some((qi, depth));
-                        round.best_gain = g;
-                        c.rank = g;
-                        c.by_product = Some(self.by_product.clone());
-                        if self.switches.is_some() {
-                            c.game_gain = self.game_gain;
-                        }
+                if !full && queues[qi][depth].retool.is_none() {
+                    if let Some(v) = self.screen(&queues[qi][depth]) {
+                        ranked.push((v, qi, depth));
                     }
+                    continue;
                 }
+                self.weigh_at(&mut queues[qi][depth], (qi, depth), &mut round, &mut best);
+            }
+        }
+        let count = (ranked.len() / SCREEN_SHARE).clamp(SCREEN_MIN, SCREEN_MAX);
+        // Whether the screen left changes unscored.
+        let screened = ranked.len() > count;
+        if !self.limited {
+            sort_list(&mut ranked, &|a, b| b.0.total_cmp(&a.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+            for &(_, qi, depth) in ranked.iter().take(count) {
+                if self.over_budget() {
+                    break;
+                }
+                self.weigh_at(&mut queues[qi][depth], (qi, depth), &mut round, &mut best);
             }
         }
         self.rounds += 1;
@@ -3190,6 +3382,10 @@ impl Search {
             self.holds = Some(holds);
         }
         let Some((bq, bd)) = best else {
+            if screened && !self.limited {
+                self.full = true;
+                return true;
+            }
             if self.options.follow_ups && self.switches.is_some() && !self.stuck && !self.limited {
                 self.stuck = true;
                 return true;
@@ -3325,12 +3521,6 @@ impl Search {
                 }
             })
             .collect();
-        let mut tools_off: Vec<usize> = self.roster[id]
-            .iter()
-            .filter_map(|&e| self.assignment[e].tool)
-            .filter(|&t| !self.env.compatible(t, next))
-            .collect();
-        sort_places(&mut tools_off, &by_place);
         let (from_product, concrete, old_margin) =
             (old.record.product, n.concrete, old.record.margin);
         let mut traits = Vec::new();
@@ -3377,7 +3567,6 @@ impl Search {
             spike: switches.spike(np),
             ratio: switches.ratio(np),
             ramp,
-            tools_off,
             traits,
             moves,
             follow_up: None,
@@ -3387,8 +3576,9 @@ impl Search {
 
     fn apply(&mut self, best: Candidate) {
         if let Some(Retool { slot, company }) = best.retool {
+            self.composition[slot] += 1;
             self.env.company_at[slot] = company;
-            self.tool_types[slot] = self.env.plan.companies[company].tool_type_of();
+            self.takes_tool[slot] = self.env.takes_tool(company);
             let i = self.switched.iter().position(|x| x.slot == slot);
             if company == slot {
                 if let Some(i) = i {
@@ -3409,7 +3599,9 @@ impl Search {
             }
             if let Some(w) = was.company {
                 self.roster[w].retain(|&x| x != id);
+                self.composition[w] += 1;
             }
+            self.composition[company] += 1;
             self.roster[company].push(id);
             self.assignment[id] = Placement { company: Some(company), tool };
         }
@@ -3605,18 +3797,6 @@ pub fn output_only(
     Some(comparison.finish(snapshot, primary_value))
 }
 
-/// `merge`: a follow-up's changes override the switch's own for the same person.
-fn merge(a: &[Change], b: &[Change]) -> Vec<Change> {
-    let mut merged: Vec<Change> = a.to_vec();
-    for &x in b {
-        match merged.iter_mut().find(|y| y.employee == x.employee) {
-            Some(y) => *y = x,
-            None => merged.push(x),
-        }
-    }
-    merged
-}
-
 // --- The search's result, as it crosses to the facade ---
 
 pub struct SearchOut<'a> {
@@ -3713,10 +3893,9 @@ impl Serialize for KeyOut<'_> {
                 m.serialize_entry("tools", equip)?;
                 m.serialize_entry("followUp", &follow_up.as_ref().map(|key| KeyOut { plan, key }))?;
             }
-            CandidateKey::Alone { company: c, tool_type, follow_up } => {
+            CandidateKey::Alone { company: c, follow_up } => {
                 m.serialize_entry("kind", "alone")?;
                 m.serialize_entry("company", company(*c))?;
-                m.serialize_entry("toolType", &*id_text(*tool_type))?;
                 m.serialize_entry("followUp", &KeyOut { plan, key: follow_up })?;
             }
         }
@@ -3921,7 +4100,7 @@ impl Serialize for ReportOut<'_> {
                     }
                 }
                 let report = self.report;
-                let mut m = s.serialize_map(Some(3))?;
+                let mut m = s.serialize_map(Some(2))?;
                 m.serialize_entry(
                     "ramp",
                     &report
@@ -3929,10 +4108,6 @@ impl Serialize for ReportOut<'_> {
                         .iter()
                         .map(|ramp| RampOut { employee: &plan.employee_ids[ramp.employee], ramp })
                         .collect::<Vec<_>>(),
-                )?;
-                m.serialize_entry(
-                    "toolsOff",
-                    &report.tools_off.iter().map(|&t| &*plan.tools[t].id).collect::<Vec<_>>(),
                 )?;
                 m.serialize_entry(
                     "traits",

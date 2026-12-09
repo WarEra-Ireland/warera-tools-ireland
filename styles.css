@@ -3370,6 +3370,14 @@ html[data-theme="light"] {
 .tr-asg-tools-types { display: flex; flex-wrap: wrap; gap: 6px; }
 .tr-asg-tools-type { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px 2px 2px; border-radius: 999px; background: var(--panel-2); font-size: 12px; font-variant-numeric: tabular-nums; }
 .tr-asg-tools-type .tr-asg-icon { width: 20px; height: 20px; padding: 2px; }
+/* A tool's tier name in its rarity's colour, as the game shows it. */
+.tr-tool-name[data-rarity="common"] { color: var(--tr-common); }
+.tr-tool-name[data-rarity="uncommon"] { color: var(--tr-uncommon); }
+.tr-tool-name[data-rarity="rare"] { color: var(--tr-rare); }
+.tr-tool-name[data-rarity="epic"] { color: var(--tr-epic); }
+.tr-tool-name[data-rarity="legendary"] { color: var(--tr-legendary); }
+.tr-tool-name[data-rarity="mythic"] { color: var(--tr-mythic); }
+.tr-asg-count { font-size: 13px; font-weight: 600; color: var(--muted); }
 .tr-asg-shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
 .tr-asg-tool { display: grid; gap: 6px; align-content: start; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; text-align: left; cursor: pointer; min-width: 0; }
 .tr-asg-tool:hover { border-color: var(--muted); }
@@ -3380,8 +3388,6 @@ html[data-theme="light"] {
 .tr-asg-tool-top b { display: block; font-size: 16px; font-variant-numeric: tabular-nums; }
 .tr-asg-life { height: 5px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
 .tr-asg-life span { display: block; height: 100%; border-radius: 3px; background: var(--link); }
-.tr-asg-products { display: inline-flex; flex-wrap: wrap; gap: 1px; vertical-align: middle; }
-.tr-asg-products .tr-product-icon { width: 14px !important; height: 14px !important; }
 .tr-asg-who b { color: var(--text); }
 .tr-asg-who.is-warn { color: var(--warn); }
 .tr-asg-pins { display: flex; flex-wrap: wrap; gap: 6px; }

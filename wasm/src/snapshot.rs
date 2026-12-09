@@ -653,7 +653,11 @@ impl From<ToolInput> for Tool {
         Tool {
             id: intern_optional(t.id.as_deref()),
             tool: project::Tool {
-                tool_type: intern_optional(t.tool_type.as_deref()),
+                tool_type: intern_optional(
+                    t.tool_type
+                        .as_deref()
+                        .map(|ty| crate::pricing::tool_type_of_code(ty).unwrap_or(ty)),
+                ),
                 bonus: zero(t.bonus),
                 hours: required(t.hours),
             },

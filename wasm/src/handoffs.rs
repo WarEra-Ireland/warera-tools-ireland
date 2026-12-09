@@ -1,7 +1,8 @@
 //! Tool handoffs: who holds which tool when, across a set of companies'
 //! members. A member keeps the tool they start with until it runs out or
 //! they retire; a tool left over at a retirement, and every spare, goes to
-//! whoever it is worth most to among those waiting for one of its type.
+//! whoever it is worth most to among those waiting for one. Every tool fits
+//! every company whose good takes a tool.
 //! The planner (`Env::handoffs`) and card pricing and retention
 //! (`Roster::handoffs`) both hand tools out this way.
 
@@ -30,8 +31,9 @@ pub trait Seated {
 /// What a tool is worth to a member of a working company.
 #[derive(Clone, Copy)]
 pub struct Need {
-    /// The tool type the company's good takes.
-    pub tool_type: u32,
+    /// Whether the company's good takes a tool: if not, the member is
+    /// handed none.
+    pub takes_tool: bool,
     /// Hours to retirement.
     pub retire: f64,
     /// Profit per point of tool bonus: output per point of margin, times
@@ -50,6 +52,57 @@ pub struct Timelines {
     pub contended: bool,
 }
 
+/// A tool waiting to be handed out: from hour `at`, with `left` hours.
+struct Spare {
+    tool: usize,
+    at: f64,
+    left: f64,
+    bonus: f64,
+}
+
+/// A member waiting for a tool.
+struct Waiting {
+    group: usize,
+    member: usize,
+    employee: usize,
+    need: Need,
+    /// When they need a tool from.
+    from: f64,
+    /// Past this hour a tool is no use to them: retirement or the end.
+    until: f64,
+    ran_out: bool,
+}
+
+/// A (spare, waiting) pair and what it is worth: the gain, the hour the
+/// tool starts, and its hours left.
+#[derive(Clone, Copy)]
+struct Offer {
+    gain: f64,
+    start: f64,
+    left: f64,
+    tool: usize,
+    employee: usize,
+}
+
+impl Offer {
+    /// Whether this offer beats `best`: worth more, or between equal offers
+    /// the earlier start, the longer tool, the earlier tool and the earlier
+    /// employee (by place). Nothing beats no offer unless it is worth more
+    /// than `EPS`.
+    fn beats(&self, best: Option<&Offer>) -> bool {
+        let Some(b) = best else {
+            return self.gain > EPS + 1e-12;
+        };
+        self.gain > b.gain + 1e-12
+            || (self.gain - b.gain).abs() <= 1e-12
+                && (self.start < b.start - EPS
+                    || (self.start - b.start).abs() <= EPS
+                        && (self.left > b.left + EPS
+                            || (self.left - b.left).abs() <= EPS
+                                && (self.tool, self.employee) < (b.tool, b.employee)))
+    }
+}
+
 /// The tool timelines of `groups` (each a company's members) over `end`
 /// hours, with `spares` (indices into `tool`) as the pool. `need` says what
 /// a tool is worth to a group's member, or None where the company isn't
@@ -57,7 +110,9 @@ pub struct Timelines {
 ///
 /// Each round hands one tool to one member: the pair worth the most, then
 /// between equal offers the earlier start, the longer tool, the earlier
-/// tool and the earlier employee (by place).
+/// tool and the earlier employee (by place). A spare there from the start
+/// goes only to someone whose own tool ran out; one left over at a
+/// retirement goes to anyone waiting.
 pub fn handoffs<M: Seated>(
     end: f64,
     groups: &[&[M]],
@@ -65,40 +120,8 @@ pub fn handoffs<M: Seated>(
     spares: impl Iterator<Item = usize>,
     mut need: impl FnMut(usize, &M) -> Option<Need>,
 ) -> Timelines {
-    struct Spare {
-        tool: usize,
-        at: f64,
-        left: f64,
-        freed: bool,
-        /// The tool's bonus, and the place in `by_type` of its type (past
-        /// the end where nobody waits for that type).
-        bonus: f64,
-        of_type: usize,
-    }
-    struct Waiting {
-        group: usize,
-        member: usize,
-        employee: usize,
-        need: Need,
-        /// When they need a tool from.
-        from: f64,
-        /// Past this hour a tool is no use to them: retirement or the end.
-        until: f64,
-        ran_out: bool,
-        /// The place in `by_type` of the type they need.
-        of_type: usize,
-    }
-    /// The waiting for one tool type, as runs of `ids` in waiting order:
-    /// `all` of them, then the `ran_out`, each run with room for `size`.
-    struct ByType {
-        tool_type: u32,
-        start: usize,
-        size: usize,
-        all: usize,
-        ran_out: usize,
-    }
     // After a segment: wait for the next tool, or hand this one back.
-    fn settle(p: &mut Waiting, line: &mut [ToolSpan], pool: &mut Vec<Spare>, end: f64) -> bool {
+    fn settle(p: &mut Waiting, line: &mut [ToolSpan], freed: &mut Vec<Spare>, end: f64) -> bool {
         let Some(seg) = line.last_mut() else {
             return false;
         };
@@ -110,31 +133,26 @@ pub fn handoffs<M: Seated>(
                 return true;
             }
         } else if seg.to > retire + EPS && retire < end - EPS {
-            pool.push(Spare {
-                tool: seg.tool,
-                at: retire,
-                left: seg.to - retire,
-                freed: true,
-                bonus: 0.0,
-                of_type: usize::MAX,
-            });
+            freed.push(Spare { tool: seg.tool, at: retire, left: seg.to - retire, bonus: 0.0 });
             seg.to = retire;
         }
         false
     }
-    let mut pool: Vec<Spare> = spares
+    // The spares there from the start, best first for a member a tool is
+    // worth something to: the higher bonus, then the longer tool, then the
+    // earlier tool. Only the first can win such a member, and only the
+    // last bonus can win one a tool costs.
+    let mut free: Vec<Spare> = spares
         .filter_map(|t| {
-            let hours = tool(t).hours;
-            (hours > 0.0).then_some(Spare {
-                tool: t,
-                at: 0.0,
-                left: hours,
-                freed: false,
-                bonus: 0.0,
-                of_type: usize::MAX,
-            })
+            let x = tool(t);
+            (x.hours > 0.0).then_some(Spare { tool: t, at: 0.0, left: x.hours, bonus: x.bonus })
         })
         .collect();
+    free.sort_by(|a, b| {
+        b.bonus.total_cmp(&a.bonus).then(b.left.total_cmp(&a.left)).then(a.tool.cmp(&b.tool))
+    });
+    // Tools left over at retirements, as they come.
+    let mut freed: Vec<Spare> = Vec::new();
     let mut lines: Vec<Vec<Vec<ToolSpan>>> = groups
         .iter()
         .map(|members| {
@@ -160,126 +178,119 @@ pub fn handoffs<M: Seated>(
                 from: 0.0,
                 until: need.retire.min(end) - EPS,
                 ran_out: false,
-                of_type: usize::MAX,
             };
-            if member.tool().is_none() || settle(&mut p, &mut lines[g][m], &mut pool, end) {
+            let waits =
+                member.tool().is_none() || settle(&mut p, &mut lines[g][m], &mut freed, end);
+            if waits && need.takes_tool {
                 waiting.push(p);
             }
         }
     }
-    // A spare is weighed only against the waiting for its type, those whose
-    // own tool ran out if it was free from the start, in the order a scan of
-    // all the waiting would meet them. The waiting keep their places (ids);
-    // one handed their last tool leaves the runs.
-    let mut by_type: Vec<ByType> = Vec::new();
-    for pi in 0..waiting.len() {
-        let ty = waiting[pi].need.tool_type;
-        let k = match by_type.iter().position(|x| x.tool_type == ty) {
-            Some(k) => k,
-            None => {
-                by_type.push(ByType { tool_type: ty, start: 0, size: 0, all: 0, ran_out: 0 });
-                by_type.len() - 1
-            }
-        };
-        waiting[pi].of_type = k;
-        by_type[k].size += 1;
+    for q in &mut freed {
+        q.bonus = tool(q.tool).bonus;
     }
-    let mut ids = vec![0; 2 * waiting.len()];
-    let mut next = 0;
-    for x in &mut by_type {
-        x.start = next;
-        next += 2 * x.size;
+    // Every spare there is or will be, by bonus: the spares, then the tools
+    // held from the start, which are the only ones freed later.
+    let (mut high, mut low) = (f64::NEG_INFINITY, f64::INFINITY);
+    let held = groups.iter().flat_map(|members| members.iter().filter_map(|m| m.tool()));
+    for b in free.iter().map(|q| q.bonus).chain(held.map(|t| tool(t).bonus)) {
+        (high, low) = (high.max(b), low.min(b));
     }
-    for (pi, p) in waiting.iter().enumerate() {
-        let x = &mut by_type[p.of_type];
-        ids[x.start + x.all] = pi;
-        x.all += 1;
-        if p.ran_out {
-            ids[x.start + x.size + x.ran_out] = pi;
-            x.ran_out += 1;
-        }
-    }
-    let typed = |q: &mut Spare, by_type: &[ByType]| {
-        let t = tool(q.tool);
-        q.bonus = t.bonus;
-        q.of_type = by_type.iter().position(|x| x.tool_type == t.tool_type).unwrap_or(usize::MAX);
-    };
-    for q in &mut pool {
-        typed(q, &by_type);
-    }
-    let mut left = waiting.len();
-    let mut contended = false;
-    while !pool.is_empty() && left > 0 {
-        // The best (pool, waiting) pair so far.
-        let (mut best, mut best_gain, mut best_start): (Option<(usize, usize)>, f64, f64) =
-            (None, EPS, 0.0);
-        for (qi, q) in pool.iter().enumerate() {
-            let Some(x) = by_type.get(q.of_type) else {
-                continue;
-            };
-            let run = if q.freed {
-                &ids[x.start..x.start + x.all]
+    // The most a tool can be worth to each waiting member: an offer worth
+    // less than the best so far can't win, so the line runs from the most
+    // and stops at the first that falls short.
+    let most: Vec<f64> = waiting
+        .iter()
+        .map(|p| {
+            let w = p.need.worth;
+            if w > 0.0 {
+                w * (high + p.need.extra)
+            } else if w < 0.0 {
+                w * (low + p.need.extra)
             } else {
-                &ids[x.start + x.size..x.start + x.size + x.ran_out]
-            };
-            for &pi in run {
+                0.0
+            }
+        })
+        .collect();
+    // The freed spares run from the highest bonus, so a member stops at the
+    // first that falls short too: from the start where a tool is worth
+    // something to them, from the end where it costs.
+    let by_bonus = |a: &Spare, b: &Spare| b.bonus.total_cmp(&a.bonus);
+    freed.sort_by(by_bonus);
+    // The waiting still in line, the most a tool can be worth first.
+    let mut line: Vec<usize> = (0..waiting.len()).collect();
+    line.sort_by(|&a, &b| most[b].total_cmp(&most[a]));
+    let watched: Vec<usize> = line.iter().copied().filter(|&pi| waiting[pi].need.watched).collect();
+    let mut contended = false;
+    let short = |gain: f64, best: &Option<(Offer, bool, usize, usize)>| {
+        best.as_ref().is_some_and(|b| gain < b.0.gain - 1e-12)
+    };
+    while !(free.is_empty() && freed.is_empty()) && !line.is_empty() {
+        // Whether a watched member in line is weighed for a spare.
+        contended = contended
+            || watched.iter().any(|&pi| {
                 let p = &waiting[pi];
-                let start = p.from.max(q.at);
-                if start >= p.until {
-                    continue;
+                p.from < p.until
+                    && line.contains(&pi)
+                    && (p.ran_out && !free.is_empty() || freed.iter().any(|q| q.at < p.until))
+            });
+        // The best offer so far, and where its spare is: (free?, index).
+        let mut best: Option<(Offer, bool, usize, usize)> = None;
+        for (li, &pi) in line.iter().enumerate() {
+            if short(most[pi], &best) {
+                break;
+            }
+            let p = &waiting[pi];
+            if p.need.worth == 0.0 || p.from >= p.until {
+                continue;
+            }
+            let offer = |q: &Spare| Offer {
+                gain: p.need.worth * (q.bonus + p.need.extra),
+                start: p.from.max(q.at),
+                left: q.left,
+                tool: q.tool,
+                employee: p.employee,
+            };
+            if p.ran_out && !free.is_empty() {
+                // The best spare for them: the first where a tool is worth
+                // something to them, else the lowest bonus.
+                let qi = if p.need.worth > 0.0 {
+                    0
+                } else {
+                    let low = free[free.len() - 1].bonus;
+                    free.iter().position(|q| q.bonus == low).unwrap_or(free.len() - 1)
+                };
+                let o = offer(&free[qi]);
+                if o.beats(best.as_ref().map(|b| &b.0)) {
+                    best = Some((o, true, qi, li));
                 }
-                if p.need.watched {
-                    contended = true;
+            }
+            let n = freed.len();
+            for k in 0..n {
+                let qi = if p.need.worth > 0.0 { k } else { n - 1 - k };
+                let o = offer(&freed[qi]);
+                if short(o.gain, &best) {
+                    break;
                 }
-                let gain = p.need.worth * (q.bonus + p.need.extra);
-                let better = gain > best_gain + 1e-12
-                    || best.is_some_and(|(bq, bp)| {
-                        (gain - best_gain).abs() <= 1e-12
-                            && (start < best_start - EPS
-                                || (start - best_start).abs() <= EPS
-                                    && (q.left > pool[bq].left + EPS
-                                        || (q.left - pool[bq].left).abs() <= EPS
-                                            && (q.tool, p.employee)
-                                                < (pool[bq].tool, waiting[bp].employee)))
-                    });
-                if better {
-                    best = Some((qi, pi));
-                    best_gain = gain;
-                    best_start = start;
+                if o.start < p.until && o.beats(best.as_ref().map(|b| &b.0)) {
+                    best = Some((o, false, qi, li));
                 }
             }
         }
-        let Some((qi, pi)) = best else { break };
-        let q = pool.remove(qi);
+        let Some((o, from_free, qi, li)) = best else { break };
+        let q = if from_free { free.remove(qi) } else { freed.remove(qi) };
+        let pi = line[li];
         let (g, m) = (waiting[pi].group, waiting[pi].member);
-        lines[g][m].push(ToolSpan { tool: q.tool, from: best_start, to: best_start + q.left });
-        let (had_run_out, spares_before) = (waiting[pi].ran_out, pool.len());
-        let x = &mut by_type[waiting[pi].of_type];
-        if settle(&mut waiting[pi], &mut lines[g][m], &mut pool, end) {
-            if !had_run_out {
-                let run = &mut ids[x.start + x.size..x.start + x.size + x.ran_out + 1];
-                let at = run[..run.len() - 1].iter().position(|&o| o > pi).unwrap_or(run.len() - 1);
-                run.copy_within(at..run.len() - 1, at + 1);
-                run[at] = pi;
-                x.ran_out += 1;
-            }
-        } else {
-            let run = &mut ids[x.start..x.start + x.all];
-            if let Some(at) = run.iter().position(|&o| o == pi) {
-                run.copy_within(at + 1.., at);
-                x.all -= 1;
-            }
-            if had_run_out {
-                let run = &mut ids[x.start + x.size..x.start + x.size + x.ran_out];
-                if let Some(at) = run.iter().position(|&o| o == pi) {
-                    run.copy_within(at + 1.., at);
-                    x.ran_out -= 1;
-                }
-            }
-            left -= 1;
+        lines[g][m].push(ToolSpan { tool: q.tool, from: o.start, to: o.start + q.left });
+        let freed_before = freed.len();
+        if !settle(&mut waiting[pi], &mut lines[g][m], &mut freed, end) {
+            line.remove(li);
         }
-        for q in &mut pool[spares_before..] {
-            typed(q, &by_type);
+        if freed.len() > freed_before {
+            let mut q = freed.remove(freed_before);
+            q.bonus = tool(q.tool).bonus;
+            let at = freed.partition_point(|x| by_bonus(x, &q).is_le());
+            freed.insert(at, q);
         }
     }
     Timelines { lines, contended }

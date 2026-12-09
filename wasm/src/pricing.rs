@@ -64,19 +64,33 @@ const SCREEN_PER_PLACE: usize = 3;
 /// end of a list.
 const NONE: u64 = u64::MAX;
 
-/// `TOOL_TYPES`: each tool type and the goods it fits.
-pub const TOOL_TYPES: [(&str, &[&str]); 6] = [
-    ("sickle", &["grain", "livestock", "coca", "wood", "fish"]),
-    ("pickaxe", &["limestone", "iron", "lead", "petroleum"]),
-    ("skillet", &["bread", "steak", "cookedFish"]),
-    ("hammer", &["steel", "concrete"]),
-    ("flask", &["oil", "paper", "cocain"]),
-    ("caliper", &["lightAmmo", "ammo", "heavyAmmo"]),
+/// `TOOL_TYPES`: the tool types. Every tool works in every company, so
+/// there is one, the hammer, and every good a company makes takes it.
+pub const TOOL_TYPES: [&str; 1] = ["hammer"];
+
+/// `TOOL_CODES`: the names tool item codes start with (`sickle3` is a tier 3
+/// tool), each with its tool type. The game kept the codes of the tool types
+/// it had before every tool became a hammer.
+pub const TOOL_CODES: [(&str, &str); 6] = [
+    ("sickle", "hammer"),
+    ("pickaxe", "hammer"),
+    ("skillet", "hammer"),
+    ("hammer", "hammer"),
+    ("flask", "hammer"),
+    ("caliper", "hammer"),
 ];
 
-/// `TOOL_OF[product]`: the tool type a good takes.
+/// The tool type a good takes: the hammer, whatever the good; None for no
+/// good.
 pub fn tool_type_of(product: &str) -> Option<&'static str> {
-    TOOL_TYPES.iter().find(|(_, goods)| goods.contains(&product)).map(|(ty, _)| *ty)
+    (!product.is_empty()).then_some(TOOL_TYPES[0])
+}
+
+/// The type of a tool from its item code (`sickle3`) or a code's name
+/// (`sickle`); None for anything that isn't a tool.
+pub fn tool_type_of_code(code: &str) -> Option<&'static str> {
+    let name = code.trim_end_matches(|c: char| c.is_ascii_digit());
+    TOOL_CODES.iter().find(|(n, _)| *n == name).map(|(_, ty)| *ty)
 }
 
 /// Why a price failed; `message` is its text (a card price's `failure`,
@@ -287,7 +301,7 @@ impl Roster {
         let need = |g: usize, m: &MemberTool| {
             let c = &self.companies[groups[g].company];
             (!c.disabled).then(|| Need {
-                tool_type: c.tool_type,
+                takes_tool: c.tool_type != 0,
                 retire: self.retirement[m.employee],
                 worth: self.output_per_margin[m.employee] * c.margin,
                 extra: self.tool_trait_bonus[m.employee],
@@ -1899,5 +1913,27 @@ impl Retention {
                 .collect()
         };
         Ok(Kept { value, own, with: rows(baseline), without: rows(without), by_day })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_good_takes_the_hammer() {
+        assert_eq!(tool_type_of("grain"), Some("hammer"));
+        // A good the game adds later needs no change here.
+        assert_eq!(tool_type_of("gingerbread"), Some("hammer"));
+        assert_eq!(tool_type_of(""), None);
+    }
+
+    #[test]
+    fn tool_codes_read_with_or_without_a_tier() {
+        assert_eq!(tool_type_of_code("sickle3"), Some("hammer"));
+        assert_eq!(tool_type_of_code("caliper"), Some("hammer"));
+        assert_eq!(tool_type_of_code("knife"), None);
+        assert_eq!(tool_type_of_code("sickle3a"), None);
+        assert_eq!(tool_type_of_code(""), None);
     }
 }

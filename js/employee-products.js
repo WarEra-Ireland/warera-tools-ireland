@@ -52,7 +52,7 @@ const EmployeeProducts = (() => {
   /* h: the page's helpers.
    *   esc, company(id) (link HTML), colour(id), productIcon(code), productName(code)
    *   employee(id) → { name, company } (their company before the plan)
-   *   companyName(id), today(id) (profit a day now, or null), tool(id) → { type, bonus }
+   *   companyName(id), today(id) (profit a day now, or null)
    *   perDay(v), money(v), margin(v) (money per PP), tile(label, value, sub, id, tone) */
   function render(list, plan, h) {
     const dash = '<span class="tr-muted">—</span>';
@@ -67,10 +67,6 @@ const EmployeeProducts = (() => {
         const who = h.esc(h.employee(x.employee)?.name || 'An employee');
         out.push(x.movedIn ? `${who} moves in with ${+x.to.toFixed(1)}% saved on ${name(w.to)}`
           : `${who}: specialisation ${+x.from.toFixed(1)}% → ${+x.to.toFixed(1)}%${x.days ? `, ${days(x.days)} to regain` : ''}`);
-      }
-      for (const id of w.costs.toolsOff) {
-        const t = h.tool(id);
-        out.push(`${t ? `${h.esc(t.type[0].toUpperCase() + t.type.slice(1))} +${t.bonus}%` : 'A tool'} stops fitting and goes back to inventory`);
       }
       for (const x of w.costs.traits) {
         const traits = x.codes.map(c => ({ specialist: 'Specialist', craftsman: 'Craftsman', laborer: 'Laborer' })[c] || c).join(', ');
