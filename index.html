@@ -802,16 +802,9 @@
     </details>
   </section>
 
-  <!-- Fighting Build Optimiser. Reachable only by going to #fighting-build
-       directly: no tab, tool-card or link points here.
+  <!-- Fighting Build Optimiser, one of the Combat tools.
        Powered by FightingBuildTool (js/fighting-build.js). -->
   <section class="view" data-view="fighting-build">
-    <div class="tool-header">
-      <div class="title-block">
-        <h2><span>⚔️</span> Fighting Build Optimiser</h2>
-        <p>Searches skill, gear, pill and company builds for the most damage your income can carry, at current market prices.</p>
-      </div>
-    </div>
     <div class="wip-banner" role="note">
       🧪 <strong>Work in progress.</strong> This tool is experimental and still being built. Expect rough edges, and check close calls against the game before you act on them.
     </div>
@@ -940,6 +933,10 @@
   </section>
 
   <section class="view" data-view="loot">
+    <div class="wip-banner" role="note">
+      🧪 <strong>Work in progress.</strong> This tool is experimental and still being built. Expect rough edges, and check close calls against the game before you act on them.
+    </div>
+
     <div id="loot-steps" class="steps hidden">
       <div class="step" data-state="pending" data-step="1">
         <div class="step-icon"></div>
@@ -960,6 +957,50 @@
     </div>
     <div id="loot-status" class="status hidden"></div>
     <div id="loot-out" class="loot-out"></div>
+  </section>
+
+  <section class="view" data-view="battle-loot">
+    <div class="wip-banner" role="note">
+      🧪 <strong>Work in progress.</strong> This tool is experimental and still being built. Expect rough edges, and check close calls against the game before you act on them.
+    </div>
+
+    <div id="bl-steps" class="steps hidden">
+      <div class="step" data-state="pending" data-step="1">
+        <div class="step-icon"></div>
+        <div class="step-body">
+          <div class="step-title">Looking up player</div>
+          <div class="step-sub"></div>
+        </div>
+        <div class="step-count"></div>
+      </div>
+      <div class="step" data-state="pending" data-step="2">
+        <div class="step-icon"></div>
+        <div class="step-body">
+          <div class="step-title">Reading the battles</div>
+          <div class="step-sub"></div>
+        </div>
+        <div class="step-count"></div>
+      </div>
+      <div class="step" data-state="pending" data-step="3">
+        <div class="step-icon"></div>
+        <div class="step-body">
+          <div class="step-title">Reading the damage rankings</div>
+          <div class="step-sub"></div>
+        </div>
+        <div class="step-count"></div>
+      </div>
+      <div class="step" data-state="pending" data-step="4">
+        <div class="step-icon"></div>
+        <div class="step-body">
+          <div class="step-title">Pricing the loot</div>
+          <div class="step-sub"></div>
+        </div>
+        <div class="step-count"></div>
+      </div>
+    </div>
+    <div id="bl-status" class="status hidden"></div>
+    <div id="bl-hint" class="hint hidden">Enter your War Era username above to begin.</div>
+    <div id="bl-out" class="bl-out"></div>
   </section>
 
   <!-- ─── Manager Check-In view ────────────────────────── -->
@@ -1238,6 +1279,8 @@
 <script src="js/sp-advisor.js?v=20261103"></script>
 <script src="js/loot-core.js?v=20261121"></script>
 <script src="js/loot.js?v=20261121"></script>
+<script src="js/battle-loot-core.js?v=20261122"></script>
+<script src="js/battle-loot.js?v=20261122"></script>
 <script src="js/softcap.js?v=20261108"></script>
 <script src="js/toolkit.js?v=20261113h"></script>
 <script src="js/router.js?v=20261113b"></script>

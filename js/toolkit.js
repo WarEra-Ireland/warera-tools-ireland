@@ -30,8 +30,8 @@
  *       a panel, grouped by category.
  * ═══════════════════════════════════════════════════════════════════ */
 const ToolkitShell = (() => {
-  const TOOLS              = ['advisor', 'clockin', 'training', 'buddy-finder', 'products', 'wealth', 'mu', 'softcap', 'sp-advisor', 'loot', 'roster'];
-  const USERNAME_DRIVEN    = new Set(['buddy-finder', 'advisor', 'clockin', 'training', 'products', 'wealth', 'softcap', 'sp-advisor']);
+  const TOOLS              = ['advisor', 'clockin', 'training', 'buddy-finder', 'products', 'wealth', 'mu', 'softcap', 'sp-advisor', 'loot', 'fighting-build', 'battle-loot', 'roster'];
+  const USERNAME_DRIVEN    = new Set(['buddy-finder', 'advisor', 'clockin', 'training', 'products', 'wealth', 'softcap', 'sp-advisor', 'fighting-build', 'battle-loot']);
 
   const MODULES = {
     roster:         () => RosterTool,
@@ -45,6 +45,8 @@ const ToolkitShell = (() => {
     softcap:        () => GearSoftcapTool,
     'sp-advisor':   () => SkillPointAdvisorTool,
     loot:           () => LootAdvisorTool,
+    'fighting-build': () => FightingBuildTool,
+    'battle-loot':  () => BattleLootTool,
   };
 
   // Each tool's name, icon and explainer, shown in the tool list, on the
@@ -62,6 +64,8 @@ const ToolkitShell = (() => {
     softcap:        { icon: '🛡️', title: 'Gear Softcap Advisor', desc: `Find the cheapest chest, pants and boots that give the same armor and dodge.` },
     'sp-advisor':   { icon: '🧮', title: 'Skill Point Advisor', desc: `Where your next skill point should go for the most money a day, or the most damage in a war build, and a plan for the levels ahead without a reset.` },
     loot:           { icon: '📦', title: 'Loot Advisor', desc: `Sell, craft or open what you hold, or buy in to craft: what scraps and cases are worth at the latest prices, and which rolls to sell or dismantle.` },
+    'fighting-build': { icon: '⚔️', title: 'Fighting Build Optimiser', desc: `Searches skill, gear, pill and company builds for the most damage your income can carry, at current market prices.` },
+    'battle-loot':  { icon: '🎁', title: 'Battle Loot Finder', desc: `The battles where a loot pool item takes the least damage, what each item is worth, and when it pays out.` },
   };
 
   const $mount    = document.getElementById('stg-mount');
@@ -292,7 +296,7 @@ const ToolkitShell = (() => {
   // ready, as the router's MODEL_VIEWS do: the .wasm loads after the page.
   // Only the latest activation runs, so a quick switch away and back
   // doesn't activate twice.
-  const MODEL_TOOLS = new Set(['training', 'products', 'sp-advisor']);
+  const MODEL_TOOLS = new Set(['training', 'products', 'sp-advisor', 'fighting-build']);
   let activation = 0;
   function driveActive() {
     const tool = state.active;
@@ -324,7 +328,7 @@ const ToolkitShell = (() => {
   const CATEGORIES = [
     { key: 'production', icon: '🏭', name: 'Production', tools: ['advisor', 'clockin', 'training'] },
     { key: 'profits',    icon: '💰', name: 'Profits',    tools: ['products', 'sp-advisor', 'loot', 'buddy-finder', 'wealth'] },
-    { key: 'combat',     icon: '⚔️', name: 'Combat',     tools: ['mu', 'softcap', 'roster'] },
+    { key: 'combat',     icon: '⚔️', name: 'Combat',     tools: ['mu', 'softcap', 'fighting-build', 'battle-loot', 'roster'] },
   ];
   $nav.innerHTML = CATEGORIES.map(c => `<div class="stg-nav-group" data-cat="${c.key}">
     <div class="stg-nav-cat">${c.icon} ${c.name}</div>
@@ -394,8 +398,10 @@ const ToolkitShell = (() => {
     const tool = state.pendingTool || (USERNAME_DRIVEN.has(state.active) ? state.active : null);
     state.pendingTool = null;
     if (tool) {
-      // The open tool keeps its other settings (tab, sort) for the new name.
-      const params = tool === state.active ? hashParams() : new URLSearchParams();
+      // The open tool keeps its other settings (tab, sort) for the new name,
+      // and so does a link to a tool that waited for a name (a shared build).
+      const linked = location.hash.slice(1).split('?')[0] === tool;
+      const params = tool === state.active || linked ? hashParams() : new URLSearchParams();
       params.set('u', u);
       if (!go(tool, params)) driveActive();   // same URL: run it again
     } else if (!state.active) go('home', new URLSearchParams({ u }));
@@ -458,7 +464,7 @@ const ToolkitShell = (() => {
     supports: tool => TOOLS.includes(tool),
     /**
      * Router entry, for #home and for each hosted tool's own route
-     * (#advisor?u=toie), which the router passes on as tool=advisor.
+     * (#advisor?u=Name), which the router passes on as tool=advisor.
      * @param {URLSearchParams} [params]
      */
     activate(params) {

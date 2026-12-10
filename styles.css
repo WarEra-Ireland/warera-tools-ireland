@@ -2626,6 +2626,276 @@ table.rs-table {
   .loot-ticker-end { margin-left: 0; }
 }
 
+/* Battle Loot Finder: classes scoped with bl-. */
+.bl-bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-end; margin: 4px 0 8px; }
+.bl-field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.bl-btn, .bl-seg button {
+  padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-strong);
+  background: var(--panel); color: var(--text); font: inherit; font-size: 14px;
+}
+.bl-btn, .bl-seg button { cursor: pointer; }
+.bl-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; text-decoration: none; white-space: nowrap; }
+.bl-btn:hover:not(:disabled) { border-color: var(--text); }
+.bl-btn svg { flex: none; }
+.bl-small { padding: 4px 10px; font-size: 13px; }
+.bl-btn:disabled { opacity: .6; cursor: default; }
+.bl-primary { background: var(--accent-dim); border-color: var(--accent); font-weight: 600; }
+/* Refresh: one button, with the age of the read as a tag on its end
+   that turns amber, then red, as the read ages. */
+.bl-refresh { --age: var(--accent); display: inline-flex; align-items: stretch; min-height: 36px; padding: 0; border: 0; border-radius: 6px; background: none; font: inherit; cursor: pointer; }
+.bl-refresh:hover:not(:disabled) { background: none; }
+.bl-refresh[data-age="old"] { --age: var(--warn); }
+.bl-refresh[data-age="stale"] { --age: var(--danger); }
+.bl-refresh-do { display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 6px 0 0 6px; background: var(--panel); color: var(--text); font-size: 14px; }
+.bl-refresh:hover:not(:disabled) .bl-refresh-do { border-color: var(--text); }
+.bl-refresh-age { display: inline-flex; align-items: center; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--age) 45%, var(--border)); border-left: 0; border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--age) 12%, transparent); color: var(--age); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.bl-refresh:disabled { opacity: .6; cursor: default; }
+.bl-seg { display: inline-flex; }
+.bl-seg button { border-radius: 0; margin-left: -1px; color: var(--muted); }
+.bl-seg button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.bl-seg button:last-child { border-radius: 0 6px 6px 0; }
+.bl-seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--text); border-color: var(--accent); position: relative; z-index: 1; }
+.bl-read { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.bl-sub { color: var(--muted); font-size: 13px; line-height: 1.5; }
+.bl-name { font-size: 14px; font-weight: 700; }
+.bl-vs { color: var(--muted); font-weight: 400; }
+.bl-tag { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+.bl-links { display: inline-flex; align-items: center; gap: 8px; }
+.bl-gone { margin: 0 0 8px; }
+.bl-facts { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.bl-held { color: var(--accent); }
+/* Faded: a pool or battle that pays later than the time chosen. One level only, so the figures stay readable. */
+.bl-late { opacity: .7; }
+
+/* Time chip: how long until a pool pays. */
+.bl-time {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px;
+  font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap;
+  border: 1px solid var(--border-strong); color: var(--text);
+}
+/* A small timer: a dial with a quarter gone. */
+.bl-time::before { content: ''; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid currentColor; background: conic-gradient(currentColor 0 25%, transparent 0); }
+.bl-time.hot { background: var(--accent-dim); border-color: var(--accent); }
+.bl-time.far { color: var(--muted); border-color: var(--border); font-weight: 500; }
+
+/* Item chip: as the game shows gear, its picture on a ground of its
+   rarity's colour. The ground is the one the Fighting Build Optimiser's
+   gear tiles are drawn on. */
+.bl-chip {
+  --rar: var(--muted); display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; flex: none;
+  border-radius: 7px; vertical-align: middle;
+}
+.bl-chip img { width: 22px; height: 22px; object-fit: contain; filter: drop-shadow(0 2px 2px rgba(0,0,0,.45)); }
+.bl-chip.bl-chip-unknown { background: var(--panel-2); border: 1.5px dashed var(--border-strong); box-shadow: none; color: var(--muted); font-weight: 700; font-size: 14px; }
+.bl-loot { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.bl-val { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bl-val.est { font-weight: 500; color: var(--muted); }
+
+/* Point tracks: each side's points towards winning the round. */
+.bl-tracks { display: grid; gap: 4px; margin: 8px 0 2px; }
+.bl-track-row { display: grid; grid-template-columns: 24px 26px minmax(60px, 1fr) 66px 116px; gap: 8px; align-items: center; font-size: 13px; }
+.bl-flag { font-size: 17px; line-height: 1; }
+.bl-pips { display: inline-flex; gap: 3px; }
+.bl-pip { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--muted); }
+.bl-pip.won { background: var(--text); border-color: var(--text); }
+.bl-track { height: 8px; border-radius: 4px; background: var(--panel-2); overflow: hidden; border: 1px solid var(--border); }
+.bl-fill { display: block; height: 100%; border-radius: 3px; opacity: .45; }
+.bl-track-row.lead .bl-fill { opacity: 1; }
+.bl-pts { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+.bl-of { font-weight: 400; color: var(--muted); }
+.bl-track-row.lead .bl-pts { color: var(--text); font-weight: 600; }
+.bl-lead { font-size: 12px; color: var(--muted); white-space: nowrap; }
+
+/* The board: one row per battle. */
+.bl-board { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--panel); margin-bottom: 12px; }
+.bl-board-head, .bl-row > summary { display: grid; grid-template-columns: 84px minmax(180px, 1.2fr) minmax(150px, 1fr) minmax(150px, 1fr) 20px; gap: 12px; }
+/* The board's help sits in its heading's last column. */
+.bl-board > .section-help { top: 1px; right: 6px; }
+.bl-board-head { align-items: center; padding: 8px 14px; font-size: 12px; color: var(--muted); background: var(--panel-2); }
+/* A heading that puts the board in its column's order; the one in force is marked. */
+.bl-sort { justify-self: start; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.bl-sort:hover { color: var(--text); text-decoration: underline; }
+.bl-sort::after { content: ' ▲'; font-size: 9px; vertical-align: 1px; opacity: .3; }
+.bl-sort[aria-pressed="true"] { color: var(--text); font-weight: 600; }
+.bl-sort[aria-pressed="true"]::after { opacity: 1; }
+.bl-narrow { display: none; }
+.bl-row { border-top: 1px solid var(--border); scroll-margin-top: 12px; }
+.bl-row > summary { align-items: center; padding: 10px 14px; cursor: pointer; list-style: none; }
+.bl-row > summary::-webkit-details-marker { display: none; }
+.bl-row > summary::after { content: '▸'; color: var(--muted); }
+.bl-row[open] > summary::after { content: '▾'; }
+.bl-row.later > summary { opacity: .8; }
+.bl-row.later > summary .bl-late { opacity: 1; }
+.bl-row-body { padding: 14px 14px 22px; }
+/* An opened row stands apart from the list: its heading turns into a
+   title bar, its details sit in a well, and a firm edge closes it off
+   from the battles before and after. */
+.bl-row[open] { background: var(--bg); outline: 1px solid var(--border-strong); outline-offset: -1px; }
+.bl-row[open] > summary { background: var(--panel-2); border-bottom: 1px solid var(--border); }
+.bl-row.later[open] > summary { opacity: 1; }
+.bl-row[open] + .bl-row, .bl-row[open] + .bl-divide { border-top-color: var(--border-strong); }
+.bl-when { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; }
+.bl-back { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.bl-row-name { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; min-width: 0; }
+.bl-cell { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.bl-cell b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bl-kind { font-size: 11px; color: var(--muted); width: 38px; flex: none; }
+/* The board's headings name the figure on a wide screen; a narrow one has no headings. */
+.bl-unit { display: none; font-size: 12px; color: var(--muted); }
+.bl-unit.more { display: inline; }
+/* A cell's figure keeps one width, set against its item, so the items line up down the board. */
+.bl-fig { flex: none; width: 112px; display: inline-flex; align-items: baseline; justify-content: flex-end; gap: 5px; white-space: nowrap; }
+/* The player's damage in a battle, under its name. */
+.bl-mine { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.bl-you-tag { font-size: 11px; font-weight: 600; line-height: 1.5; padding: 0 7px; border-radius: 999px; background: var(--text); color: var(--panel); white-space: nowrap; }
+.bl-you { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.bl-progress { flex: 1 1 60px; max-width: 160px; height: 8px; border-radius: 4px; background: var(--panel-2); border: 1px solid var(--border); overflow: hidden; }
+.bl-progress > span { display: block; height: 100%; background: var(--accent); }
+.bl-divide { padding: 6px 14px; font-size: 12px; color: var(--muted); background: var(--panel-2); border-top: 1px solid var(--border); }
+/* In place of the rows that pay within the time chosen, when none does. */
+.bl-none { padding: 12px 14px; font-size: 14px; border-top: 1px solid var(--border); }
+
+/* A pool's shelf: its items cheapest first, priced in damage. */
+.bl-pools { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 28px; margin-top: 12px; }
+.bl-pool { min-width: 0; }
+/* The two pools share their rows, so their heads, the player's lines and the feet of their shelves line up. */
+@supports (grid-template-rows: subgrid) {
+  .bl-pool { display: grid; grid-template-rows: subgrid; grid-row: span 3; row-gap: 0; }
+  .bl-pool-head { grid-row: 1; }
+  .bl-you { grid-row: 2; }
+  .bl-shelf { grid-row: 3; }
+}
+.bl-pool-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.bl-pool-head b { color: var(--text); font-size: 14px; }
+/* A shelf never scrolls: it shows the items its width holds, and wraps if the page narrows. */
+.bl-shelf { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 0 8px; border-bottom: 2px solid var(--border-strong); }
+.bl-step {
+  flex: none; width: 92px; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 7px 4px 5px;
+  border-radius: 8px; border: 1.5px solid transparent; font-size: 13px; font-variant-numeric: tabular-nums; text-align: center;
+}
+/* An item's name and rolls; the damage it takes lines up along the foot of the shelf. */
+.bl-item { font-size: 11.5px; font-weight: 600; line-height: 1.25; min-height: 2.5em; text-wrap: balance; }
+.bl-stats { display: flex; flex-direction: column; font-size: 11px; line-height: 1.3; color: var(--muted); text-wrap: balance; }
+.bl-step b { font-size: 14px; white-space: nowrap; margin-top: auto; padding-top: 3px; }
+.bl-step .bl-chip { width: 38px; height: 38px; }
+.bl-step .bl-chip img { width: 28px; height: 28px; }
+.bl-step .bl-val { font-weight: 500; font-size: 12px; color: var(--muted); }
+.bl-step.yours b { color: var(--accent); }
+
+/* The map: every pool by when it pays and the damage its cheapest item takes. */
+.bl-fold { margin: 0 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+/* Its fold: the name, the map in small while it is shut, and the mark that it opens. */
+.bl-fold > summary {
+  display: grid; grid-template-columns: 170px minmax(0, 1fr) 16px; gap: 18px; align-items: center;
+  padding: 8px 14px; border-radius: 10px; cursor: pointer; list-style: none;
+}
+.bl-fold > summary::-webkit-details-marker { display: none; }
+.bl-fold > summary::after { content: '▸'; color: var(--muted); }
+.bl-fold[open] > summary::after { content: '▾'; }
+.bl-fold > summary:hover { background: var(--panel-2); }
+.bl-fold[open] > summary { border-bottom: 1px solid var(--border); border-radius: 10px 10px 0 0; }
+.bl-fold-name { display: flex; flex-direction: column; }
+.bl-fold-name b { font-size: 14px; }
+.bl-fold-body { padding: 12px 14px 0; }
+.bl-thumb { display: block; overflow: visible; }
+.bl-thumb text { font-size: 10px; fill: var(--muted); font-variant-numeric: tabular-nums; }
+.bl-thumb text.strong { fill: var(--text); font-weight: 600; }
+.bl-thumb-pt { fill: var(--r, var(--muted)); }
+.bl-thumb-pt.unknown { fill: var(--panel); stroke: var(--muted); stroke-width: 1; }
+.bl-thumb-pt.out { opacity: .5; }
+.bl-thumb-pt.mine { stroke: var(--text); stroke-width: 1.5; opacity: 1; }
+.bl-caption { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12px; color: var(--muted); }
+.bl-map { position: relative; margin: 0 0 6px; }
+.bl-map svg { display: block; }
+.bl-map text { font-size: 11px; fill: var(--muted); font-variant-numeric: tabular-nums; }
+.bl-map text.strong { fill: var(--text); font-weight: 600; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+.bl-map-grid { stroke: var(--border); stroke-width: 1; }
+.bl-map-axis { stroke: var(--border-strong); stroke-width: 1.5; }
+.bl-map-win { fill: color-mix(in srgb, var(--accent) 10%, transparent); }
+.bl-map-win-edge { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.bl-map-lead { stroke: var(--border-strong); stroke-width: 1; }
+.bl-map-strip { fill: var(--panel-2); opacity: .55; }
+.bl-dot {
+  position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; padding: 0; box-sizing: border-box;
+  border-radius: 50%; border: 1.5px solid var(--panel); background: var(--r, var(--muted)); cursor: pointer;
+}
+.bl-dot.battle { border-radius: 2px; }
+.bl-dot.unknown { background: var(--panel); border-color: var(--muted); }
+.bl-dot.out { opacity: .6; }
+/* Room for a finger around a point. */
+.bl-dot::before { content: ''; position: absolute; inset: -6px; }
+.bl-dot.on, .bl-dot:focus-visible { opacity: 1; outline: 2px solid var(--text); outline-offset: 2px; z-index: 2; }
+.bl-pin {
+  position: absolute; width: 46px; height: 24px; padding: 0; display: flex; align-items: center; justify-content: center;
+  border-radius: 999px; border: 2px solid var(--r, var(--border-strong)); background: var(--panel); color: inherit;
+  font: inherit; font-size: 14px; line-height: 1; cursor: pointer; white-space: nowrap;
+}
+.bl-pin.battle { border-radius: 5px; }
+.bl-pin.unknown { border-style: dashed; }
+.bl-pin.held { background: var(--accent-dim); }
+.bl-pin.mine { box-shadow: 0 0 0 2px var(--text); }
+/* A point without a label shows one while it is read. */
+.bl-pin.off { display: none; }
+.bl-pin.on { display: flex; opacity: 1; z-index: 3; outline: 2px solid var(--text); outline-offset: 1px; }
+.bl-readout {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-height: 34px; margin: 0 0 8px; padding: 6px 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--panel); font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.bl-readout a.bl-btn { margin-left: auto; padding: 3px 10px; font-size: 13px; }
+/* Arrows that step through the points, for a screen without a mouse. */
+.bl-stepper { display: none; gap: 6px; }
+.bl-stepper .bl-btn { min-width: 40px; font-size: 18px; line-height: 1; }
+.bl-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; font-size: 12px; color: var(--muted); margin-bottom: 14px; }
+.bl-key { display: inline-block; width: 22px; height: 12px; border: 2px solid var(--muted); border-radius: 999px; vertical-align: -2px; margin-right: 5px; }
+.bl-key.battle { border-radius: 3px; }
+.bl-key.held { background: var(--accent-dim); }
+.bl-key.mine { box-shadow: 0 0 0 2px var(--text); margin-left: 2px; }
+.bl-key.unknown { border-style: dashed; }
+
+/* The bubble a tap, the mouse or the keyboard opens on a part of the page. */
+.bl-tip {
+  position: fixed; z-index: 1000; box-sizing: border-box; max-width: min(280px, calc(100vw - 16px)); padding: 6px 10px;
+  border: 1px solid var(--border-strong); border-radius: 8px; background: var(--panel); color: var(--text);
+  box-shadow: 0 6px 20px #0005; font-size: 12.5px; font-weight: 400; line-height: 1.45; pointer-events: none;
+}
+.bl-tip[hidden] { display: none; }
+[data-bl-tip] { cursor: help; }
+.bl-row > summary [data-bl-tip] { cursor: inherit; }
+[data-bl-tip]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+/* Words and figures with more to say. */
+.bl-hint { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
+
+@media (max-width: 720px) {
+  .bl-read { margin-left: 0; }
+  .bl-btn, .bl-seg button { min-height: 36px; }
+  .bl-pools { grid-template-columns: 1fr; }
+  .bl-board-head, .bl-row > summary { grid-template-columns: 76px 1fr 16px; }
+  /* The headings become a row of the three orders. */
+  .bl-board-head { display: flex; flex-wrap: wrap; gap: 4px 18px; padding-right: 44px; }
+  .bl-board > .section-help { top: 6px; }
+  .bl-board-head > span { display: none; }
+  .bl-sort { min-height: 28px; }
+  .bl-narrow { display: inline; }
+  .bl-row > summary > .bl-cell { grid-column: 1 / 3; }
+  .bl-unit { display: inline; }
+  .bl-fig { width: 134px; }
+  .bl-row > summary::after { grid-column: 3; grid-row: 1; }
+  .bl-track-row { grid-template-columns: 22px 24px minmax(30px, 1fr) 60px 66px; gap: 6px; }
+  .bl-tag { white-space: normal; }
+  .bl-wide { display: none; }
+  /* The map's fold stacks: its name, then the map in small across the card. */
+  .bl-fold > summary { grid-template-columns: minmax(0, 1fr) 16px; gap: 8px 12px; padding: 10px 14px; }
+  .bl-fold > summary > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+  .bl-fold-body { padding: 10px 14px 0; }
+  /* What a point says, under the arrows that step through them. */
+  .bl-stepper { display: inline-flex; }
+  .bl-readout { min-height: 84px; align-content: flex-start; }
+  .bl-stepper { order: -2; }
+  .bl-readout a.bl-btn { order: -1; min-height: 36px; }
+  .bl-readout .bl-name { flex-basis: 100%; }
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  *  IRELAND DONATION DRAW
  *  Public government tool; all classes are scoped with idd-.
@@ -3974,12 +4244,13 @@ body.fb-noscroll { overflow: hidden; }
 /* Gear as slot tiles: as in the game, the item's picture on a background in
    its rarity colour (armour pictures are the same for every tier). Colours follow the game's convention;
    the tooltip and alt text name the rarity, and it's written beside the tile only where the colour can't carry it. */
-.fb-slot { --rar: var(--muted); position: relative; display: inline-grid; place-items: center; width: 40px; height: 40px; flex: none;
-  border-radius: 7px; border: 1px solid color-mix(in srgb, var(--rar) 70%, #000);
+.fb-slot { --rar: var(--muted); position: relative; display: inline-grid; place-items: center; width: 40px; height: 40px; flex: none; border-radius: 7px; }
+/* The ground itself, shared with the Battle Loot Finder's item chips. */
+.fb-slot, .bl-chip { border: 1px solid color-mix(in srgb, var(--rar) 70%, #000);
   background: radial-gradient(circle at 50% 35%, color-mix(in srgb, var(--rar) 85%, #fff), var(--rar) 45%, color-mix(in srgb, var(--rar) 55%, #000));
   box-shadow: inset 0 1px 0 rgba(255,255,255,.18); }
-.view[data-view="fighting-build"] { --rar-common: #9ca3af; --rar-uncommon: #22c55e; --rar-rare: #3b82f6; --rar-epic: #a855f7; --rar-legendary: #f59e0b; --rar-mythic: #ef4444; }
-html[data-theme="light"] .view[data-view="fighting-build"] { --rar-common: #6b7280; --rar-uncommon: #16a34a; --rar-rare: #2563eb; --rar-epic: #9333ea; --rar-legendary: #ca8a04; --rar-mythic: #dc2626; }
+.view[data-view="fighting-build"], .view[data-view="battle-loot"] { --rar-common: #9ca3af; --rar-uncommon: #22c55e; --rar-rare: #3b82f6; --rar-epic: #a855f7; --rar-legendary: #f59e0b; --rar-mythic: #ef4444; }
+html[data-theme="light"] .view[data-view="fighting-build"], html[data-theme="light"] .view[data-view="battle-loot"] { --rar-common: #6b7280; --rar-uncommon: #16a34a; --rar-rare: #2563eb; --rar-epic: #9333ea; --rar-legendary: #ca8a04; --rar-mythic: #dc2626; }
 /* After .fb-slot, whose own --rar is only the fallback. */
 .fb-rar-common { --rar: var(--rar-common); } .fb-rar-uncommon { --rar: var(--rar-uncommon); } .fb-rar-rare { --rar: var(--rar-rare); }
 .fb-rar-epic { --rar: var(--rar-epic); } .fb-rar-legendary { --rar: var(--rar-legendary); } .fb-rar-mythic { --rar: var(--rar-mythic); }

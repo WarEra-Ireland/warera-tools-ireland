@@ -2707,11 +2707,11 @@ const FightingBuildTool = (() => {
 
   // Redraw each half minute so the countdown keeps up, and re-read the bars
   // just after each tick lands (about 15 s past the hour). Only while the
-  // tool is on screen: the router hides an inactive view rather than removing
-  // it, and activate re-reads the bars on the way back.
+  // tool is on screen: a view that isn't shown is hidden rather than removed,
+  // and activate re-reads the bars on the way back.
   const $view = document.querySelector('.view[data-view="fighting-build"]');
   setInterval(() => {
-    if (!market || !$view?.classList.contains('active') || document.hidden || !document.getElementById('fb-debuff')) return;
+    if (!market || !$view?.offsetParent || document.hidden || !document.getElementById('fb-debuff')) return;
     if (debuffLive?.at && hourMark(Date.now() - 30_000) > hourMark(debuffLive.at)) loadDebuff();
     else renderDebuff();
   }, 30_000);

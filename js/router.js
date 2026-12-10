@@ -6,11 +6,13 @@
  *    #mu                  Irish Military Units
  *    #mu?filter=open      MU tool with the "Has slots" filter applied
  *    #advisor             Migration Advisor (empty)
- *    #advisor?u=toie      Migration Advisor auto-running for "toie"
+ *    #advisor?u=Name      Migration Advisor auto-running for "Name"
  *    #clockin             Manager Check-In (empty)
- *    #clockin?u=toie      Manager Check-In auto-running for "toie"
+ *    #clockin?u=Name      Manager Check-In auto-running for "Name"
  *    #training            Employee Training card guide (no username)
  *    #loot                Loot Advisor (no username)
+ *    #battle-loot         Battle Loot Finder (empty)
+ *    #battle-loot?u=Name  Battle Loot Finder auto-running for "Name"
  *
  *  Params live inside the hash (after a literal '?') so the whole route
  *  is portable as one fragment and survives static hosting that doesn't
@@ -24,7 +26,7 @@
  *  Idempotency: activate(params) runs every time a view becomes active,
  *  not just on first mount. Tools handle being called repeatedly: MU
  *  doesn't re-fetch its data, the advisor only re-runs if the username
- *  changed. This is what makes hash edits like #advisor to #advisor?u=toie
+ *  changed. This is what makes hash edits like #advisor to #advisor?u=Name
  *  pick up the new param without a full reload.
  *
  *  Navigation: two tabs sit in the header. Within the Irish tab, users
@@ -158,7 +160,7 @@
   // shows the same player. Removing the active player leaves none active.
   const PLAYER_VIEWS = new Set([
     'dashboard', 'home', 'advisor', 'clockin', 'softcap', 'products', 'training',
-    'wealth', 'buddy-finder', 'fighting-build', 'sp-advisor',
+    'wealth', 'buddy-finder', 'fighting-build', 'sp-advisor', 'battle-loot',
   ]);
   function withActivePlayer(r) {
     if (!PLAYER_VIEWS.has(r.view) || r.params.get('u')) return;
