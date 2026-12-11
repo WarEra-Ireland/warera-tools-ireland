@@ -99,8 +99,8 @@ const EconomySnapshot = (() => {
       managerRates: Managers.rateBand(wageStats, config?.skills?.management?.levels),
       // Product switches: the concrete a switch takes, priced at recent trades.
       concretePrice: price('concrete') ?? null, changeItemCost: config?.company?.changeItemCost ?? 5,
-      // What a scrap sells for, at recent trades; null when none traded.
-      scrapPrice: price('scraps') ?? null,
+      // What a steel sells for, at recent trades (a tool craft takes some); null when none traded.
+      steelPrice: price('steel') ?? null,
     };
   }
 
@@ -108,15 +108,15 @@ const EconomySnapshot = (() => {
 
   /*
    *  The owner's Management totals a build can reach: each ordinary level's
-   *  value with the prestige put in it, with and without strategic
+   *  value with the mastery put in it, with and without strategic
    *  resources (a Private Mercenary gets none), and every whole total
    *  between. `skill` is the profile's management record, `values` the
    *  config's values by level.
    */
-  function managementTotals(values, skill, prestigeSkillBonusLevels = 1) {
+  function managementTotals(values, skill) {
     if (!values?.length) return [];
-    const prestige = skill?.prestige || 0, strategic = skill?.strategic || 0;
-    const reach = values.map((_, level) => Skills.skillValueAtLevel(values, Skills.effectiveLevel(level, prestige, prestigeSkillBonusLevels)));
+    const mastery = Skills.masteryOf(skill), strategic = skill?.strategic || 0;
+    const reach = values.map((_, level) => Skills.skillValueAtLevel(values, Skills.effectiveLevel(level, mastery)));
     const all = [...reach, ...reach.map(v => v + strategic), skill?.total].filter(Number.isFinite);
     const lo = Math.floor(Math.min(...all)), hi = Math.ceil(Math.max(...all));
     return Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
@@ -374,7 +374,7 @@ const EconomySnapshot = (() => {
         incomeTax: incomeTax[r.region?.country], manager: r.manager })) });
     const market = marketOf({ config: g, ppValue: raw.ppValue?.data, price: c => prices[c]?.value ?? null });
     const totals = managementTotals(g.skills?.management?.levels && Object.entries(g.skills.management.levels)
-      .sort((a, b) => +a[0] - +b[0]).map(([, l]) => l.value), user.skills?.management, g.user?.prestige?.skillBonusLevels ?? 1);
+      .sort((a, b) => +a[0] - +b[0]).map(([, l]) => l.value), user.skills?.management);
     const valued = market.ppValue ? valueCompanies(team, market, { totals, now: now ?? (Date.parse(raw.companies.fetchedAt) || Date.now()) })
       : { companies: {}, trainings: {}, reason: "The game's PP value didn't load." };
     const companies = rows.map(({ company: c }) => ({
@@ -412,7 +412,7 @@ const EconomySnapshot = (() => {
       gameConfig || request('gameConfig.getGameConfig', {}).then(stamped),
       countries || request('country.getAllCountries', {}).then(stamped),
     ]);
-    const traded = [...Object.entries(gameConfig.data?.items || {}).filter(([, it]) => it.productionPoints > 0).map(([code]) => code), 'scraps'];
+    const traded = [...Object.entries(gameConfig.data?.items || {}).filter(([, it]) => it.productionPoints > 0).map(([code]) => code)];
     const [companies, ppValue, managerWageStats, sales] = await Promise.all([
       loadCompanies(player),
       request('gameStat.getPpMoneyValue', null).then(stamped).catch(() => null),

@@ -21,6 +21,9 @@ const SkillPointAdvisorCore = (() => {
   const fighting = () => inNode ? require('./fighting-core.js') : FightingCore;
 
   const ECONOMY_SKILLS = ['energy', 'production', 'companies', 'management'];
+  // The last player level that brings skill points; each level past it
+  // brings a mastery point instead.
+  const SKILL_POINT_LEVELS = 50;
   const DAY_MS = 864e5;
   // A gain smaller than this is no gain.
   const EPS = 1e-9;
@@ -38,7 +41,7 @@ const SkillPointAdvisorCore = (() => {
 
   /*
    *  The player's skills as the advisor reads them, from user.getUserById
-   *  and the game config: ordinary levels, prestige and strategic bonuses
+   *  and the game config: ordinary levels, mastery and strategic bonuses
    *  per skill, the point budget and what's free, points a level, and the
    *  reset's cost (0.5 a spent point, combat included; free while the game
    *  offers one) and when one is next allowed (one per 7 days).
@@ -47,7 +50,7 @@ const SkillPointAdvisorCore = (() => {
     const tables = tablesOf(gameConfig);
     const skills = Object.fromEntries(Object.keys(tables).map(k => {
       const s = user.skills?.[k] || {};
-      return [k, { level: s.level || 0, prestige: s.prestige || 0, strategic: s.strategic || 0 }];
+      return [k, { level: s.level || 0, mastery: Skills.masteryOf(s), strategic: s.strategic || 0 }];
     }));
     const levels = Object.fromEntries(Object.entries(skills).map(([k, s]) => [k, s.level]));
     const spent = Object.values(levels).reduce((t, l) => t + Skills.costToReachLevel(l), 0);
@@ -59,9 +62,9 @@ const SkillPointAdvisorCore = (() => {
     const cooldown = (u.resetSkillDaysCooldown ?? 7) * DAY_MS;
     return {
       level, budget, spent, free: Math.max(0, budget - spent), levels, skills, tables,
-      // Every level gives the same points (184 at level 46).
-      pointsPerLevel: level > 0 ? Math.round(budget / level) : 4,
-      prestigeSkillBonusLevels: u.prestige?.skillBonusLevels ?? 1,
+      // Every level up to SKILL_POINT_LEVELS gives the same points (184 at
+      // level 46, 200 from level 50 on).
+      pointsPerLevel: level > 0 ? Math.round(budget / Math.min(level, SKILL_POINT_LEVELS)) : 4,
       reset: {
         cost: leveling.freeReset ? 0 : spent * (u.resetSkillsCostPerPoint ?? 0.5),
         free: !!leveling.freeReset,
@@ -70,11 +73,14 @@ const SkillPointAdvisorCore = (() => {
     };
   }
 
+  // The skill points player level `at` brings: none past SKILL_POINT_LEVELS.
+  const pointsAtLevel = (player, at) => at <= SKILL_POINT_LEVELS ? player.pointsPerLevel : 0;
+
   // A skill's value at an ordinary level: its table at the level with
-  // prestige, plus strategic resources.
+  // mastery, plus strategic resources.
   function valueAt(player, skill, level, { strategic = true } = {}) {
     const s = player.skills[skill], table = player.tables[skill];
-    const effective = Skills.effectiveLevel(level, s.prestige, player.prestigeSkillBonusLevels);
+    const effective = Skills.effectiveLevel(level, s.mastery);
     return Skills.skillValueAtLevel(table.values, effective) + (strategic ? s.strategic : 0);
   }
 
@@ -179,7 +185,8 @@ const SkillPointAdvisorCore = (() => {
    *  reached) that can be bought by the plan's last level, bought as soon
    *  as the free points cover it and the skill level is open, saving up
    *  until then. A better level out of reach by the last level doesn't
-   *  hold back one that isn't. Each level brings pointsPerLevel more.
+   *  hold back one that isn't. Each level brings pointsPerLevel more, up
+   *  to SKILL_POINT_LEVELS (pointsAtLevel).
    *  Stops `levelsAhead` levels on, or when nothing within reach gains.
    *  [{ level: the player level it's bought at, skill, from, to, cost,
    *  money, damage (scored at that level), fallback }]
@@ -187,10 +194,12 @@ const SkillPointAdvisorCore = (() => {
   function plan(player, score, { mode = 'economy', floor = null, levelsAhead = 20, skills } = {}) {
     let levels = { ...player.levels }, free = player.free, at = player.level;
     const last = player.level + levelsAhead, per = player.pointsPerLevel, steps = [];
+    // The points the levels after `from`, up to `to`, bring.
+    const gained = (from, to) => per * Math.max(0, Math.min(to, SKILL_POINT_LEVELS) - Math.min(from, SKILL_POINT_LEVELS));
     // The first player level `r` can be bought at, or null past the last.
     const buyableAt = (r) => {
       const short = r.cost - free;
-      const afford = short <= 0 ? at : per > 0 ? at + Math.ceil(short / per) : Infinity;
+      const afford = short <= 0 ? at : gained(at, SKILL_POINT_LEVELS) >= short ? at + Math.ceil(short / per) : Infinity;
       const opens = player.tables[r.skill].unlockAtLevel[r.to] ?? at;
       const from = Math.max(at, afford, opens);
       return from <= last ? from : null;
@@ -200,7 +209,7 @@ const SkillPointAdvisorCore = (() => {
       const pick = choose(options.filter(r => buyableAt(r) != null), { mode, floor });
       if (!pick) break;
       const from = buyableAt(pick);
-      free += (from - at) * per;
+      free += gained(at, from);
       at = from;
       free -= pick.cost;
       levels = { ...levels, [pick.skill]: pick.to };
@@ -251,7 +260,7 @@ const SkillPointAdvisorCore = (() => {
              availableAt: player.reset.availableAt, days: gain > EPS ? cost / gain : null };
   }
 
-  return { ECONOMY_SKILLS, tablesOf, playerOf, valueAt, maxLevel, economyScorer, refusedAttacks, warScorer, nextUpgrades, choose, plan,
+  return { ECONOMY_SKILLS, SKILL_POINT_LEVELS, tablesOf, playerOf, pointsAtLevel, valueAt, maxLevel, economyScorer, refusedAttacks, warScorer, nextUpgrades, choose, plan,
            bestEconomySplit, resetPayback };
 })();
 

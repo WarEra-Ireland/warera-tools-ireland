@@ -15,6 +15,7 @@ const FightingSnapshot = (() => {
   const inNode = typeof module !== 'undefined' && module.exports;
   // Companies, employees and trainings are valued by the employee model.
   const Economy = inNode ? require('./economy-snapshot.js') : EconomySnapshot;
+  const Skills = inNode ? require('./skill-rules.js') : SkillRules;
 
   const DEFAULT_SETTINGS = {
     // Shared battle conditions, applied alike to every candidate.
@@ -93,7 +94,7 @@ const FightingSnapshot = (() => {
     return { regenDividedBy: g.user?.regenDividedBy, healthCost: g.battle?.healthCost,
              energyCostPerAction: g.user?.energyCostPerAction ?? null,
              managerJobLevel: g.user?.featureUnlockLevels?.managerJob ?? null,
-             prestigeSkillBonusLevels: g.user?.prestige?.skillBonusLevels ?? 1, skills, items, rarities,
+             skills, items, rarities,
              upgradesConfig: { automatedEngine: g.upgradesConfig?.automatedEngine || { levels: {} } } };
   }
 
@@ -121,7 +122,7 @@ const FightingSnapshot = (() => {
       rankDamagePct: u.skills?.attack?.militaryRankPercent || 0,
       // The real spendable total, not level × 4.
       ordinarySkillBudget: u.leveling?.totalSkillPoints ?? 0,
-      prestigeBoosts: perSkill('prestige'),
+      masteryBoosts: Object.fromEntries(skillNames.map(k => [k, Skills.masteryOf(u.skills?.[k])])),
       // Flat skill bonuses from the alliance's (or a country without one's)
       // strategic resources, which the game adds to a skill's value whatever
       // its level. A Private Mercenary's profile has none.

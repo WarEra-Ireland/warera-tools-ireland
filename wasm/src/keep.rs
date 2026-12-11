@@ -267,8 +267,15 @@ impl Data {
                     nationality: nationality.clone(),
                     ..RulesEmployee::default()
                 };
-                let compared =
-                    RulesEmployee { production, traits: Some(e.held.clone()), ..listed.clone() };
+                // Coworkers' Lucky Charm and Jinx read their Luck: their own,
+                // and the total the game reports.
+                let compared = RulesEmployee {
+                    production,
+                    luck: or(r.luck, d.luck),
+                    training_luck: r.training_luck.or(r.observed_luck),
+                    traits: Some(e.held.clone()),
+                    ..listed.clone()
+                };
                 // The model. The API's `base` includes trained points; the
                 // wage is paid on it (plus the own traits' flat Production
                 // with `traitProductionPaid`), the rest (Rival, Mentor,
@@ -311,7 +318,7 @@ impl Data {
                         d.extra_production,
                     ),
                     responsibility: or(responsibility, d.responsibility),
-                    luck: or(r.observed_luck.unwrap_or(r.luck), d.luck),
+                    luck: or(r.luck, d.luck),
                     bonus: or(bonus_pct / 100.0, d.bonus),
                     specialization: or(spec_pct, d.specialization),
                     wage_expectation: or(1.0 + wage_pct / 100.0, d.wage_expectation),
@@ -329,6 +336,12 @@ impl Data {
                     events,
                     traits: Some(e.shown.clone()),
                     nationality,
+                    health_kick_years: e.health_kick_years,
+                    study_buddy_gain: e.study_buddy_gain,
+                    training_boost: e.training_boost,
+                    contract_days: e.contract_days,
+                    training_luck: r.training_luck.or(r.observed_luck),
+                    study_buddy_given: Rc::new([]),
                 };
                 let whole = |days: f64| if days.is_finite() { days.max(0.0).floor() } else { 0.0 };
                 Member {
@@ -518,6 +531,7 @@ impl Data {
             peers: Some(peers.into()),
             coworker_models: None,
             coworker_ids: others.iter().map(|o| o.id.clone()).collect(),
+            study_buddy_received: Rc::new([]),
             better_paid: others.iter().filter(|o| o.wage > x.wage).count() as f64,
             coworker_happiness: happiness.filter(|h| !h.is_empty()).map(|h| mean(&h)),
             place: Some(place),
@@ -567,6 +581,8 @@ impl Data {
             output: None,
             compared: Rc::new(RulesEmployee {
                 production: n.production,
+                // Luck isn't known: an average one, as hiring reads it.
+                luck: crate::fresh::Hire::AVERAGE_STAT,
                 traits: Some(Rc::from([])),
                 ..listed.clone()
             }),

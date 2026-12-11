@@ -11,7 +11,6 @@
 //! right.
 
 use crate::model::Situation;
-use crate::rules::toolbox_rate;
 use crate::traits::Trait::{self, *};
 
 /// Which stat `x.stat(arg, k)` moves.
@@ -50,8 +49,6 @@ pub trait HourlyEffects {
     fn tenure_days(&self) -> f64;
     /// `x.employed`.
     fn employed_days(&self) -> f64;
-    /// `x.e.luck`.
-    fn own_luck(&self) -> f64;
     /// `x.prod(d)`: flat Production.
     fn production(&mut self, delta: f64) -> f64;
     /// `x.pct(p)`: output, in %.
@@ -61,8 +58,13 @@ pub trait HourlyEffects {
     /// `x.resp(d)`.
     fn responsibility(&mut self, delta: f64) -> f64;
     fn luck(&mut self, delta: f64) -> f64;
-    /// `x.boxes(rate)`: toolboxes found per hour.
-    fn toolboxes(&mut self, rate: f64) -> f64;
+    /// Each coworker's Luck moves by `delta` (Lucky Charm, Jinx), and they
+    /// find toolboxes at their own Luck and rates.
+    fn team_luck(&mut self, delta: f64) -> f64;
+    /// `chances` more of the employee's toolbox chance an hour, which the
+    /// pass finds at the Luck it reads (the game: Luck x 0.1% x the traits'
+    /// toolbox multipliers).
+    fn toolboxes(&mut self, chances: f64) -> f64;
     /// `x.wage(f)`: the wage moves by the fraction f.
     fn wage(&mut self, factor: f64) -> f64;
     /// `x.raise(k)`: k Climber raises of +0.02 wage expectation.
@@ -252,11 +254,10 @@ pub fn hourly(t: Trait, x: &mut dyn HourlyEffects) -> f64 {
         CreatureOfHabit => 0.0,
         DiamondInTheRough => {
             let stat = StatArgument::of(x.arg());
-            let k = (x.tenure_days() / 10.0).floor().min(4.0);
-            x.stat(stat, k)
+            x.stat(stat, diamond_gain(x.tenure_days()))
         }
         Burnout => {
-            let k = -(x.tenure_days() / 20.0).floor().min(3.0);
+            let k = burnout_loss(x.tenure_days());
             x.production(k) + x.responsibility(k) + x.luck(k)
         }
         LateBloomer => {
@@ -320,27 +321,44 @@ pub fn hourly(t: Trait, x: &mut dyn HourlyEffects) -> f64 {
             -x.happiness(h)
         }
         FlightRisk | Anchor | Recruiter | Trainer => 0.0,
-        Scavenger => {
-            let r = toolbox_rate(x.own_luck());
-            x.output_percent(-25.0) + x.toolboxes(r)
-        }
+        Scavenger => x.output_percent(-25.0) + x.toolboxes(1.0),
         Salvager => {
             if x.situation().storage_full {
-                let r = toolbox_rate(x.own_luck());
-                x.toolboxes(r)
+                x.toolboxes(1.0)
             } else {
                 0.0
             }
         }
-        Gambler => x.luck(3.0) + x.output_percent(-15.0),
-        LuckyCharm => {
-            let n = x.situation().coworkers;
-            n * x.luck(3.0)
+        Gambler => x.luck(GAMBLER_LUCK) + x.output_percent(-15.0),
+        LuckyCharm => x.team_luck(3.0),
+        Jinx => x.team_luck(-2.0),
+    }
+}
+
+/// The Luck Gambler adds to its holder.
+const GAMBLER_LUCK: f64 = 3.0;
+
+/// Diamond in the Rough's gain to its stat after `tenure_days` in the company.
+fn diamond_gain(tenure_days: f64) -> f64 {
+    (tenure_days / 10.0).floor().min(4.0)
+}
+
+/// Burnout's loss to each stat after `tenure_days` in the company.
+fn burnout_loss(tenure_days: f64) -> f64 {
+    -(tenure_days / 20.0).floor().min(3.0)
+}
+
+/// The Luck a trait adds to its holder's own total after `tenure_days` in
+/// the company, which the game counts in the Luck it reports: Gambler's,
+/// Burnout's loss, and Diamond in the Rough's gain when its stat is Luck.
+pub fn own_luck(t: Trait, arg: Option<&str>, tenure_days: f64) -> f64 {
+    match t {
+        Gambler => GAMBLER_LUCK,
+        Burnout => burnout_loss(tenure_days),
+        DiamondInTheRough if StatArgument::of(arg) == StatArgument::Other => {
+            diamond_gain(tenure_days)
         }
-        Jinx => {
-            let n = x.situation().coworkers;
-            n * x.luck(-2.0)
-        }
+        _ => 0.0,
     }
 }
 
@@ -389,9 +407,6 @@ impl HourlyEffects for EngineCount<'_> {
     fn employed_days(&self) -> f64 {
         0.0
     }
-    fn own_luck(&self) -> f64 {
-        0.0
-    }
     fn production(&mut self, _: f64) -> f64 {
         0.0
     }
@@ -405,6 +420,9 @@ impl HourlyEffects for EngineCount<'_> {
         0.0
     }
     fn luck(&mut self, _: f64) -> f64 {
+        0.0
+    }
+    fn team_luck(&mut self, _: f64) -> f64 {
         0.0
     }
     fn toolboxes(&mut self, _: f64) -> f64 {

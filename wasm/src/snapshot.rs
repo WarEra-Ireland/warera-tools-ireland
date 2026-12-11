@@ -64,9 +64,9 @@ pub struct Snapshot {
     /// The owner's country (their citizenship), interned; 0 when unknown.
     pub owner_country: u32,
     pub toolbox_value: f64,
-    /// What a scrap sells for, in money (`scrapPrice`): the floor under a
-    /// tool's value (toolbox.rs).
-    pub scrap_price: f64,
+    /// What a steel sells for, in money (`steelPrice`): a tool craft takes
+    /// some (toolbox.rs). 0 when unknown.
+    pub steel_price: f64,
     /// The PP's money value (`ppValue`), set by the page; above 0 when known.
     pub pp_value: Option<f64>,
     pub companies: Vec<Company>,
@@ -106,7 +106,8 @@ pub struct Employee {
     pub record: EmployeeRecord,
     /// `e.gender` (the career's situation).
     pub gender: Option<Rc<str>>,
-    /// Pinned by the user.
+    /// Kept in their company: pinned by the user, or on a Long contract
+    /// (the game won't move them until it ends).
     pub locked: bool,
     /// `e.equipped?.id`, interned (0 for none).
     pub equipped: u32,
@@ -130,6 +131,13 @@ pub struct Employee {
     pub pending_training: bool,
     /// Their equipped tool has capacity left.
     pub has_tool: bool,
+    /// What the training cards keep on them (`healthKickYears`,
+    /// `studyBuddyGain`, `trainingBoost`, `contractDays`); 0 or false when
+    /// not reported.
+    pub health_kick_years: f64,
+    pub study_buddy_gain: f64,
+    pub training_boost: bool,
+    pub contract_days: f64,
 }
 
 /// The game's reported figures for an employee, each when known.
@@ -219,7 +227,7 @@ struct SnapshotInput {
     days: Option<f64>,
     hours: Option<f64>,
     toolbox_value: Option<f64>,
-    scrap_price: Option<f64>,
+    steel_price: Option<f64>,
     training_quota: Option<f64>,
     management: Option<f64>,
     management_pct: Option<f64>,
@@ -311,6 +319,11 @@ struct EmployeeInput {
     pending_training: Truthy,
     #[serde(default)]
     has_tool: Truthy,
+    health_kick_years: Option<f64>,
+    study_buddy_gain: Option<f64>,
+    #[serde(default)]
+    training_boost: Truthy,
+    contract_days: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -476,7 +489,7 @@ impl From<SnapshotInput> for Snapshot {
             management_pct: zero(input.management_pct),
             owner_country: intern_optional(input.owner_country.as_deref()),
             toolbox_value: zero(input.toolbox_value),
-            scrap_price: zero(input.scrap_price).max(0.0),
+            steel_price: zero(input.steel_price).max(0.0),
             pp_value: known(input.pp_value).filter(|&v| v > 0.0),
             companies: input.companies.into_iter().map(Company::from).collect(),
             employees: input.employees.into_iter().map(Employee::from).collect(),
@@ -591,11 +604,15 @@ impl From<EmployeeInput> for Employee {
                 })
                 .collect(),
             flags: 0,
+            reported_team_luck: 0.0,
+            reported_own_luck: 0.0,
             happiness_events: events(e.happiness_events),
             production_events: events(e.production_events),
             training_values,
         };
         record.update_flags();
+        record.reported_team_luck = record.team_luck();
+        record.reported_own_luck = record.reported_own_trait_luck();
         let finite_bit = |v: Option<f64>, bit: u8| if is_finite(v) { 1 << bit } else { 0 };
         let equipped = e.equipped.as_ref().map_or(0, |x| intern_optional(x.id.as_deref()));
         let check = EmployeeCheck {
@@ -619,7 +636,7 @@ impl From<EmployeeInput> for Employee {
         };
         Employee {
             gender: e.gender.map(Rc::from),
-            locked: e.locked.0,
+            locked: e.locked.0 || known(e.contract_days).is_some_and(|days| days > 0.0),
             equipped,
             specializations: e.specializations.map(|m| {
                 m.0.into_iter()
@@ -643,6 +660,10 @@ impl From<EmployeeInput> for Employee {
             shared_loss: zero(e.shared_loss),
             pending_training: e.pending_training.0,
             has_tool: e.has_tool.0,
+            health_kick_years: known(e.health_kick_years).unwrap_or(0.0).max(0.0),
+            study_buddy_gain: known(e.study_buddy_gain).unwrap_or(0.0).max(0.0),
+            training_boost: e.training_boost.0,
+            contract_days: known(e.contract_days).unwrap_or(0.0).max(0.0),
         }
     }
 }

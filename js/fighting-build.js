@@ -193,11 +193,11 @@ const FightingBuildTool = (() => {
       const s = result.effectiveSkills[name];
       if (!s) return '';
       const max = (snapshot.config.skills[name]?.values.length || 11) - 1;
-      const prestigeLevels = s.level - s.ordinary;
+      const masteryLevels = s.level - s.ordinary;
       const current = snapshot.profile.currentSkills?.[name] ?? null;
       const segments = Array.from({ length: Math.max(max, s.level) }, (_, i) => {
         const level = i + 1;
-        const cls = level <= s.ordinary ? 'on' : level <= s.level ? 'prestige' : '';
+        const cls = level <= s.ordinary ? 'on' : level <= s.level ? 'mastery' : '';
         return `<span class="fb-seg ${cls}${level > max ? ' over' : ''}"></span>`;
       }).join('');
       const change = current == null || current === s.ordinary ? ''
@@ -205,7 +205,7 @@ const FightingBuildTool = (() => {
       return `<div class="fb-skill fb-sk-${SKILL_COLOUR[name] || 'gray'}">
         <div class="fb-skill-head">${skillIcon(name)}<span class="fb-skill-value">${fmt(s.value, Number.isInteger(s.value) ? 0 : 1)}${SKILL_UNIT[name] || ''}</span>
           <span class="fb-skill-name">${SKILL_LABEL[name]}</span>
-          <span class="fb-skill-level">level ${s.level}${prestigeLevels ? ` <span class="fb-tag">+${prestigeLevels} prestige</span>` : ''}${
+          <span class="fb-skill-level">level ${s.level}${masteryLevels ? ` <span class="fb-tag">+${masteryLevels} mastery</span>` : ''}${
             s.strategic ? ` <span class="fb-tag" title="From your alliance's strategic resources">+${fmt(s.strategic, 0)} strategic</span>` : ''}</span>${change}</div>
         <div class="fb-segs" role="img" aria-label="${SKILL_LABEL[name]} level ${s.level} of ${max}">${segments}</div></div>`;
     };
@@ -1980,7 +1980,7 @@ const FightingBuildTool = (() => {
         company places than companies, the least profitable are left out; with more, each new company copies your median
         one and makes your self-work product.` }) : ''}
       ${fold('skills', 'Skills', { head: `${result.skillPoints.spent}${unit(`/${result.skillPoints.budget} points`)}` }, skillsBody, { help: `Laid
-        out as on the game's skills page. The count is of ordinary skill points; hatched segments are your fixed prestige
+        out as on the game's skills page. The count is of ordinary skill points; hatched segments are your fixed mastery
         levels, from their own budget. Where a skill differs from today, the change in ordinary level is shown.` })}`;
   }
 
@@ -2049,17 +2049,17 @@ const FightingBuildTool = (() => {
   function skillRow(name, max, eff) {
     const s = eff[name], level = edit.skills[name] || 0;
     const total = (market.config.skills[name]?.values.length || 11) - 1;
-    const prestige = s.level - s.ordinary;
+    const mastery = s.level - s.ordinary;
     const segs = Array.from({ length: total }, (_, i) => {
       const l = i + 1, locked = l > max;
-      return `<button type="button" class="fb-seg ${l <= level ? 'on' : l <= level + prestige ? 'prestige' : ''}${locked ? ' locked' : ''}"
+      return `<button type="button" class="fb-seg ${l <= level ? 'on' : l <= level + mastery ? 'mastery' : ''}${locked ? ' locked' : ''}"
         data-fb-m="seg" data-fb-skill="${name}" data-fb-level="${l}" ${locked ? 'disabled' : ''}
         aria-label="${SKILL_LABEL[name]} level ${l}${locked ? ', locked at your level' : ''}"></button>`;
     }).join('');
     return `<div class="fb-skill fb-skill-edit fb-sk-${SKILL_COLOUR[name] || 'gray'}" data-fb-skill-row="${name}">
       <div class="fb-skill-head">${skillIcon(name)}<span class="fb-skill-value">${fmt(s.value, Number.isInteger(s.value) ? 0 : 1)}${SKILL_UNIT[name] || ''}</span>
         <span class="fb-skill-name">${SKILL_LABEL[name]}</span>
-        <span class="fb-skill-level">level ${s.level}${prestige ? ` <span class="fb-tag">+${prestige} prestige</span>` : ''}</span>
+        <span class="fb-skill-level">level ${s.level}${mastery ? ` <span class="fb-tag">+${mastery} mastery</span>` : ''}</span>
         <span class="fb-skill-step">
           <button type="button" class="secondary fb-small" data-fb-m="dec" data-fb-skill="${name}" ${level <= 0 ? 'disabled' : ''} aria-label="${SKILL_LABEL[name]} down a level">−</button>
           <button type="button" class="secondary fb-small" data-fb-m="inc" data-fb-skill="${name}" ${level >= max ? 'disabled' : ''} aria-label="${SKILL_LABEL[name]} up a level">+</button>
@@ -2476,7 +2476,7 @@ const FightingBuildTool = (() => {
       note ? `<div class="fb-detail">${note}</div>` : ''}</td>
       <td class="num ${f.better === 'a' ? 'fb-better' : ''}">${show(f.a)}</td><td class="num ${f.better === 'b' ? 'fb-better' : ''}">${show(f.b)}</td>
       <td class="num fb-compare-delta">${diff(f.delta)}</td></tr>`; }).join('');
-    const lvl = (s) => `${s.level}${s.prestige ? ` <span class="fb-detail">(${s.ordinary} + prestige)</span>` : ''}`;
+    const lvl = (s) => `${s.level}${s.mastery ? ` <span class="fb-detail">(${s.ordinary} + mastery)</span>` : ''}`;
     const skills = [...c.skills].sort((x, y) => skillRank(x.name) - skillRank(y.name)).map(k => `<tr class="${k.same ? '' : 'fb-diff'}"><td>${SKILL_LABEL[k.name] || k.name}</td>
       <td>${lvl(k.a)}</td><td>${lvl(k.b)}</td><td class="num fb-compare-delta">${k.same ? '' : `${k.b.level - k.a.level > 0 ? '+' : ''}${k.b.level - k.a.level}`}</td></tr>`).join('');
     const PHASE = { unpilled: 'Loadout', buff: 'Buff phase', debuff: 'Debuff companion' };
@@ -2518,7 +2518,7 @@ const FightingBuildTool = (() => {
       const low = floor[name].level, high = name in max ? top[name].level : total;
       const segs = Array.from({ length: total }, (_, i) => {
         const l = i + 1, off = l < low || l > high;
-        return `<button type="button" class="fb-seg ${locked && l <= lock ? 'on' : l <= low ? 'prestige' : ''}${off ? ' locked' : ''}"
+        return `<button type="button" class="fb-seg ${locked && l <= lock ? 'on' : l <= low ? 'mastery' : ''}${off ? ' locked' : ''}"
           data-fb-lock-skill="${name}" data-fb-lock-level="${l}" ${off ? 'disabled' : ''}
           aria-label="Lock ${SKILL_LABEL[name]} at level ${l}"></button>`;
       }).join('');
@@ -2744,7 +2744,7 @@ const FightingBuildTool = (() => {
         <div class="fb-controls">
           <label class="fb-toggle"><input id="fb-budget-on" type="checkbox" ${s.equipmentBudget != null ? 'checked' : ''}> Equipment budget</label>
           <label>Target ₿ <input id="fb-budget" type="number" min="0" step="10" value="${s.equipmentBudget ?? 500}" ${s.equipmentBudget == null ? 'disabled' : ''}></label>
-        </div>`, { on: locksActive(s), help: `Lock a skill at a final effective level (prestige included).
+        </div>`, { on: locksActive(s), help: `Lock a skill at a final effective level (mastery included).
           Locking Companies fixes how many companies every build runs. A lock that can't be met is explained, never relaxed.
           The equipment budget is a soft target: it steers the starting builds and labels builds above it, which stay
           browsable.` })}`;

@@ -231,7 +231,9 @@ const ProductPickerTool = (() => {
     const concretePrice = m.prices.concrete?.price ?? null;
     if (!(concretePrice > 0)) return { reason: 'Concrete has no recent price, so a switch cannot be costed.' };
     const market = { ppValue: m.ppValue, list, types: Object.fromEntries(m.codes.map(c => [c, m.gameItems[c].type])), engineLevels: S.engineLevels,
-      gameMargin: S.gameValues ? EC.gameMargins(m.gameItems, S.gameValues, m.ppValue) : {}, concretePrice, changeItemCost: m.changeItemCost };
+      gameMargin: S.gameValues ? EC.gameMargins(m.gameItems, S.gameValues, m.ppValue) : {}, concretePrice, changeItemCost: m.changeItemCost,
+      // A tool craft's steel, which a toolbox's value counts, as on Employee Training.
+      steelPrice: m.prices.steel?.price ?? null };
     // The user as far as the team reads it: no bar reading, so a day's
     // trainings are a full bar's.
     const user = { _id: S.userId, username: m.username, country: S.country, skills: { management: S.management, energy: { total: S.energy } } };

@@ -140,7 +140,7 @@ const FightingCompare = (() => {
     });
 
     const names = [...new Set([...Object.keys(a.result.effectiveSkills), ...Object.keys(b.result.effectiveSkills)])];
-    const level = (r, n) => r.effectiveSkills[n] || { ordinary: 0, prestige: 0, level: 0 };
+    const level = (r, n) => r.effectiveSkills[n] || { ordinary: 0, mastery: 0, level: 0 };
     const skills = names.map(name => ({ name, a: level(a.result, name), b: level(b.result, name) }))
       .filter(s => s.a.level || s.b.level)
       .map(s => ({ ...s, same: s.a.level === s.b.level && s.a.ordinary === s.b.ordinary }));

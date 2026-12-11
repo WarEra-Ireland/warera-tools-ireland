@@ -8,6 +8,15 @@ const EmployeeAssignments = (() => {
   const title = code => EC.TRAIT[code]?.name || code;
   const finite = value => Number.isFinite(value) ? value : null;
   const hoursUntil = (date, now) => date ? Math.max(0, (Date.parse(date) - now) / 36e5) : Infinity;
+  // The sum of Luck the game reports at no less than 1: their own, and the
+  // flat Luck of their traits and coworkers (Lucky Charm, Jinx, Gambler,
+  // Burnout). The model reads it at no less than 1 after any change, so a
+  // gain after a Jinx counts only what it lifts above 1.
+  const luckSum = luck => {
+    if (!luck) return undefined;
+    const sum = (luck.contributions || []).reduce((s, c) => c.percent ? s : s + c.delta, luck.base + luck.trained);
+    return Number.isFinite(sum) ? sum : luck.total;
+  };
   // The game names a tool after its tier, the last digit of its item code
   // (`pickaxe3` is a Forge Hammer), coloured by the tier's rarity, and draws
   // one hammer per tier. Null for a code without a tier.
@@ -185,6 +194,7 @@ const EmployeeAssignments = (() => {
           // The game refused the saved cursor: reading from the newest covers the gap too.
           if (!refused(error)) throw error;
           s.gap = null;
+          store();
         }
       }
       let top = null;
@@ -276,7 +286,7 @@ const EmployeeAssignments = (() => {
         const span = Math.max(1, Date.parse(items[0].createdAt) - lastMs);
         const left = open.length - i, want = Math.ceil((lastMs - untilMs) / span * items.length / SLICES.limit);
         const room = round > SLICES.cutRounds ? 0 : Math.max(0, Math.min(want - 1, Math.floor((SLICES.perRound - next.length - left) / left)));
-        // Edges from the page down: span, 2 × span, 4 × span ..., the last piece takes what is left.
+        // Edges from the page down: span, 2 x span, 4 x span ..., the last piece takes what is left.
         const edges = [lastMs];
         for (let w = span; edges.length <= room && edges.at(-1) - w > untilMs; w *= 2) edges.push(edges.at(-1) - w);
         edges.push(untilMs);
@@ -428,17 +438,23 @@ const EmployeeAssignments = (() => {
       const traitProduction = EC.ownTraitProduction(e);
       const paid = EC.paidProduction({ production: e.base?.production || 0, traitProduction });
       return { id: e._id, name: e.name, company: company._id, age: e.age, retireInDays: e.retireInDays, locked: pinned.has(e._id),
-        production: e.base?.production, traitProduction, responsibility: e.base?.responsibility, luck: e.base?.luck ?? 0, trainingBaseLuck: e.base?.luck ?? 0, trainingLuck: e.breakdown?.luck?.total ?? 0,
+        production: e.base?.production, traitProduction, responsibility: e.base?.responsibility, luck: e.base?.luck ?? 0, trainingBaseLuck: e.base?.luck ?? 0, trainingLuck: luckSum(e.breakdown?.luck),
         potentialMax: e.potentialMax, potentialLeft: Math.max(0, (e.potentialMax || 0) - (e.potential || 0)), wage: e.wage, negotiationExpectation: e.wageExpectation,
         climberRaise: e.traits?.some(t => t.code === 'climber') ? paid / 4 * market.ppValue * 0.02
           * (e.traits.some(t => t.code === 'greedy') ? 1.2 : e.traits.some(t => t.code === 'modest') ? 0.85 : 1) : 0,
         gender: e.gender, nationality: e.nationality, traits: e.traits || [], specializations: { ...e.specializations, [company.itemCode]: currentSpec },
         tenure, employedDays: Math.max(0, (now - Date.parse(e.createdAt)) / 864e5),
         moveAgeHours: e.lastMovedAt ? Math.max(0, (now - Date.parse(e.lastMovedAt)) / 36e5) : Infinity,
+        // What the training cards keep on them: Health kick's years, Study
+        // buddy's points from coworkers, Double down's boost (on them, or on
+        // the hand it was dealt), and a Long contract's days left.
+        healthKickYears: e.healthKickYears || 0, studyBuddyGain: e.studyBuddyGain || 0,
+        trainingBoost: !!(e.trainingBoost || e.pendingTraining?.boosted),
+        contractDays: e.contractUntil ? Math.max(0, (Date.parse(e.contractUntil) - now) / 864e5) || 0 : 0,
         productionEvents: (e.productionBonus?.contributions || []).filter(x => x.source === 'event')
           .map(x => ({ delta: x.percent, hours: hoursUntil(x.until, now) })),
         happiness: external.map(h => ({ delta: h.delta, hours: hoursUntil(h.until, now), reason: h.reason })),
-        observed: { luck: e.breakdown?.luck?.total, trainingsPerDay: e.trainingsPerDay, production: e.breakdown?.production?.total, responsibility: e.breakdown?.responsibility?.total,
+        observed: { luck: luckSum(e.breakdown?.luck), trainingsPerDay: e.trainingsPerDay, production: e.breakdown?.production?.total, responsibility: e.breakdown?.responsibility?.total,
           happiness: e.happinessBreakdown?.value, bonus: e.productionBonus?.total, output: e.estimate?.production }, equipped,
         // For the keep step and recruiting: happiness lost over the working
         // life, the lasting losses a newcomer would share, a hand
@@ -450,13 +466,12 @@ const EmployeeAssignments = (() => {
     const tools = employees.flatMap(e => e.equipped ? [e.equipped] : []);
     for (const t of sparesFor(team, settings)) tools.push({ id: `spare:${t.id}`, name: toolLabel(t), type: t.type, bonus: t.bonus, hours: t.hours });
     // A toolbox counts the same in the plan, on the Train, Keep and Hire tabs
-    // and in the career simulation: what it is worth over the working lives,
-    // whatever the planning window. A tool found inside a shorter window
-    // goes on working after it, as a training's value does.
+    // and in the career simulation: its long-run worth to the workforce,
+    // whatever the planning window. What a steel sells for, when it is
+    // known: a tool craft takes some.
+    const steel = market.steelPrice > 0 ? { steelPrice: market.steelPrice } : {};
+    const toolboxValue = toolboxValueOf({ companies, employees, tools, ...steel });
     const lives = careerDays(employees.filter(e => !excluded.has(e.company)));
-    // What a scrap sells for, when it is known: the floor under that value.
-    const scrap = market.scrapPrice > 0 ? { scrapPrice: market.scrapPrice } : {};
-    const toolboxValue = toolboxValueOf({ companies, employees, tools, days: lives, ...scrap });
     // A day's trainings shared evenly among those who can train: everyone
     // with potential left, unless their company is disabled. Each learner
     // uses at most their own allowance (more with a Trainer coworker), so the
@@ -496,7 +511,7 @@ const EmployeeAssignments = (() => {
     const managementPct = Economy.managementPct(team.managementPoints);
     return { errors, snapshot: { companies, employees, tools, days, toolboxValue, trainingQuota, management: team.management || 0, managementPct,
       ownerCountry: team.country || null, minMax: settings.minMax,
-      ...scrap, ...(switches ? { switches } : {}) } };
+      ...steel, ...(switches ? { switches } : {}) } };
   }
 
   // --- Rendering ---
@@ -848,7 +863,7 @@ const EmployeeAssignments = (() => {
         + `<p><strong>Why it may skip a small gain.</strong> Prices come from recent trades, and every change takes effort. So the planner first takes ${100 * C.priceUncertainty}% off the output whose value depends on prices. It recommends a change only if what is left reaches ${100 * C.floorShare}% of the planned companies' profit over the window, or ${C.recentFactor} times that for anyone moved in the last ${C.recentHours / 24} days.</p>`
         + `<p><strong>Disabled companies.</strong> Their employees don't work, train or get paid there, so moving one to a working company can pay. When the working companies are full, a swap can put one of them to work and leave the employee they replace idle in the disabled company. The planner moves nobody else into a disabled company.</p>`
         + `<p><strong>Value over.</strong> With Careers, the planner counts every change until the last planned employee retires at ${EM.CFG.retireAge}, one year older per day worked or trained. A retired employee's place stays empty, because the planner doesn't count hiring a replacement. A shorter window ignores everything after it, so it favours quick wins over moves that pay back later.</p>`
-        + `<p><strong>Luck and other traits.</strong> Luck finds toolboxes while an employee works. Scavenger doubles them, and with the storage full only a Salvager finds any. A toolbox counts as what its tool would earn in your companies, or what its scraps sell for when that is more. When your companies find more toolboxes than their tools wear out, every employee soon has a tool. A new tool can then only replace a worse one, so more Luck makes each toolbox count for less. For Trainer and coworker Luck, the planner estimates what an extra training is worth, given the trainings your energy pays for each day. The planner values Recruiter only where it has a planned set of candidates.</p>`
+        + `<p><strong>Luck and other traits.</strong> Luck finds toolboxes while an employee works. Scavenger doubles them, and with the storage full only a Salvager finds any. A toolbox counts as what its tool scraps earn when they are crafted into tools for your employees, plus the steel its tool saves when your employees use tools of its rarity. Tool scraps can't be sold, so the more toolboxes your companies find, the less each one counts for. This is the long-run value: it assumes your employees hold the tools your toolboxes can keep them in, not the tools they hold today. For Trainer and coworker Luck, the planner estimates what an extra training is worth, given the trainings your energy pays for each day. The planner values Recruiter only where it has a planned set of candidates.</p>`
         + `<p><strong>What it leaves out.</strong> The planner searches within limits, so it may miss the best arrangement. Each employee moves at most once. The Not planned box lists the companies it can't plan, with the reason. Earnings assume employees stay, and leave out the chance they quit and future price changes. The planner changes nothing in the game.</p>`, { className: 'tr-section-help' });
     }
 

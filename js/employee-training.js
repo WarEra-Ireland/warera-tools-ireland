@@ -101,9 +101,7 @@ const EmployeeTrainingTool = (() => {
     ]);
     const items = config?.items || {};
     const codes = Object.keys(items).filter(c => items[c]?.productionPoints);
-    // Scraps are no company's product, but a dismantled tool gives them:
-    // their price is the least a toolbox is worth.
-    const traded = [...codes, 'scraps'];
+    const traded = codes;
     const pages = await trpcManyValues('transaction.getPaginatedTransactions', traded.map(itemCode => ({
       transactionType: 'trading', itemCode, limit: EC.PRICE_TRADES.sample,
     })), { fresh: true });
@@ -135,6 +133,8 @@ const EmployeeTrainingTool = (() => {
   // --- Calculator ---
   // The cards a hand of each rarity can hold, by kind. Trait kinds take one
   // trait (two for a Habit pair) from the lists below.
+  // Cut corners and Study buddy name a trait or a coworker for each stat,
+  // so they come only from a hand read from the game.
   const TRAIT_KINDS = {
     uncommon:  [{ card: 'reroll' }],
     rare:      [{ card: 'rehab', polarity: 'negative' }, { card: 'wildCard' }],
@@ -251,11 +251,23 @@ const EmployeeTrainingTool = (() => {
     if (c.card === 'drill' && c.stat === 'responsibility') return c.delta > 1 ? 'Big morale boost' : 'Morale boost';
     if (c.card === 'drill') return c.delta > 1 ? 'Intensive drill' : 'Drill';
     return { reroll: 'Reroll', negotiation: 'Negotiation', secondWind: 'Second wind', habit: 'New habit', habitPair: 'Two new habits',
-      rehab: 'Rehab', rehabAll: 'Clean slate', wildCard: 'Wild card', mentoring: 'Mentoring' }[c.card];
+      rehab: 'Rehab', rehabAll: 'Clean slate', wildCard: 'Wild card', mentoring: 'Mentoring', cram: 'Cram', doubleDown: 'Double down',
+      longShot: 'Long shot', healthKick: 'Health kick', retrain: 'Retrain', cutCorners: 'Cut corners', studyBuddy: 'Study buddy',
+      longContract: 'Long contract' }[c.card];
   }
+  const coworkerName = id => findEmployee(id)?.emp.name || 'a coworker';
+  const longShotPct = () => Math.round(100 * EC.longShotChance(employee()));
   function effectText(c) {
     if (c.card === 'reroll') return 'new hand';
     if (c.card === 'drill') return statGainText(c.stat, c.delta);
+    if (c.card === 'cram') return `${statGainText(c.stat, c.delta)}, −1 training potential`;
+    if (c.card === 'doubleDown') return 'next hand is never Common';
+    if (c.card === 'longShot') return `${statGainText(c.stat, c.delta)} on a ${longShotPct()}% chance`;
+    if (c.card === 'healthKick') return `−${c.delta} year of age`;
+    if (c.card === 'retrain') return `${c.delta} points from ${STAT_SHORT[c.stat]} to ${STAT_SHORT[c.to]}`;
+    if (c.card === 'cutCorners') return `${statGainText(c.stat, c.delta)} and ${c.code ? traitName(c.code) : 'a bad trait'}`;
+    if (c.card === 'studyBuddy') return `${statGainText(c.stat, c.delta)}, also on ${coworkerName(c.coworker)}`;
+    if (c.card === 'longContract') return `−${c.drop} pay multiplier, locked in for ${EmployeeModel.CFG.cards.longContractDays} days`;
     if (c.card === 'negotiation') return `−${Math.round(c.drop * 100)}% wage expectation`;
     if (c.card === 'secondWind') return `+${c.gain} training potential`;
     if (c.card === 'habit' || c.card === 'rehab') return c.code ? traitName(c.code) : 'pick the trait';
@@ -322,17 +334,21 @@ const EmployeeTrainingTool = (() => {
       const codes = (card === 'mentoring' ? [o.trait, o.traitTo] : [o.traitTo ?? o.trait, o.traitTo2]).map(codeOf).filter(Boolean);
       const polarity = EC.TRAIT[codes[0]]?.polarity;
       const fits = kind => kind.card === card && (
-        kind.card === 'drill' ? kind.stat === o.stat
+        kind.stat ? kind.stat === o.stat && (!kind.to || kind.to === o.to)
           : kind.card === 'habit' || kind.card === 'rehab' ? polarity === kind.polarity
             : true);
       const k = kinds.findIndex(fits);
       // A card this rarity's list doesn't hold is read from the offer, which
-      // names all of it: the card as another rarity holds it, or a habit or
-      // Rehab of the named trait's polarity.
+      // names all of it: the card as another rarity holds it, a habit or
+      // Rehab of the named trait's polarity, or a Cut corners or Study buddy
+      // with its stat and trait or coworker.
+      const named = card === 'cutCorners' && o.stat && codes[0] ? { card, stat: o.stat, delta: o.delta, code: codes[0] }
+        : card === 'studyBuddy' && o.stat && o.coworker ? { card, stat: o.stat, delta: o.delta, coworker: o.coworker } : null;
       const other = k >= 0 ? null : EC.RARITIES.flatMap(handKinds).find(fits)
-        || ((card === 'habit' || card === 'rehab') && polarity ? { card, polarity } : null);
+        || ((card === 'habit' || card === 'rehab') && polarity ? { card, polarity } : null) || named;
       if (k < 0 && !other) { missing++; console.warn('[training] unknown offer', o); return { k: -1 }; }
-      const field = { drill: 'delta', negotiation: 'drop', secondWind: 'gain' }[card];
+      const field = { drill: 'delta', negotiation: 'drop', secondWind: 'gain', cram: 'delta', longShot: 'delta',
+        healthKick: 'delta', retrain: 'delta', longContract: 'drop' }[card];
       if (field && (!Number.isFinite(o.delta) || o.delta <= 0)) {
         missing++;
         return { k: -1 };
@@ -633,6 +649,20 @@ const EmployeeTrainingTool = (() => {
 
   // A card as the verdict names it.
   const cardName = c => c.card === 'wildCard' ? 'Wild card' : `${cardTitle(c)} (${effectText(c)})`;
+  // The company a Long contract's value moves the employee to, or null. Its
+  // plan makes the move before the card, the order the game allows: a
+  // waiting hand doesn't stop a move, the contract does once it's taken.
+  function contractMove(x) {
+    if (x.c.card !== 'longContract' || x.value === null) return null;
+    const here = findEmployee(input.pick)?.entry.company._id;
+    const to = (x.plan?.changes || []).find(([id, company]) => id === input.pick && company !== here)?.[1];
+    return to ? team.companies.find(e => e.company._id === to)?.company || null : null;
+  }
+  // The Long contract card's note when its value counts that move.
+  function contractMoveText(to) {
+    const who = escapeHtml(input.who), where = escapeHtml(companyName(to)), days = EmployeeModel.CFG.cards.longContractDays;
+    return `<div class="tr-gc-note tr-warn" title="This value counts ${who} working at ${where} from today. Move them before taking the card: once it's taken, they can't be moved or fired for ${days} days. The game lets you move an employee while their hand waits.">Counts moving ${who} to ${where} first: a Long contract locks them in for ${days} days</div>`;
+  }
   // A random card is a gamble against a sure one when this share of its
   // outcomes is worth less than the runner-up.
   const GAMBLE_SHARE = 0.25;
@@ -668,6 +698,11 @@ const EmployeeTrainingTool = (() => {
     for (const x of ranked.filter(x => x.leftOut)) {
       const kept = x.c.codes.find(code => code !== x.leftOut), effect = EC.TRAIT[x.leftOut]?.when;
       notes.push(`${escapeHtml(cardName(x.c))} counts only ${escapeHtml(traitName(kept))}. ${escapeHtml(traitName(x.leftOut))}${effect ? ` (${escapeHtml(effect)})` : ''} would add to that${x === best ? '' : ', so weigh it yourself if the cards are close'}.`);
+    }
+    if (best.c.card === 'longContract') {
+      const to = contractMove(best), days = EmployeeModel.CFG.cards.longContractDays;
+      notes.push(to ? `Move ${escapeHtml(input.who)} to ${escapeHtml(companyName(to))}, then take ${escapeHtml(cardName(best.c))}: its value counts that move, and once it's taken they can't be moved or fired for ${days} days.`
+        : `${escapeHtml(cardName(best.c))} keeps them where they are: they can't be moved or fired for ${days} days.`);
     }
     // Negotiation below the wage floor isn't offered, so it isn't left out.
     for (const x of hand.filter(x => x.value === null && x.c.card !== 'negotiation')) {
@@ -712,6 +747,29 @@ const EmployeeTrainingTool = (() => {
       const pot = max => `<span class="tr-gc-pot">${gameIcon('potential')}${emp.potential || 0}/${max}</span>`;
       return face(heroIcon('potential', 'tr-gc-grey'), 'Training potential', { gain: `<span class="tr-gc-grey">+${c.gain}</span>`,
         detail: Number.isFinite(emp?.potentialMax) ? beforeAfter(pot(emp.potentialMax), pot(emp.potentialMax + c.gain)) : '' });
+    }
+    if (['cram', 'longShot', 'cutCorners', 'studyBuddy'].includes(c.card)) {
+      const shown = statShown(c.stat, c.delta);
+      const gain = `<span class="tr-stat-${c.stat}">+${shown}</span>`;
+      const detail = { cram: 'One training session less', longShot: `${longShotPct()}% chance, nothing on a miss`,
+        cutCorners: c.code ? `${traitBadge(c.code, 20)} ${escapeHtml(traitName(c.code))}` : 'and a bad trait',
+        studyBuddy: `+${shown} for ${escapeHtml(coworkerName(c.coworker))} too` }[c.card];
+      return face(heroIcon(c.stat, `tr-stat-${c.stat}`), STAT[c.stat], { gain, detail });
+    }
+    if (c.card === 'retrain') return face(`${heroIcon(c.stat, `tr-stat-${c.stat}`)}${gameIcon('arrow', 'tr-gc-arrow')}${heroIcon(c.to, `tr-stat-${c.to}`)}`,
+      `${STAT[c.stat]} to ${STAT[c.to]}`, { detail: `${c.delta} points move` });
+    if (c.card === 'healthKick') {
+      const emp = findEmployee(input.pick)?.emp;
+      return face(heroIcon('potential', 'tr-gc-grey'), 'One year younger', { gain: `<span class="tr-gc-good">−${c.delta}</span>`,
+        detail: Number.isFinite(emp?.age) ? `Age ${emp.age} → ${emp.age - c.delta}, a day more before retiring` : '' });
+    }
+    if (c.card === 'doubleDown') return face(heroIcon('reroll', 'tr-tier'), 'Next hand is never Common', { detail: 'Nothing now' });
+    if (c.card === 'longContract') {
+      const emp = findEmployee(input.pick)?.emp;
+      const after = Number.isFinite(emp?.wage) ? EC.cardOutcomes({ ...employee(), wage: emp.wage }, c)[0]?.employee.wage : null;
+      const wage = n => `<span class="tr-gc-wage">${gameIcon('wage')}${n.toFixed(4)}</span>`;
+      return face(heroIcon('wage', 'tr-gc-good'), `Locked in for ${EmployeeModel.CFG.cards.longContractDays} days`, { gain: `<span class="tr-gc-good">−${c.drop}</span>`,
+        detail: Number.isFinite(after) ? beforeAfter(wage(emp.wage), wage(after)) : '' });
     }
     if (c.card === 'mentoring') return c.code && c.to
       ? face(`<span class="tr-gc-from">${traitBadge(c.code, 20)}</span>${gameIcon('arrow', 'tr-gc-arrow')}${traitBadge(c.to)}`, escapeHtml(traitName(c.to)))
@@ -771,6 +829,7 @@ const EmployeeTrainingTool = (() => {
       // nothing only in the plan around it.
       const idle = x.idle ? (x.c.card === 'habitPair' || x.value === 0 ? escapeHtml(recruiterIdleText(x.c.card === 'habitPair')) : '')
         : x.c.code === 'recruiter' && x.value === 0 ? escapeHtml(recruiterIdleText(false, true)) : '';
+      const moveTo = contractMove(x);
       const groups = listed(x);
       const values = random(x).map(o => o.value);
       const split = groups.length ? `<div class="tr-split">${groups.map(g =>
@@ -790,6 +849,7 @@ const EmployeeTrainingTool = (() => {
                ${daily ? `<div class="tr-gc-note">${signedPP(x.value)} PP</div>` : ''}
                ${leftOut ? `<div class="tr-gc-note">${leftOut}</div>` : ''}
                ${idle ? `<div class="tr-gc-note">${idle}</div>` : ''}
+               ${moveTo ? contractMoveText(moveTo) : ''}
                ${gameDailyText(x.c)}
                ${split}${groups.length ? '' : bar}`}
         </div>
@@ -1134,7 +1194,7 @@ const EmployeeTrainingTool = (() => {
       ${hand.length ? refineLine(hand) : ''}
       ${v.html}
       ${hand.length ? `<div class="tr-hand-row">${handCards(hand, v.best)}
-        ${help('What the card values mean', `Each value is the extra profit per day the card adds, at the PP money value, averaged over the employee's remaining working days. Below it are the production points the card adds before retirement, counting coworkers and moves between your companies. ${escapeHtml(hand.scope)} Wild card averages every trait it can give with equal weight, leaving out traits the employee has, conflicting traits, traits for the other gender and partner traits. It adds +${EmployeeModel.CFG.wildCardStatGain} to a random stat, each stat equally likely. Recruiter counts one more candidate each time a seat opens in the company before the employee retires (a seat that is empty now, or a coworker's when they retire), and is worth 0 when none does. When Two new habits gives a trait this tool can't price, such as Trainer when you have no energy to train, it shows the other trait's value as "at least". Wages use hired and trained Production; Negotiation reduces wage expectation before Greedy or Modest applies. ${toolboxHelp()} "Game" is the daily profit the game shows on the card. It counts only today's change, at the market price, so it differs from the career average.`)}</div>
+        ${help('What the card values mean', `Each value is the extra profit per day the card adds, at the PP money value, averaged over the employee's remaining working days. Below it are the production points the card adds before retirement, counting coworkers and moves between your companies. ${escapeHtml(hand.scope)} Wild card averages every trait it can give with equal weight, leaving out traits the employee has, conflicting traits, traits for the other gender and partner traits. It adds +${EmployeeModel.CFG.wildCardStatGain} to a random stat, each stat equally likely. Recruiter counts one more candidate each time a seat opens in the company before the employee retires (a seat that is empty now, or a coworker's when they retire), and is worth 0 when none does. When Two new habits gives a trait this tool can't price, such as Trainer when you have no energy to train, it shows the other trait's value as "at least". Wages use hired and trained Production; Negotiation and Long contract reduce wage expectation before Greedy or Modest applies. Cram counts the training it costs and Double down the better next hand, each as a fresh hand later in the working life, net of its energy. Long shot is its gain times its chance. Health kick is a day's profit, the day it adds before retiring. Study buddy adds the coworker's +1 in their company. Long contract counts a planned move for them as made before the card, so move them first. It doesn't count that they can't be moved or fired for the ${EmployeeModel.CFG.cards.longContractDays} days after. ${toolboxHelp()} "Game" is the daily profit the game shows on the card. It counts only today's change, at the market price, so it differs from the career average.`)}</div>
       ${careerPanel()}` : ''}
       ${warnings.length ? `<ul class="tr-facts">${warnings.map(w => `<li class="tr-warn">${w}</li>`).join('')}</ul>` : ''}`;
   }
@@ -2124,9 +2184,11 @@ const EmployeeTrainingTool = (() => {
   // them, plus the hire's 10 energy. Firing costs coworkers nothing. So
   // look at the candidates before firing.
   const HIRE_LOCK_MS = 12 * 36e5;   // a new hire can't be fired for 12h
+  // The later of the 12-hour hire lock and a Long contract's end.
   const fireFrom = emp => {
-    const t = Date.parse(emp.createdAt);
-    return Number.isFinite(t) && Date.now() - t < HIRE_LOCK_MS ? new Date(t + HIRE_LOCK_MS) : null;
+    const t = Date.parse(emp.createdAt), contract = Date.parse(emp.contractUntil);
+    const ends = [Number.isFinite(t) ? t + HIRE_LOCK_MS : NaN, contract].filter(x => Number.isFinite(x) && x > Date.now());
+    return ends.length ? new Date(Math.max(...ends)) : null;
   };
   // 3 candidate slots, plus 1 per Recruiter in the company, up to 3 extra.
   const slotsIn = entry => 3 + Math.min(3, entry.employees.filter(x => (x.traits || []).some(t => t.code === 'recruiter')).length);
@@ -2229,8 +2291,8 @@ const EmployeeTrainingTool = (() => {
   // money it comes to for the workforce loaded now.
   function toolboxHelp() {
     const value = team && market?.ppValue ? keepSessionOf(team, market, plannerSettings()).toolboxValue : 0;
-    return `Luck finds toolboxes while an employee works. A toolbox counts as what its tool would earn in your companies, or as what the tool's scraps sell for when that is more${
-      value > 0 ? `: ${value.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} money now` : ''}. Tools move freely between your employees and companies, so this counts your whole workforce: when all your companies together find more toolboxes than their tools wear out, every employee soon has a tool and a new one can only replace a worse one, so more Luck makes each toolbox count for less.`;
+    return `Luck finds toolboxes while an employee works. A toolbox counts as what its tool scraps earn when they are crafted into tools for your employees, plus the steel its tool saves when your employees use tools of its rarity${
+      value > 0 ? `: ${value.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} money now` : ''}. Tools move freely between your employees and companies, so this counts your whole workforce. Tool scraps can't be sold, so the more toolboxes your companies find, the less each one counts for. This is the long-run value: it assumes your employees hold the tools your toolboxes can keep them in, not the tools they hold today.`;
   }
   // Panes left undrawn while hidden, drawn when opened.
   const stalePanes = new Set();
@@ -3280,8 +3342,14 @@ const EmployeeTrainingTool = (() => {
       ...EC.currentTraits(o.gained || []).map(g => `gained ${traitName(g.code)}`),
       ...EC.currentTraits((o.lost || []).map(code => ({ code: typeof code === 'string' ? code : code?.code }))).map(g => `lost ${traitName(g.code)}`),
       o.stat && o.statGain ? statGainText(o.stat, o.statGain) : null,
+      o.missed ? `missed (${Math.round(100 * (o.chance || 0))}% chance)` : null,
+      o.moved ? `${o.moved.points} points from ${STAT_SHORT[o.moved.from] || o.moved.from} to ${STAT_SHORT[o.moved.to] || o.moved.to}` : null,
+      o.coworker ? `${statGainText(o.coworker.stat, o.coworker.gain)} for ${o.coworker.name}` : null,
+      o.boost ? 'next hand never Common' : null,
+      o.age != null ? `age now ${o.age}` : null,
       o.potentialMax != null ? `potential now ${o.potentialMax}` : null,
       o.wageExpectation != null ? `wage expectation now ${Math.round(o.wageExpectation * 100)}%` : null,
+      o.contractUntil ? `locked in to ${utcDay(o.contractUntil)}` : null,
     ].filter(Boolean);
     return `${h.card === 'wildCard' ? 'Wild card' : cardTitle(c) || h.card}${did.length ? `: ${did.join(', ')}` : ''}`;
   }

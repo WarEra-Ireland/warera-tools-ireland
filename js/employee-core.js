@@ -177,6 +177,8 @@ const EmployeeCore = (() => {
   const toolboxRate = luck => api().toolboxRate(luck);
   const rarityOdds = (luck, management) => api().rarityOdds(luck, management);
   const canNegotiate = (e, c) => via(e, {}, h => h.canNegotiate(Number(c.drop)));
+  // Long shot's chance of its gain, by the employee's Luck.
+  const longShotChance = e => via(e, {}, h => h.longShotChance());
   const careerBonus = (e, rate = 1) => via(e, {}, h => h.careerBonus(rate));
   const marginPerPoint = (e, ctx) => via(e, ctx, h => h.marginPerPoint());
   const hourlyProfit = (e, ctx) => via(e, ctx, h => h.hourlyProfit());
@@ -242,7 +244,7 @@ const EmployeeCore = (() => {
     toolboxRate, RARITIES, currentTraits, ownTraitProduction, paidProduction, engineShare, subject, inputs,
     cardPool, cardOutcomes, gameDailyProfit, gameMargins, tradePrice, PRICE_TRADES, wildCardOutcomes, secondWindValue, energyOn, trainingOutlook, rolledTraitValue, futureLuckValue,
     potentialValue, candidateValue, freshSetValue,
-    comparisonProduction, productionStanding, peerProduction, nationalitySituation, locationSituation, eligibleTraits, wildCardRisk, canNegotiate, traitValue,
+    comparisonProduction, productionStanding, peerProduction, nationalitySituation, locationSituation, eligibleTraits, wildCardRisk, canNegotiate, longShotChance, traitValue,
     drill, neg, wind, cardValue, rarityOdds,
     expectedTrainingValue, marginPerPoint, hourlyProfit, careerBonus, workingDays,
   };

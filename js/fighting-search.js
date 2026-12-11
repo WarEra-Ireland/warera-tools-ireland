@@ -111,8 +111,7 @@ const FightingSearch = (() => {
     ({ id, strategy, result: { figures, complete, stale, pilled } });
 
   const cost = Skills.costToReachLevel;
-  const bonusLevels = (snapshot) => snapshot.config.prestigeSkillBonusLevels ?? 1;
-  const prestigeLevels = (snapshot, k) => (snapshot.profile.prestigeBoosts?.[k] || 0) * bonusLevels(snapshot);
+  const masteryLevels = (snapshot, k) => snapshot.profile.masteryBoosts?.[k] || 0;
 
   // The highest ordinary level the player can hold in each modelled skill.
   function ordinaryMaxima(snapshot) {
@@ -132,7 +131,7 @@ const FightingSearch = (() => {
     return level < v.length ? v[level] : v[v.length - 1] + (level - v.length + 1) * (v[v.length - 1] - v[v.length - 2]);
   };
 
-  // Locks fix skills at final effective levels (prestige included); a
+  // Locks fix skills at final effective levels (mastery included); a
   // companies lock so fixes the company count. Anything that can't be met is
   // explained, never relaxed.
   function resolveLocks(snapshot, maxima) {
@@ -141,9 +140,9 @@ const FightingSearch = (() => {
     for (const [k, level] of Object.entries(locks)) {
       if (level == null) continue;
       if (!(k in maxima)) { explanations.push(`${k} is not a skill the optimiser models.`); continue; }
-      const ordinary = level - prestigeLevels(snapshot, k);
+      const ordinary = level - masteryLevels(snapshot, k);
       if (!Number.isInteger(ordinary) || ordinary < 0) {
-        explanations.push(`${k} can't be locked at level ${level}: your prestige already gives level ${prestigeLevels(snapshot, k)}.`);
+        explanations.push(`${k} can't be locked at level ${level}: your mastery already gives level ${masteryLevels(snapshot, k)}.`);
       } else if (ordinary > maxima[k]) {
         explanations.push(`${k} can't be locked at level ${level}: that needs ordinary level ${ordinary}, above the ${maxima[k]} you can reach.`);
       } else fixed[k] = ordinary;
@@ -349,7 +348,7 @@ const FightingSearch = (() => {
       const totals = [s, s.debuff].filter(Boolean).map(p => Object.values(p.equipment || s.equipment || {})
         .reduce((sum, e) => sum + (e?.stats[k] || 0), 0));
       let level = s.skills[k] || 0;
-      const pct = l => totals.map(t => Core.softCapPercent(t + value(snapshot, k, l + prestigeLevels(snapshot, k)), cap));
+      const pct = l => totals.map(t => Core.softCapPercent(t + value(snapshot, k, l + masteryLevels(snapshot, k)), cap));
       const before = pct(level);
       while (level > 0 && pct(level - 1).every((v, i) => v === before[i])) level--;
       s.skills[k] = level;
@@ -364,7 +363,7 @@ const FightingSearch = (() => {
         for (const level of sp.lootLevels) {
           const income = sp.income[available - cost(level)];
           if (!income) continue;
-          const total = income.income + yieldPerPoint * value(snapshot, 'lootChance', level + prestigeLevels(snapshot, 'lootChance'));
+          const total = income.income + yieldPerPoint * value(snapshot, 'lootChance', level + masteryLevels(snapshot, 'lootChance'));
           if (total > best) {
             best = total;
             allocation = income;
@@ -394,7 +393,7 @@ const FightingSearch = (() => {
           const cap = snapshot.config.skills[up].softCap;
           const gear = [n, n.debuff].filter(Boolean).map(p => Object.values(p.equipment || n.equipment || {})
             .reduce((sum, e) => sum + (e?.stats[up] || 0), 0));
-          const pct = (l, t) => Core.softCapPercent(t + value(snapshot, up, l + prestigeLevels(snapshot, up)), cap);
+          const pct = (l, t) => Core.softCapPercent(t + value(snapshot, up, l + masteryLevels(snapshot, up)), cap);
           while (target < sp.maxima[up] && gear.every(t => pct(target, t) === pct(n.skills[up], t))) target++;
         }
         if (sp.income && move >= 2) for (const k of [...Core.INCOME_SKILLS, ...(sp.lootLevels ? ['lootChance'] : [])]) if (k in n.skills) n.skills[k] = locks[k] ?? 0;

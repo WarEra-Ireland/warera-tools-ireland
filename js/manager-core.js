@@ -2,7 +2,7 @@
 const ManagerCore = (() => {
   /*
    *  Management points are the skill's value at a level: gameConfig
-   *  skills.management.levels[n].value, 1–11 for levels 0–10. Prestige
+   *  skills.management.levels[n].value, 1-11 for levels 0-10. Mastery
    *  and strategic-resource bonuses add levels on top, and past the table
    *  the game carries on by its last step (its skill value lookup), so a
    *  manager contract's `managementLevel` of 11 is 12 points and nothing

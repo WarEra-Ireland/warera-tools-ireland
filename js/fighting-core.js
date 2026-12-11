@@ -11,7 +11,7 @@
  *  algorithm, which is why every result carries the combat label.
  */
 const FightingCore = (() => {
-  // The cost curve, prestige effective levels and the economy's day are
+  // The cost curve, mastery effective levels and the economy's day are
   // shared rules; don't fork them.
   const inNode = typeof module !== 'undefined' && module.exports;
   const Skills = inNode ? require('./skill-rules.js') : SkillRules;
@@ -43,7 +43,7 @@ const FightingCore = (() => {
     privateMercenary: { label: 'Private Mercenary', cap: 0.70, capUnderContract: 0.75, strategic: false },
   };
   // Bumped whenever a formula changes what a strategy evaluates to.
-  const MODEL_VERSION = 'fighting-model-14';
+  const MODEL_VERSION = 'fighting-model-15';
 
   // The unit type a run plans for: the setting, else the player's unit's.
   const unitTypeOf = (snapshot) => [snapshot.settings?.unitType, snapshot.profile.unitType].find(t => UNIT_TYPES[t]) || 'paramilitary';
@@ -63,15 +63,15 @@ const FightingCore = (() => {
     const boosts = strategicBoostsOf(snapshot);
     for (const [name, table] of Object.entries(snapshot.config.skills)) {
       const o = ordinary[name] || 0;
-      const p = snapshot.profile.prestigeBoosts?.[name] || 0;
-      const level = Skills.effectiveLevel(o, p, snapshot.config.prestigeSkillBonusLevels ?? 1);
+      const m = snapshot.profile.masteryBoosts?.[name] || 0;
+      const level = Skills.effectiveLevel(o, m);
       const strategic = boosts[name] || 0;
-      out[name] = { ordinary: o, prestige: p, level, strategic, value: Skills.skillValueAtLevel(table.values, level) + strategic };
+      out[name] = { ordinary: o, mastery: m, level, strategic, value: Skills.skillValueAtLevel(table.values, level) + strategic };
     }
     return out;
   }
 
-  // Ordinary points come from the profile's real budget; prestige is fixed
+  // Ordinary points come from the profile's real budget; mastery is fixed
   // and paid from its own, so it costs nothing here.
   function skillPointIssues(snapshot, skills, spent) {
     const issues = [];
@@ -543,7 +543,7 @@ const FightingCore = (() => {
    *             food: itemCode | null, ammo: itemCode | null,
    *             pill?: itemCode, debuff?: { equipment, food, ammo } }
    * Without a pill the build is unpilled. With one, the top-level loadout is
-   * the buff phase and `debuff` the companion it shares skills, prestige and
+   * the buff phase and `debuff` the companion it shares skills, mastery and
    * companies with (the same loadout if absent; settings.sameGearBothPhases
    * keeps the buff equipment and only the companion's consumables).
    */

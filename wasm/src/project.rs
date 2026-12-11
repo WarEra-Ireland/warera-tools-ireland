@@ -19,7 +19,7 @@
 use crate::cfg::CFG;
 use crate::hourly::{HourlyEffects, StatArgument, has_hourly, hourly};
 use crate::model::Situation;
-use crate::rules::{PeerRow, peer_production_into, rarity_odds, toolbox_rate};
+use crate::rules::{PeerRow, peer_production_into, rarity_odds, shown_luck, toolbox_rate};
 use crate::traits::Trait::{self, *};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -174,6 +174,12 @@ pub struct EmployeeRecord {
     pub observed_trainings_per_day: Option<f64>,
     pub traits: Vec<TraitRecord>,
     pub flags: u32,
+    /// The Luck they gave each coworker when the game reported them
+    /// (`team_luck` of the traits as reported).
+    pub reported_team_luck: f64,
+    /// The Luck their own traits gave them when the game reported it
+    /// (`own_trait_luck` at the reported tenure).
+    pub reported_own_luck: f64,
     /// Happiness events: delta, hours left.
     pub happiness_events: Vec<TimedEvent>,
     /// Production events: delta %, hours left.
@@ -184,6 +190,31 @@ pub struct EmployeeRecord {
 }
 
 impl EmployeeRecord {
+    /// The Luck they give each coworker: +3 with Lucky Charm, -2 with Jinx.
+    pub(crate) fn team_luck(&self) -> f64 {
+        (if self.flags & LUCKY_CHARM != 0 { 3.0 } else { 0.0 })
+            - if self.flags & JINX != 0 { 2.0 } else { 0.0 }
+    }
+
+    /// The Luck their own traits give them after `tenure` days in the
+    /// company (Gambler, Burnout, Diamond in the Rough on Luck), as the
+    /// hourly effects add it.
+    pub(crate) fn own_trait_luck(&self, tenure: f64) -> f64 {
+        let mut luck = 0.0;
+        for t in &self.traits {
+            if let Some(id) = t.id {
+                luck += crate::hourly::own_luck(id, t.arg_text.as_deref(), tenure);
+            }
+        }
+        luck
+    }
+
+    /// The Luck their own traits gave them when the game reported it: at
+    /// the hour the projection starts, as `effects` reads the tenure.
+    pub(crate) fn reported_own_trait_luck(&self) -> f64 {
+        self.own_trait_luck(self.tenure + EPS)
+    }
+
     /// Fills in the flags from the traits.
     pub(crate) fn update_flags(&mut self) {
         let mut f = 0;
@@ -562,7 +593,6 @@ struct EffectCollector<'a> {
     male_coworkers: f64,
     age: f64,
     tenure: f64,
-    own_luck: f64,
     arg: Option<&'a str>,
     /// Engine output an hour, for Talks to Machines.
     engine_per_hour: f64,
@@ -601,9 +631,6 @@ impl HourlyEffects for EffectCollector<'_> {
     fn employed_days(&self) -> f64 {
         unreachable!()
     }
-    fn own_luck(&self) -> f64 {
-        self.own_luck
-    }
     fn production(&mut self, d: f64) -> f64 {
         self.effects.production += d;
         0.0
@@ -622,6 +649,9 @@ impl HourlyEffects for EffectCollector<'_> {
     }
     fn luck(&mut self, d: f64) -> f64 {
         self.effects.luck += d;
+        0.0
+    }
+    fn team_luck(&mut self, _: f64) -> f64 {
         0.0
     }
     fn toolboxes(&mut self, _: f64) -> f64 {
@@ -736,7 +766,6 @@ fn effects(
             male_coworkers: scene.male_coworkers,
             age,
             tenure,
-            own_luck: e.luck,
             arg: if comic { None } else { t.arg_text.as_deref() },
             engine_per_hour: engine,
             effects: &mut out,
@@ -759,7 +788,12 @@ pub struct Row {
     pub member: usize,
     /// Where the tool they work with comes from, if they work with one.
     pub tool: Option<ToolSource>,
+    /// The Luck the game shows, and the sum it shows at no less than 1.
     pub luck: f64,
+    pub luck_sum: f64,
+    /// Whether the roster is the one the game reported (its reported Luck
+    /// and trainings stand where given).
+    pub intact: bool,
     pub learning_luck: f64,
     pub toolboxes: f64,
     pub loot: f64,
@@ -1048,6 +1082,9 @@ impl Workspace {
             // Sums run in the order the effects were once collected in: own
             // effects, the first coworker Comic, then coworkers in roster order.
             let (mut comic, mut coworker_luck, mut trainers) = (None, 0.0, 0.0);
+            // What the coworkers' Lucky Charm and Jinx give now against what
+            // they gave when the game reported Luck.
+            let mut team_luck_since = 0.0;
             for o in 0..n {
                 let x = view.employee(self.roster[o]);
                 if x.id == e.id {
@@ -1058,6 +1095,7 @@ impl Workspace {
                 }
                 coworker_luck = coworker_luck + if x.flags & LUCKY_CHARM != 0 { 3.0 } else { 0.0 }
                     - if x.flags & JINX != 0 { 2.0 } else { 0.0 };
+                team_luck_since += x.team_luck() - x.reported_team_luck;
                 if x.flags & TRAINER != 0 {
                     trainers += 1.0;
                 }
@@ -1065,20 +1103,32 @@ impl Workspace {
             let production = self.productions[r];
             // The game's coworker Luck and training allowance lag roster and trait
             // changes, by a rule snapshots do not reveal. Its reported values stand
-            // while the roster is the reported one; changed rosters use the model.
-            let (observed_luck, observed_trainings) =
-                if intact { (e.observed_luck, e.observed_trainings_per_day) } else { (None, None) };
+            // while the roster is the reported one (Luck from `training_luck` when
+            // that alone is given); changed rosters use the model.
+            let (observed_luck, observed_trainings) = if intact {
+                (e.observed_luck.or(e.training_luck), e.observed_trainings_per_day)
+            } else {
+                (None, None)
+            };
             // A card's own Luck gain moves the reported total with it. Training
             // leaves that gain out (the page values it with its own forecast),
-            // so training Luck never depends on the employee's own Luck.
+            // so training Luck never depends on the employee's own Luck. The
+            // Luck their own traits give now against when it was reported
+            // (one gained or lost, Burnout's or Diamond's over time) moves the
+            // total the same way. A Lucky Charm or Jinx a coworker gained or
+            // lost since moves both.
             let base_luck = e.training_base_luck.unwrap_or(e.luck);
-            let (luck, learning_luck) = match observed_luck {
-                Some(observed) => (observed + e.luck - base_luck, observed),
-                None => (
-                    (e.luck + fx.luck + coworker_luck).max(1.0),
-                    (base_luck + fx.luck + coworker_luck).max(1.0),
-                ),
+            let (luck_sum, learning_luck) = match observed_luck {
+                Some(observed) => {
+                    let own_since = fx.luck - e.reported_own_luck;
+                    (
+                        observed + e.luck - base_luck + own_since + team_luck_since,
+                        observed + team_luck_since,
+                    )
+                }
+                None => (e.luck + fx.luck + coworker_luck, base_luck + fx.luck + coworker_luck),
             };
+            let (luck, learning_luck) = (shown_luck(luck_sum), shown_luck(learning_luck));
             let mut toolboxes = if co.full && flags & SALVAGER == 0 {
                 0.0
             } else {
@@ -1145,6 +1195,8 @@ impl Workspace {
                 member: i,
                 tool: active.map(|active| active.source),
                 luck,
+                luck_sum,
+                intact,
                 learning_luck,
                 toolboxes,
                 loot,
@@ -1342,16 +1394,16 @@ impl Workspace {
                     let before = self.progress[slot];
                     let after = potential_left.min(before + row.training_rate * (to - from));
                     if row.training_rate == quota.min(1.0)
-                        && Some(row.learning_luck) == e.training_luck
+                        && Some(row.learning_luck) == e.training_luck.map(shown_luck)
                         && (before - potential_left.min(from * row.training_rate)).abs() < 1e-9
                     {
                         self.progress[slot] = after;
                         continue;
                     }
-                    let mean = training_mean(values, row.learning_luck.max(1.0), management);
+                    let mean = training_mean(values, row.learning_luck, management);
                     let base_mean = training_mean(
                         values,
-                        e.training_luck.unwrap_or(row.learning_luck),
+                        e.training_luck.map_or(row.learning_luck, shown_luck),
                         management,
                     );
                     let mut credit = |at: f64, amount: f64| {
@@ -1495,6 +1547,9 @@ pub struct HeldMember<'a> {
 pub struct TrainingRow {
     pub trainings_per_day: f64,
     pub luck: f64,
+    pub luck_sum: f64,
+    /// Whether the roster is the one the game reported.
+    pub intact: bool,
 }
 
 /// Projections of one company over employees the caller holds (the career's
@@ -1552,11 +1607,12 @@ impl DirectProjector {
         self.load(24.0, members);
         let view = View { call: &self.call, snapshot: &[], held: members };
         self.workspace.instant(&view, 0.0);
-        self.workspace
-            .rows
-            .iter()
-            .find(|r| view.employee(r.member).id == id)
-            .map(|r| TrainingRow { trainings_per_day: r.trainings_per_day, luck: r.luck })
+        self.workspace.rows.iter().find(|r| view.employee(r.member).id == id).map(|r| TrainingRow {
+            trainings_per_day: r.trainings_per_day,
+            luck: r.luck,
+            luck_sum: r.luck_sum,
+            intact: r.intact,
+        })
     }
 }
 
@@ -1621,9 +1677,6 @@ pub fn good_production_of(e: &EmployeeRecord, product: u32, item_type: u32) -> f
         fn employed_days(&self) -> f64 {
             unreachable!()
         }
-        fn own_luck(&self) -> f64 {
-            unreachable!()
-        }
         fn production(&mut self, d: f64) -> f64 {
             self.production += d;
             0.0
@@ -1638,6 +1691,9 @@ pub fn good_production_of(e: &EmployeeRecord, product: u32, item_type: u32) -> f
             0.0
         }
         fn luck(&mut self, _: f64) -> f64 {
+            0.0
+        }
+        fn team_luck(&mut self, _: f64) -> f64 {
             0.0
         }
         fn toolboxes(&mut self, _: f64) -> f64 {

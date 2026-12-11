@@ -12,7 +12,7 @@
 
 use crate::cards::{Stat, numeric_cards};
 use crate::cfg::{CFG, Rarity};
-use crate::hourly::{HourlyEffects, StatArgument, has_hourly, hourly};
+use crate::hourly::{HourlyEffects, StatArgument, has_hourly, hourly, own_luck};
 use crate::model::{Card, Code, Context, Energy, Held, Kind, Peer, RulesEmployee, Situation};
 use crate::snapshot::Truthy;
 use crate::sort::sort_numbers;
@@ -111,9 +111,10 @@ fn toolbox_factor(e: &RulesEmployee, s: &Situation) -> f64 {
         1.0
     }
 }
-/// What the toolboxes an employee's own Luck finds are worth, in PP an hour.
+/// What the toolboxes an employee finds are worth, in PP an hour, at the Luck
+/// the game reports.
 pub fn hourly_loot(e: &RulesEmployee, ctx: &Context) -> f64 {
-    toolbox_rate(e.luck) * toolbox_factor(e, &ctx.situation) * ctx.toolbox_value
+    toolbox_rate(training_luck(e)) * toolbox_factor(e, &ctx.situation) * ctx.toolbox_value
 }
 
 /// `toolboxRate`: the chance per worked hour of a toolbox, before Scavenger
@@ -142,7 +143,7 @@ pub fn can_negotiate(e: &RulesEmployee, drop: f64) -> bool {
 fn hourly_gain(e: &RulesEmployee, c: &Card, ctx: &Context) -> Option<f64> {
     let sell_ratio = ctx.sell_ratio;
     Some(match c.kind {
-        Kind::Negotiation => {
+        Kind::Negotiation | Kind::LongContract => {
             if !can_negotiate(e, c.drop) {
                 return None;
             }
@@ -155,7 +156,7 @@ fn hourly_gain(e: &RulesEmployee, c: &Card, ctx: &Context) -> Option<f64> {
                 points_per_hour(e) * sell_ratio * extra * 0.01
             }
             Some(Stat::Luck) => {
-                (toolbox_rate(e.luck + c.delta) - toolbox_rate(e.luck))
+                (toolbox_rate(training_luck_after(e, c.delta)) - toolbox_rate(training_luck(e)))
                     * toolbox_factor(e, &ctx.situation)
                     * ctx.toolbox_value
             }
@@ -365,7 +366,6 @@ struct OrdinaryPass<'a> {
     age: f64,
     tenure_days: f64,
     employed_days: f64,
-    own_luck: f64,
 }
 impl HourlyEffects for OrdinaryPass<'_> {
     fn situation(&self) -> &Situation {
@@ -392,9 +392,6 @@ impl HourlyEffects for OrdinaryPass<'_> {
     fn employed_days(&self) -> f64 {
         self.employed_days
     }
-    fn own_luck(&self) -> f64 {
-        self.own_luck
-    }
     fn production(&mut self, delta: f64) -> f64 {
         self.production += delta;
         0.0
@@ -409,6 +406,9 @@ impl HourlyEffects for OrdinaryPass<'_> {
         0.0
     }
     fn luck(&mut self, _: f64) -> f64 {
+        0.0
+    }
+    fn team_luck(&mut self, _: f64) -> f64 {
         0.0
     }
     fn toolboxes(&mut self, _: f64) -> f64 {
@@ -465,7 +465,6 @@ pub fn ordinary_production(e: &RulesEmployee, situation: &Situation, day: f64) -
         age: e.age + day,
         tenure_days: s.tenure_days + day + 1e-9,
         employed_days: s.employed_days + day,
-        own_luck: e.luck,
     };
     for h in e.traits() {
         let Some(t) = h.code.known() else { continue };
@@ -571,6 +570,10 @@ struct TraitValuePass<'a> {
     /// What a toolbox chance the trait adds counts for (`toolbox_factor`,
     /// with the employee's other traits).
     toolbox_factor: f64,
+    /// The Luck the trait's toolbox finds are counted at.
+    luck: f64,
+    /// The day of the working life, which coworkers are still working.
+    day: f64,
     arg: Option<Rc<str>>,
     age: f64,
     tenure_days: f64,
@@ -606,9 +609,6 @@ impl HourlyEffects for TraitValuePass<'_> {
     fn employed_days(&self) -> f64 {
         self.employed_days
     }
-    fn own_luck(&self) -> f64 {
-        self.employee.luck
-    }
     // Production never drops below 1, so a loss only counts down to it.
     fn production(&mut self, delta: f64) -> f64 {
         let points = ((self.production_base + delta).max(1.0) - self.production_base.max(1.0))
@@ -637,13 +637,30 @@ impl HourlyEffects for TraitValuePass<'_> {
             / 100.0
     }
     fn luck(&mut self, delta: f64) -> f64 {
-        let luck = self.employee.luck;
-        (toolbox_rate(luck + delta) - toolbox_rate(luck))
+        (toolbox_rate(shown_luck(self.luck + delta)) - toolbox_rate(shown_luck(self.luck)))
             * self.toolbox_factor
             * self.context.toolbox_value
     }
-    fn toolboxes(&mut self, rate: f64) -> f64 {
-        rate * self.toolbox_factor * self.context.toolbox_value
+    fn toolboxes(&mut self, chances: f64) -> f64 {
+        chances
+            * toolbox_rate(shown_luck(self.luck))
+            * self.toolbox_factor
+            * self.context.toolbox_value
+    }
+    fn team_luck(&mut self, delta: f64) -> f64 {
+        let s = &self.situation;
+        let finds = match &s.peers {
+            Some(peers) => peers
+                .iter()
+                .filter(|p| is_active(p, self.day))
+                .map(|p| match &p.model {
+                    Some(m) => coworker_luck_finds(m, s, delta, self.held),
+                    None => unknown_coworker_luck_finds(s, delta),
+                })
+                .fold(0.0, |a, f| a + f),
+            None => s.coworkers * unknown_coworker_luck_finds(s, delta),
+        };
+        finds * self.context.toolbox_value
     }
     fn wage(&mut self, factor: f64) -> f64 {
         -paid_points_per_hour(self.employee) * self.employee.wage_expectation * factor
@@ -677,6 +694,22 @@ impl HourlyEffects for TraitValuePass<'_> {
             StatArgument::Other => self.luck(delta),
         }
     }
+}
+
+/// The toolboxes an hour coworker `m` finds more when their Luck moves by
+/// `delta`: at the Luck the game reports for them, never below 1, with their
+/// own toolbox factor. A held trait's change is already in that report, so
+/// it counts from the Luck without it.
+fn coworker_luck_finds(m: &RulesEmployee, s: &Situation, delta: f64, held: bool) -> f64 {
+    let sum = training_luck_sum(m);
+    let (before, after) =
+        if held && m.training_luck.is_some() { (sum - delta, sum) } else { (sum, sum + delta) };
+    (toolbox_rate(shown_luck(after)) - toolbox_rate(shown_luck(before))) * toolbox_factor(m, s)
+}
+/// The same for a coworker whose Luck isn't known: the whole change, at
+/// factor 1 (nothing with the storage full).
+fn unknown_coworker_luck_finds(s: &Situation, delta: f64) -> f64 {
+    if s.storage_full { 0.0 } else { delta * CFG.toolbox_chance_per_luck }
 }
 
 const STAT_ARGUMENTS: [&str; 3] = ["production", "responsibility", "luck"];
@@ -880,10 +913,17 @@ pub fn trait_value(
         // Its rule is the full storage itself: Scavenger's doubling is left.
         Trait::Salvager if others.holds(Trait::Scavenger) => 2.0,
         Trait::Salvager => 1.0,
-        // The coworkers' Luck: their own traits aren't read here.
-        Trait::LuckyCharm | Trait::Jinx if situation.storage_full => 0.0,
-        Trait::LuckyCharm | Trait::Jinx => 1.0,
         _ => toolbox_factor(&others, &situation),
+    };
+    // Toolboxes are found at the Luck the game reports. A held trait's own
+    // Luck is in that total, so its value starts from the total without it.
+    let tenure_days = situation.tenure_days;
+    let luck = |arg: Option<&str>| {
+        if held && e.training_luck.is_some() {
+            training_luck_sum(e) - own_luck(t, arg, tenure_days)
+        } else {
+            training_luck_sum(e)
+        }
     };
     let mut x = TraitValuePass {
         employee: e,
@@ -900,6 +940,8 @@ pub fn trait_value(
         paid_today: 0.0,
         male_coworkers,
         toolbox_factor,
+        luck: luck(None),
+        day: 0.0,
         arg: None,
         age: 0.0,
         tenure_days: 0.0,
@@ -909,6 +951,7 @@ pub fn trait_value(
     for ArgumentChance { arg, probability } in arguments {
         let (mut total, mut wage_base) = (0.0, 0.0);
         x.arg = arg.clone();
+        x.luck = luck(arg.as_deref());
         for day_index in 0..n {
             let stretch =
                 day_state(t, e, &others, &mut x.situation, day_index, &steps, &mut stretches);
@@ -923,6 +966,7 @@ pub fn trait_value(
                 }
             }
             let day = day_index as f64;
+            x.day = day;
             x.age = e.age + day;
             x.tenure_days = x.situation.tenure_days + day;
             x.employed_days = x.situation.employed_days + day;
@@ -962,6 +1006,18 @@ pub fn eligible_traits(held: &[Code], gender: Option<&str>, polarities: &[Polari
                 && !held.iter().any(|h| h.is(t))
                 && !held.iter().any(|h| conflicts(h, t))
                 && r.gender.is_none_or(|g| Some(gender_name(g)) == gender)
+        })
+        .collect()
+}
+/// `cutCornersTraits`: the bad traits a Cut corners can name: ones that
+/// roll, take no argument and aren't partner traits, not held and not in
+/// conflict with one held, for the employee's gender.
+pub fn cut_corners_traits(held: &[Code], gender: Option<&str>) -> Vec<Trait> {
+    eligible_traits(held, gender, &[Polarity::Negative])
+        .into_iter()
+        .filter(|t| {
+            let r = t.rule();
+            r.weight > 0 && r.arg == ArgumentKind::None
         })
         .collect()
 }
@@ -1071,8 +1127,11 @@ pub fn card_outcomes(e: &RulesEmployee, c: &Card, ctx: &Context) -> Vec<Outcome>
     if c.kind == Kind::Rehab && !is_negative(c.code.as_ref()) {
         return Vec::new();
     }
+    if !offered(e, c, ctx) {
+        return Vec::new();
+    }
     let gain: Vec<Option<Code>> = match c.kind {
-        Kind::Habit => vec![c.code.clone()],
+        Kind::Habit | Kind::CutCorners => vec![c.code.clone()],
         Kind::HabitPair => c.codes.iter().flat_map(|cs| cs.iter().cloned().map(Some)).collect(),
         Kind::Mentoring => vec![c.to.clone()],
         _ => Vec::new(),
@@ -1135,28 +1194,27 @@ pub fn card_outcomes(e: &RulesEmployee, c: &Card, ctx: &Context) -> Vec<Outcome>
         ordinary_production(&e.with_traits(traits), situation, 0.0) - e.production
     };
     let held_production = own_production(held.to_vec());
-    let stats: Vec<Option<Stat>> =
-        if c.kind == Kind::WildCard { Stat::ALL.map(Some).to_vec() } else { vec![c.stat] };
+    let moves = stat_moves(e, c);
     let mut outcomes = Vec::new();
     for roll in &rolls {
         let traits = resolve_traits(&roll.traits, held);
         let own = own_production(traits.clone());
-        for &stat in &stats {
+        for (chance, changes) in &moves {
             let mut next = e.with_traits(traits.clone());
             let mut set = Vec::new();
-            let delta = if c.kind == Kind::WildCard {
-                CFG.wild_card_stat_gain
-            } else if c.kind == Kind::Drill {
-                c.delta
-            } else {
-                0.0
-            };
-            if delta != 0.0
-                && let Some(stat) = stat
-            {
+            for &(stat, delta) in changes {
+                if delta == 0.0 {
+                    continue;
+                }
                 let value = e.stat(stat) + delta;
                 next.set_stat(stat, value);
                 set.push(FieldChange { name: stat.name(), value });
+                // The facade's employee carries the reported Luck as well.
+                if stat == Stat::Luck
+                    && let Some(luck) = next.training_luck
+                {
+                    set.push(FieldChange { name: "trainingLuck", value: luck });
+                }
             }
             let trait_production = e.trait_production + own - held_production;
             next.trait_production = trait_production;
@@ -1175,9 +1233,10 @@ pub fn card_outcomes(e: &RulesEmployee, c: &Card, ctx: &Context) -> Vec<Outcome>
             }
             let raise_factor = factor * paid_ratio;
             let wage_expectation = e.wage_expectation;
-            // Negotiation lowers the expectation, never below 0: one already
-            // at 0 has nothing left to lower.
-            if c.kind == Kind::Negotiation && wage_expectation > 0.0 {
+            // Negotiation (and Long contract) lowers the expectation, never
+            // below 0: one already at 0 has nothing left to lower.
+            let lowers = matches!(c.kind, Kind::Negotiation | Kind::LongContract);
+            if lowers && wage_expectation > 0.0 {
                 factor *= (wage_expectation - c.drop * wage_trait_multiplier(e)).max(0.0)
                     / wage_expectation;
             }
@@ -1188,9 +1247,7 @@ pub fn card_outcomes(e: &RulesEmployee, c: &Card, ctx: &Context) -> Vec<Outcome>
             }
             next.wage_expectation = wage_expectation * factor;
             set.push(FieldChange { name: "wageExpectation", value: wage_expectation * factor });
-            if c.kind == Kind::Negotiation
-                && let Some(negotiation_expectation) = e.negotiation_expectation
-            {
+            if lowers && let Some(negotiation_expectation) = e.negotiation_expectation {
                 let value = (1000.0 * (negotiation_expectation - c.drop)).round() / 1000.0;
                 next.negotiation_expectation = Some(value);
                 set.push(FieldChange { name: "negotiationExpectation", value });
@@ -1212,8 +1269,12 @@ pub fn card_outcomes(e: &RulesEmployee, c: &Card, ctx: &Context) -> Vec<Outcome>
             };
             next.climber_raise = Some(climber_raise).filter(|&raise| raise != 0.0);
             set.push(FieldChange { name: "climberRaise", value: climber_raise });
+            other_changes(e, c, &mut next, &mut set);
             outcomes.push(Outcome {
-                probability: roll.probability / if c.kind == Kind::WildCard { 3.0 } else { 1.0 },
+                probability: match chance {
+                    Chance::Third => roll.probability / 3.0,
+                    Chance::Share(p) => roll.probability * p,
+                },
                 arg: roll.arg.clone(),
                 next,
                 traits: Some(roll.traits.clone()),
@@ -1222,6 +1283,175 @@ pub fn card_outcomes(e: &RulesEmployee, c: &Card, ctx: &Context) -> Vec<Outcome>
         }
     }
     outcomes
+}
+
+/// How likely one set of a card's stat changes is: a third (Wild Card's
+/// random stat), or a share.
+#[derive(Clone, Copy)]
+enum Chance {
+    Third,
+    Share(f64),
+}
+
+/// A card's stat changes, each set with its chance: one set for most cards,
+/// Wild Card's three random stats, Long shot's hit and miss.
+fn stat_moves(e: &RulesEmployee, c: &Card) -> Vec<(Chance, Vec<(Stat, f64)>)> {
+    let on = |delta: f64| c.stat.map(|stat| (stat, delta)).into_iter().collect::<Vec<_>>();
+    match c.kind {
+        Kind::WildCard => {
+            Stat::ALL.iter().map(|&s| (Chance::Third, vec![(s, CFG.wild_card_stat_gain)])).collect()
+        }
+        Kind::Drill | Kind::Cram | Kind::CutCorners | Kind::StudyBuddy => {
+            vec![(Chance::Share(1.0), on(c.delta))]
+        }
+        Kind::LongShot => {
+            let hit = long_shot_chance(e);
+            vec![(Chance::Share(hit), on(c.delta)), (Chance::Share(1.0 - hit), Vec::new())]
+        }
+        Kind::Retrain => {
+            let mut moves = on(-c.delta);
+            moves.extend(c.into.map(|to| (to, c.delta)));
+            vec![(Chance::Share(1.0), moves)]
+        }
+        _ => vec![(Chance::Share(1.0), Vec::new())],
+    }
+}
+
+/// The Luck the game shows for a sum of Luck, and finds toolboxes, rolls
+/// Long shot and deals a hand's rarity at: never under `minStat`, however far
+/// coworkers' Jinx, Burnout or a card's loss take the sum below it.
+pub fn shown_luck(sum: f64) -> f64 {
+    sum.max(CFG.min_stat)
+}
+
+/// The sum of Luck training and toolbox finds read: the one the game
+/// reports (coworkers' Lucky Charm and Jinx, their own Gambler and Burnout),
+/// left below 1 where it falls there, else their own.
+fn training_luck_sum(e: &RulesEmployee) -> f64 {
+    e.training_luck.unwrap_or(e.luck)
+}
+
+/// The Luck a hand's rarity, Long shot's chance and toolbox finds read,
+/// after `delta` more of their own.
+fn training_luck_after(e: &RulesEmployee, delta: f64) -> f64 {
+    shown_luck(training_luck_sum(e) + delta)
+}
+
+/// The Luck a hand's rarity, Long shot's chance and toolbox finds read.
+fn training_luck(e: &RulesEmployee) -> f64 {
+    training_luck_after(e, 0.0)
+}
+
+/// `longShotChance`: Long shot's chance of its gain, by the employee's Luck
+/// as training reads it, coworkers' effects included.
+pub fn long_shot_chance(e: &RulesEmployee) -> f64 {
+    long_shot_chance_at(training_luck(e))
+}
+fn long_shot_chance_at(luck: f64) -> f64 {
+    let r = &CFG.cards;
+    (r.long_shot_chance + r.long_shot_chance_per_luck * luck.max(0.0)).min(r.long_shot_chance_max)
+}
+
+/// The changes a card makes besides stats, traits and the wage: Cram's
+/// potential, Health kick's age, Double down's boost, Long contract's lock.
+/// Any card taken uses up a boost held: it was for this hand.
+fn other_changes(
+    e: &RulesEmployee,
+    c: &Card,
+    next: &mut RulesEmployee,
+    set: &mut Vec<FieldChange>,
+) {
+    let r = &CFG.cards;
+    if e.training_boost {
+        next.training_boost = false;
+        set.push(FieldChange { name: "trainingBoost", value: 0.0 });
+    }
+    match c.kind {
+        Kind::StudyBuddy => {
+            if let Some(id) = &c.coworker {
+                let mut given = e.study_buddy_given.to_vec();
+                match given.iter_mut().find(|(x, _)| x == id) {
+                    Some((_, n)) => *n += c.delta,
+                    None => given.push((id.clone(), c.delta)),
+                }
+                next.study_buddy_given = given.into();
+            }
+        }
+        Kind::Cram => {
+            let left = (e.potential_left - r.cram_potential_cost).max(0.0);
+            next.potential_left = left;
+            set.push(FieldChange { name: "potentialLeft", value: left });
+            if let Some(potential_max) = e.potential_max {
+                let value = potential_max - r.cram_potential_cost;
+                next.potential_max = Some(value);
+                set.push(FieldChange { name: "potentialMax", value });
+            }
+        }
+        Kind::HealthKick => {
+            let age = e.age - c.delta;
+            next.age = age;
+            set.push(FieldChange { name: "age", value: age });
+            if let Some(days) = e.retire_in_days {
+                next.retire_in_days = Some(days + c.delta);
+                set.push(FieldChange { name: "retireInDays", value: days + c.delta });
+            }
+            next.health_kick_years = e.health_kick_years + c.delta;
+            set.push(FieldChange { name: "healthKickYears", value: next.health_kick_years });
+        }
+        Kind::DoubleDown => {
+            next.training_boost = true;
+            set.push(FieldChange { name: "trainingBoost", value: 1.0 });
+        }
+        Kind::LongContract => {
+            next.contract_days = r.long_contract_days;
+            set.push(FieldChange { name: "contractDays", value: r.long_contract_days });
+        }
+        _ => {}
+    }
+}
+
+/// `cardOffered`: whether the game can deal this card to the employee now,
+/// for the cards of v0.28.6 (the others are checked where they are priced).
+pub fn offered(e: &RulesEmployee, c: &Card, ctx: &Context) -> bool {
+    let r = &CFG.cards;
+    match c.kind {
+        Kind::Cram => e.potential_left >= r.cram_potential_cost,
+        Kind::DoubleDown => e.potential_left >= 1.0 && !e.training_boost,
+        Kind::HealthKick => {
+            e.age - c.delta >= r.health_kick_min_age
+                && e.age < CFG.retire_age
+                && e.health_kick_years + c.delta <= r.health_kick_max_years
+        }
+        Kind::Retrain => {
+            c.stat.is_some_and(|s| e.stat(s) - c.delta >= r.retrain_floor) && c.into.is_some()
+        }
+        Kind::CutCorners => c.code.as_ref().and_then(Code::known).is_some_and(|t| {
+            cut_corners_traits(&codes_of(e.traits()), ctx.situation.gender.as_deref()).contains(&t)
+        }),
+        // The coworker's points so far: what they had, and what this
+        // employee has given them since.
+        Kind::StudyBuddy => c.coworker.as_deref().is_some_and(|id| {
+            let received = study_buddy(ctx, id).map_or_else(
+                || ctx.situation.study_buddy_received_by(id),
+                |w| w.employee.study_buddy_gain,
+            );
+            received + e.study_buddy_given_to(id) + c.delta <= r.study_buddy_max
+        }),
+        Kind::LongContract => can_negotiate(e, c.drop),
+        _ => true,
+    }
+}
+
+/// The coworker a Study buddy names, as the context models them; None when
+/// they aren't modelled.
+pub fn study_buddy<'a>(ctx: &'a Context, id: &str) -> Option<&'a crate::model::Coworker> {
+    let situation = &ctx.situation;
+    let at = situation.coworker_ids.iter().position(|x| &**x == id)?;
+    let models = situation.coworker_models.as_deref()?;
+    if models.len() != situation.coworker_ids.len() {
+        return None;
+    }
+    models.get(at)
 }
 
 // --- Card values ---
@@ -1238,6 +1468,12 @@ struct ValueAtDepth {
     value: f64,
 }
 
+/// What a later hand gains from a Luck gain, kept in the memo.
+struct LuckGain {
+    delta: f64,
+    value: f64,
+}
+
 /// Work shared by the cards of one pool (same employee and context).
 /// Everything here is pure, so a handle keeps one for its life.
 #[derive(Default)]
@@ -1245,7 +1481,12 @@ pub struct Memo {
     gained_traits: RefCell<Vec<GainedValue>>,
     /// Second Wind's value of a training, by depth.
     second_wind: RefCell<Vec<ValueAtDepth>>,
+    /// The same with Double down's boost: a hand that isn't common.
+    boosted: RefCell<Vec<ValueAtDepth>>,
+    /// The hands a later training deals from, priced now.
     luck_pool: RefCell<Option<Rc<Pool>>>,
+    /// What a later hand gains from a Luck gain, by the gain.
+    luck_gains: RefCell<Vec<LuckGain>>,
 }
 
 fn gained_trait(code: &Code, e: &RulesEmployee, ctx: &Context, memo: Option<&Memo>) -> Option<f64> {
@@ -1278,6 +1519,13 @@ pub fn card_value(
         Kind::SecondWind => {
             return Some(model_only(second_wind_value(e, c.gain, ctx, depth, &Price::Model, memo)));
         }
+        Kind::Cram
+        | Kind::DoubleDown
+        | Kind::LongShot
+        | Kind::HealthKick
+        | Kind::Retrain
+        | Kind::CutCorners
+        | Kind::StudyBuddy => return new_card_value(e, c, ctx, depth, memo),
         _ => {}
     }
     let mut value = match trait_card_value(e, c, ctx, Some(memo)) {
@@ -1420,21 +1668,7 @@ fn second_wind_quoted(
     if days == 0.0 {
         return Ok(0.0);
     }
-    let known = if price.is_given() {
-        None
-    } else {
-        memo.second_wind.borrow().iter().find(|x| x.depth == depth).map(|x| x.value)
-    };
-    let per_training = match known {
-        Some(v) => v,
-        None => {
-            let v = outlook_quoted(e, ctx, price, depth - 1.0, memo)?.value;
-            if !price.is_given() {
-                memo.second_wind.borrow_mut().push(ValueAtDepth { depth, value: v });
-            }
-            v
-        }
-    };
+    let per_training = later_training(e, ctx, price, depth, memo, false)?;
     let mut total = 0.0;
     let mut j = 1.0;
     while j <= gain {
@@ -1446,7 +1680,145 @@ fn second_wind_quoted(
     Ok(total)
 }
 
-/// `futureLuckValue`: extra Luck changes the rarity of the remaining draws.
+/// A later training's expected best card, valued at `depth` (its cards at
+/// one less), boosted by Double down or not. A boost held now is for the
+/// next hand only, so later ones are dealt without it.
+fn later_training(
+    e: &RulesEmployee,
+    ctx: &Context,
+    price: &Quote,
+    depth: f64,
+    memo: &Memo,
+    boosted: bool,
+) -> Result<f64, Stopped> {
+    let kept = if boosted { &memo.boosted } else { &memo.second_wind };
+    if !price.is_given()
+        && let Some(v) = kept.borrow().iter().find(|x| x.depth == depth).map(|x| x.value)
+    {
+        return Ok(v);
+    }
+    let plain;
+    let e = if e.training_boost != boosted {
+        plain = RulesEmployee { training_boost: boosted, ..e.clone() };
+        &plain
+    } else {
+        e
+    };
+    let v = outlook_quoted(e, ctx, price, depth - 1.0, memo)?.value;
+    if !price.is_given() {
+        kept.borrow_mut().push(ValueAtDepth { depth, value: v });
+    }
+    Ok(v)
+}
+
+/// `cramCost`: the training Cram takes away, the last one left: a fresh
+/// hand discounted to the working days left then, less what its energy
+/// earns elsewhere. Valued at `depth`; at depth 0 its cards are valued
+/// with no trainings after them.
+pub fn cram_cost<E>(
+    e: &RulesEmployee,
+    ctx: &Context,
+    depth: f64,
+    price: &Price<E>,
+    memo: &Memo,
+) -> Result<f64, E> {
+    price_with(price, |quote| cram_cost_quoted(e, ctx, depth, quote, memo))
+}
+fn cram_cost_quoted(
+    e: &RulesEmployee,
+    ctx: &Context,
+    depth: f64,
+    price: &Quote,
+    memo: &Memo,
+) -> Result<f64, Stopped> {
+    let days = working_days(e);
+    if depth < 0.0 || days == 0.0 || e.potential_left <= 0.0 {
+        return Ok(0.0);
+    }
+    let per_training = later_training(e, ctx, price, depth, memo, false)?;
+    let until = e.potential_left / e.trainings_per_day;
+    Ok((per_training * (days - until).max(0.0) / days - energy_on(&ctx.energy, until)).max(0.0))
+}
+
+/// `doubleDownValue`: the next hand dealt without commons, against an
+/// ordinary one, discounted to the working days left when it comes.
+pub fn double_down_value<E>(
+    e: &RulesEmployee,
+    ctx: &Context,
+    depth: f64,
+    price: &Price<E>,
+    memo: &Memo,
+) -> Result<f64, E> {
+    price_with(price, |quote| double_down_quoted(e, ctx, depth, quote, memo))
+}
+fn double_down_quoted(
+    e: &RulesEmployee,
+    ctx: &Context,
+    depth: f64,
+    price: &Quote,
+    memo: &Memo,
+) -> Result<f64, Stopped> {
+    let days = working_days(e);
+    if depth <= 0.0 || days == 0.0 || e.potential_left < 1.0 {
+        return Ok(0.0);
+    }
+    let boosted = later_training(e, ctx, price, depth, memo, true)?;
+    let ordinary = later_training(e, ctx, price, depth, memo, false)?;
+    let until = 1.0 / e.trainings_per_day;
+    Ok((boosted - ordinary) * (days - until).max(0.0) / days)
+}
+
+/// What a Study buddy's coworker gains: their own drill of it, priced in
+/// their company; 0 when they aren't modelled.
+pub fn study_buddy_share(c: &Card, ctx: &Context) -> f64 {
+    let (Some(stat), Some(id)) = (c.stat, c.coworker.as_deref()) else { return 0.0 };
+    let Some(w) = study_buddy(ctx, id) else { return 0.0 };
+    let theirs = Context { future_training: false, ..(*w.context).clone() };
+    null_as_zero(card_value(
+        &w.employee,
+        &Card::drill(stat, c.delta),
+        &theirs,
+        1.0,
+        &Memo::default(),
+    ))
+}
+
+/// The values of the cards of v0.28.6 that aren't a wage drop: each built
+/// from a drill of the same stat, and the training, trait, years or hand
+/// it adds or costs. None when the card isn't offered.
+fn new_card_value(
+    e: &RulesEmployee,
+    c: &Card,
+    ctx: &Context,
+    depth: f64,
+    memo: &Memo,
+) -> Option<f64> {
+    if !offered(e, c, ctx) {
+        return None;
+    }
+    let drill = |stat: Option<Stat>, delta: f64| {
+        stat.map_or(0.0, |s| null_as_zero(card_value(e, &Card::drill(s, delta), ctx, depth, memo)))
+    };
+    Some(match c.kind {
+        Kind::Cram => {
+            drill(c.stat, c.delta) - model_only(cram_cost(e, ctx, depth, &Price::Model, memo))
+        }
+        Kind::DoubleDown => model_only(double_down_value(e, ctx, depth, &Price::Model, memo)),
+        Kind::LongShot => long_shot_chance(e) * drill(c.stat, c.delta),
+        Kind::HealthKick => hourly_profit(e, ctx) * 24.0 * c.delta,
+        Kind::Retrain => drill(c.into, c.delta) + drill(c.stat, -c.delta),
+        // A trait this tool can't price counts as 0, as on a Wild Card.
+        Kind::CutCorners => {
+            null_as_zero(gained_trait(c.code.as_ref()?, e, ctx, Some(memo)))
+                + drill(c.stat, c.delta)
+        }
+        Kind::StudyBuddy => drill(c.stat, c.delta) + study_buddy_share(c, ctx),
+        _ => return None,
+    })
+}
+
+/// `futureLuckValue`: extra Luck deals the remaining hands rarer, and
+/// their Long shots hit more often.
 pub fn future_luck_value(e: &RulesEmployee, delta: f64, ctx: &Context, memo: &Memo) -> f64 {
     if !ctx.future_training || delta == 0.0 {
         return 0.0;
@@ -1456,8 +1828,26 @@ pub fn future_luck_value(e: &RulesEmployee, delta: f64, ctx: &Context, memo: &Me
     if days <= 0.0 || count == 0.0 {
         return 0.0;
     }
+    let gain = later_hand_gain(e, delta, ctx, memo);
+    let mut total = 0.0;
+    let mut k = 1.0;
+    while k <= count {
+        total += gain * (days - k / e.trainings_per_day).max(0.0) / days;
+        k += 1.0;
+    }
+    total
+}
+
+/// What a later hand gains from `delta` more Luck: it is dealt at the new
+/// shown Luck's rarity odds, and its Long shots are priced at its chance,
+/// which stops at its cap.
+fn later_hand_gain(e: &RulesEmployee, delta: f64, ctx: &Context, memo: &Memo) -> f64 {
+    let known = memo.luck_gains.borrow().iter().find(|g| g.delta == delta).map(|g| g.value);
+    if let Some(value) = known {
+        return value;
+    }
     let known = memo.luck_pool.borrow().clone();
-    let pool = match known {
+    let now = match known {
         Some(p) => p,
         None => {
             // Trait values don't depend on futureTraining, so the memo's carry over.
@@ -1469,17 +1859,24 @@ pub fn future_luck_value(e: &RulesEmployee, delta: f64, ctx: &Context, memo: &Me
             pool
         }
     };
+    let (luck, after) = (training_luck(e), training_luck_after(e, delta));
+    let scale = long_shot_chance_at(after) / long_shot_chance_at(luck);
+    let repriced;
+    let later = if scale == 1.0 {
+        &*now
+    } else {
+        let mut pool = (*now).clone();
+        for c in pool.0.iter_mut().flatten().filter(|c| c.card.kind == Kind::LongShot) {
+            c.value *= scale;
+        }
+        repriced = pool;
+        &repriced
+    };
     let management = ctx.management;
-    let luck = e.luck;
-    let gain =
-        reroll_value(&pool, luck + delta, management) - reroll_value(&pool, luck, management);
-    let mut total = 0.0;
-    let mut k = 1.0;
-    while k <= count {
-        total += gain * (days - k / e.trainings_per_day).max(0.0) / days;
-        k += 1.0;
-    }
-    total
+    let value =
+        reroll_value(later, after, management, false) - reroll_value(&now, luck, management, false);
+    memo.luck_gains.borrow_mut().push(LuckGain { delta, value });
+    value
 }
 
 /// Whether "Two new habits" can be priced without this trait: a positive
@@ -1758,6 +2155,92 @@ impl Pool {
     fn values(&self, rarity_index: usize) -> Vec<f64> {
         self.0[rarity_index].iter().map(|c| c.value).collect()
     }
+    /// A rarity's card values by what a hand deals as one (`hand_group`),
+    /// in the order the groups first appear.
+    pub fn groups(&self, rarity_index: usize) -> Vec<Vec<f64>> {
+        group_values(self.0[rarity_index].iter().map(|c| (&c.card, c.value)))
+    }
+}
+
+/// `handGroup`: what a hand deals as one card. The game lists a card for
+/// each stat, trait and coworker it can name, but a hand isn't dealt
+/// evenly over that list: in the picks since v0.28.6, Second Wind was
+/// taken from 48 epic hands where such a draw puts it in about 8. Nor is
+/// a kind and its stat one card (it puts Second Wind in at most 44 of
+/// those hands). Taken here, as the only draw the picks allow: a hand
+/// deals three different kinds evenly, and each card's stat, trait or
+/// coworker is drawn evenly among those its kind can name. Not seen in
+/// a dealt hand yet: whether two cards of one kind can share a hand.
+pub fn hand_group(c: &Card) -> u32 {
+    c.kind as u32
+}
+
+/// Values grouped by `hand_group`, in first-seen order.
+pub fn group_values<'a>(cards: impl Iterator<Item = (&'a Card, f64)>) -> Vec<Vec<f64>> {
+    let mut keys: Vec<u32> = Vec::new();
+    let mut groups: Vec<Vec<f64>> = Vec::new();
+    for (card, value) in cards {
+        let key = hand_group(card);
+        match keys.iter().position(|&k| k == key) {
+            Some(i) => groups[i].push(value),
+            None => {
+                keys.push(key);
+                groups.push(vec![value]);
+            }
+        }
+    }
+    groups
+}
+
+/// `expectedBest`: the expected best card of a hand of `k` different
+/// groups, dealt evenly, each card drawn evenly within its group. With
+/// every group a single card it is `expected_max`.
+pub fn expected_best(groups: &[Vec<f64>], k: f64) -> f64 {
+    let groups: Vec<&Vec<f64>> = groups.iter().filter(|g| !g.is_empty()).collect();
+    if groups.is_empty() {
+        return 0.0;
+    }
+    if groups.iter().all(|g| g.len() == 1) {
+        let vals: Vec<f64> = groups.iter().map(|g| g[0]).collect();
+        return expected_max(&vals, k);
+    }
+    let sorted: Vec<Vec<f64>> = groups
+        .iter()
+        .map(|g| {
+            let mut g = g.to_vec();
+            sort_numbers(&mut g);
+            g
+        })
+        .collect();
+    let mut levels: Vec<f64> = sorted.iter().flatten().copied().collect();
+    sort_numbers(&mut levels);
+    levels.dedup();
+    let n = sorted.len();
+    let take = (k.max(0.0) as usize).min(n);
+    let hands = choose(n as f64, take as f64);
+    // P(best <= x) = e_take(F_1(x), ..., F_n(x)) / C(n, take): the
+    // elementary symmetric sum over the hands of each group's CDF.
+    let mut below = vec![0usize; n];
+    let mut previous = 0.0;
+    let mut total = 0.0;
+    let mut sums = vec![0.0; take + 1];
+    for &x in &levels {
+        sums.iter_mut().for_each(|s| *s = 0.0);
+        sums[0] = 1.0;
+        for (g, values) in sorted.iter().enumerate() {
+            while below[g] < values.len() && values[below[g]] <= x {
+                below[g] += 1;
+            }
+            let f = below[g] as f64 / values.len() as f64;
+            for j in (1..=take).rev() {
+                sums[j] += sums[j - 1] * f;
+            }
+        }
+        let p = sums[take] / hands;
+        total += x * (p - previous);
+        previous = p;
+    }
+    total
 }
 
 /// `cardPool`: every card a training could deal this employee now, priced.
@@ -1811,6 +2294,9 @@ fn pool_quoted(
             {
                 continue;
             }
+            if !offered(e, &card, ctx) {
+                continue;
+            }
             let v = if price.is_given() {
                 price.quote(&card)?
             } else {
@@ -1860,7 +2346,34 @@ fn pool_quoted(
         let v = value(&card)?;
         pool.0[2].push(PoolCard { card, value: v });
     }
-    let reroll = reroll_value(&pool, e.luck, ctx.management);
+    for t in cut_corners_traits(&codes, ctx.situation.gender.as_deref()) {
+        for stat in Stat::ALL {
+            let card = Card {
+                stat: Some(stat),
+                delta: CFG.cards.cut_corners_gain,
+                code: Some(Code::Known(t)),
+                ..Card::new(Kind::CutCorners)
+            };
+            let v = value(&card)?;
+            pool.0[1].push(PoolCard { card, value: v });
+        }
+    }
+    for id in ctx.situation.coworker_ids.iter() {
+        for stat in Stat::ALL {
+            let card = Card {
+                stat: Some(stat),
+                delta: CFG.cards.study_buddy_gain,
+                coworker: Some(id.clone()),
+                ..Card::new(Kind::StudyBuddy)
+            };
+            if !offered(e, &card, ctx) {
+                continue;
+            }
+            let v = value(&card)?;
+            pool.0[1].push(PoolCard { card, value: v });
+        }
+    }
+    let reroll = reroll_value(&pool, training_luck(e), ctx.management, e.training_boost);
     pool.0[1].push(PoolCard { card: Card::new(Kind::Reroll), value: reroll });
     Ok(pool)
 }
@@ -1876,16 +2389,34 @@ fn choose(n: f64, k: f64) -> f64 {
     v
 }
 
+/// The rarity odds of a hand: Double down's boost takes out common, and
+/// the other rarities keep their shares.
+pub fn hand_odds(luck: f64, management: f64, boosted: bool) -> [f64; 5] {
+    let mut odds = rarity_odds(luck, management);
+    if boosted {
+        let rest = 1.0 - odds[0];
+        odds[0] = 0.0;
+        if rest > 0.0 {
+            odds = odds.map(|p| p / rest);
+        }
+    }
+    odds
+}
+
 /// Reroll's value: on each interval between Uncommon card values,
 /// E[new hand] = a + bR; hands holding Reroll take max(R, best of the rest).
-pub fn reroll_value(pool: &Pool, luck: f64, management: f64) -> f64 {
-    let odds = rarity_odds(luck, management);
+/// A boosted hand's Reroll deals a boosted hand.
+pub fn reroll_value(pool: &Pool, luck: f64, management: f64, boosted: bool) -> f64 {
+    let odds = hand_odds(luck, management, boosted);
     let k = CFG.hand_size;
     let open: Vec<usize> =
         (0..5).filter(|&r| (pool.0[r].len() + usize::from(r == 1)) as f64 >= k).collect();
     let norm = open.iter().fold(0.0, |s, &r| s + odds[r]);
     if norm == 0.0 {
         return 0.0;
+    }
+    if open.iter().any(|&r| pool.groups(r).iter().any(|g| g.len() > 1)) {
+        return grouped_reroll_value(pool, &odds, &open, norm);
     }
     let p = if open.contains(&1) { odds[1] / norm } else { 0.0 };
     let mut vals = pool.values(1);
@@ -1921,6 +2452,36 @@ pub fn reroll_value(pool: &Pool, luck: f64, management: f64) -> f64 {
         Some(&(best, _)) if b >= 1.0 - 1e-12 => best,
         _ => a / (1.0 - b),
     }
+}
+
+/// Reroll's value when a hand deals groups (`expected_best`): the value R
+/// of a new hand, in which a hand holding Reroll is worth its best other
+/// card or R, found by iterating (each step moves R by less than the
+/// chance of drawing Reroll, so it converges).
+fn grouped_reroll_value(pool: &Pool, odds: &[f64; 5], open: &[usize], norm: f64) -> f64 {
+    let k = CFG.hand_size;
+    let others = open
+        .iter()
+        .filter(|&&r| r != 1)
+        .fold(0.0, |s, &r| s + odds[r] / norm * expected_best(&pool.groups(r), k));
+    if !open.contains(&1) {
+        return others;
+    }
+    let p = odds[1] / norm;
+    let mut groups = pool.groups(1);
+    groups.push(vec![0.0]);
+    let last = groups.len() - 1;
+    let mut value = 0.0;
+    for _ in 0..200 {
+        groups[last][0] = value;
+        let next = others + p * expected_best(&groups, k);
+        let moved = (next - value).abs();
+        value = next;
+        if moved <= 1e-12 * value.abs().max(1.0) {
+            break;
+        }
+    }
+    value
 }
 
 /// The expected best of k cards dealt from vals.
@@ -2000,8 +2561,9 @@ fn outlook_quoted(
     memo: &Memo,
 ) -> Result<Outlook, Stopped> {
     let pool = pool_quoted(e, ctx, price, depth, memo)?;
-    let odds = rarity_odds(e.luck, ctx.management);
-    let open: Vec<usize> = (0..5).filter(|&r| pool.0[r].len() as f64 >= CFG.hand_size).collect();
+    let odds = hand_odds(training_luck(e), ctx.management, e.training_boost);
+    let open: Vec<usize> =
+        (0..5).filter(|&r| pool.0[r].len() as f64 >= CFG.hand_size && odds[r] > 0.0).collect();
     // The odds of the rarities with a hand to deal; 1 when none has (no rows).
     let open_odds = open.iter().fold(0.0, |a, &r| a + odds[r]);
     let norm = if open_odds == 0.0 { 1.0 } else { open_odds };
@@ -2011,7 +2573,7 @@ fn outlook_quoted(
             rarity: Rarity::ALL[r],
             probability: odds[r] / norm,
             cards: pool.0[r].len(),
-            value: expected_max(&pool.values(r), CFG.hand_size),
+            value: expected_best(&pool.groups(r), CFG.hand_size),
         })
         .collect();
     Ok(Outlook { value: rarities.iter().fold(0.0, |a, x| a + x.probability * x.value), rarities })
@@ -2066,22 +2628,32 @@ fn expected_training_quoted(
     price: &Quote,
     memo: &Memo,
 ) -> Result<f64, Stopped> {
-    let odds = rarity_odds(e.luck, ctx.management);
+    let odds = hand_odds(training_luck(e), ctx.management, e.training_boost);
     let mut total = 0.0;
     for (rarity_index, &rarity) in Rarity::ALL.iter().enumerate() {
-        let mut vals = Vec::new();
+        let mut cards = Vec::new();
         for c in numeric_cards(rarity) {
             let card = Card::from(c);
+            if !offered(e, &card, ctx) {
+                continue;
+            }
             let v = if price.is_given() {
                 price.quote(&card)?
             } else {
                 card_value(e, &card, ctx, depth, memo)
             };
             if let Some(v) = v {
-                vals.push(v);
+                cards.push((card, v));
             }
         }
-        total += odds[rarity_index] * expected_best_of_hand(&vals, CFG.hand_size as usize);
+        let groups = group_values(cards.iter().map(|(c, v)| (c, *v)));
+        total += odds[rarity_index]
+            * if groups.iter().all(|g| g.len() == 1) {
+                let vals: Vec<f64> = groups.iter().map(|g| g[0]).collect();
+                expected_best_of_hand(&vals, CFG.hand_size as usize)
+            } else {
+                expected_best(&groups, CFG.hand_size)
+            };
     }
     Ok(total)
 }
@@ -2246,9 +2818,6 @@ impl HourlyEffects for TodayOutputPass<'_> {
     fn employed_days(&self) -> f64 {
         self.situation.employed_days
     }
-    fn own_luck(&self) -> f64 {
-        self.employee.luck
-    }
     fn production(&mut self, delta: f64) -> f64 {
         ((self.production + delta).max(1.0) - self.production.max(1.0)) / CFG.output_divisor
             * (1.0 + self.employee.bonus)
@@ -2264,6 +2833,9 @@ impl HourlyEffects for TodayOutputPass<'_> {
         self.output * self.gain(CFG.responsibility_happiness * delta) / 100.0 * self.margin
     }
     fn luck(&mut self, _: f64) -> f64 {
+        0.0
+    }
+    fn team_luck(&mut self, _: f64) -> f64 {
         0.0
     }
     fn toolboxes(&mut self, _: f64) -> f64 {
@@ -2547,6 +3119,200 @@ mod tests {
         };
         close(value(Trait::LuckyCharm, &lucky(&[Trait::Scavenger]), &team), 2.0 * 0.75 * loot);
         close(value(Trait::Jinx, &lucky(&[]), &team), -2.0 * 0.5 * loot);
+        // Jinx moves the coworkers' Luck: the holder's reported Luck isn't theirs.
+        let low = RulesEmployee { luck: 1.0, training_luck: Some(4.0), ..lucky(&[]) };
+        let own = RulesEmployee { training_luck: None, ..low.clone() };
+        close(value(Trait::Jinx, &low, &team), value(Trait::Jinx, &own, &team));
+    }
+
+    /// A context where a toolbox is worth 100 PP, beside `coworkers`.
+    fn beside(coworkers: &[Peer], storage_full: bool) -> Context {
+        let situation = Situation {
+            coworkers: coworkers.len() as f64,
+            peers: Some(coworkers.into()),
+            storage_full,
+            ..Situation::default()
+        };
+        Context { situation: Rc::new(situation), ..loot_context(storage_full) }
+    }
+    /// A coworker with Luck `luck`, reported at `reported`, holding `traits`,
+    /// who works longer than `lucky`.
+    fn coworker(luck: f64, reported: Option<f64>, traits: &[Trait]) -> Peer {
+        let model = RulesEmployee {
+            luck,
+            training_luck: reported,
+            age: CFG.retire_age - 20.0,
+            ..lucky(traits)
+        };
+        Peer {
+            production: 0.0,
+            wage_pp: None,
+            model: Some(Rc::new(model)),
+            situation: None,
+            is_self: false,
+        }
+    }
+
+    // Lucky Charm and Jinx move each coworker's Luck: the toolboxes count at
+    // that coworker's reported Luck, never below 1, with their own Scavenger
+    // and Salvager.
+    #[test]
+    fn charm_and_jinx_count_each_coworkers_luck() {
+        let value = |t: Trait, e: &RulesEmployee, c: &Context| {
+            trait_value(&Code::Known(t), e, c, None, e.holds(t)).value.unwrap()
+        };
+        let days = working_days(&lucky(&[])).floor();
+        // A point of Luck's finds over the working life.
+        let point = 0.001 * 100.0 * 24.0 * days;
+        let holder = RulesEmployee { luck: 1.0, ..lucky(&[]) };
+        // Gained beside a coworker reported at 6: 2 points; at 2: 1, the
+        // game showing no less than 1.
+        let six = value(Trait::Jinx, &holder, &beside(&[coworker(6.0, None, &[])], false));
+        let two = value(Trait::Jinx, &holder, &beside(&[coworker(4.0, Some(2.0), &[])], false));
+        close(six, -2.0 * point);
+        close(two, -point);
+        // Held beside a coworker with Luck 3 reported at 1: the Jinx is in
+        // the 1, so it costs the 2 points down from 3.
+        let jinxed = RulesEmployee { luck: 1.0, ..lucky(&[Trait::Jinx]) };
+        let low = beside(&[coworker(3.0, Some(1.0), &[])], false);
+        close(value(Trait::Jinx, &jinxed, &low), -2.0 * point);
+        // A Scavenger coworker finds twice as many; with the storage full
+        // only a Salvager coworker finds any.
+        let scavenger = beside(&[coworker(6.0, None, &[Trait::Scavenger])], false);
+        close(value(Trait::LuckyCharm, &holder, &scavenger), 2.0 * 3.0 * point);
+        let full = beside(&[coworker(6.0, None, &[])], true);
+        close(value(Trait::LuckyCharm, &holder, &full), 0.0);
+        let salvager = beside(&[coworker(6.0, None, &[Trait::Salvager])], true);
+        close(value(Trait::LuckyCharm, &holder, &salvager), 3.0 * point);
+        // Without their Luck (no coworkers known, or one known only by
+        // Production) each coworker loses 2 points or gains 3, at factor 1.
+        let team = Context {
+            situation: Rc::new(Situation { coworkers: 2.0, ..Situation::default() }),
+            ..loot_context(false)
+        };
+        close(value(Trait::Jinx, &holder, &team), -2.0 * 2.0 * point);
+        close(value(Trait::LuckyCharm, &holder, &team), 2.0 * 3.0 * point);
+        let unknown = Peer { production: 5.0, model: None, ..coworker(6.0, None, &[]) };
+        close(value(Trait::Jinx, &holder, &beside(&[unknown], false)), -2.0 * point);
+    }
+
+    /// Luck 4 beside a Lucky Charm (the game reports 7), and Luck 7 with
+    /// nothing reported.
+    fn charmed_and_seven(traits: &[Trait]) -> (RulesEmployee, RulesEmployee) {
+        let charmed = RulesEmployee { training_luck: Some(7.0), ..lucky(traits) };
+        let seven = RulesEmployee { luck: 7.0, ..lucky(traits) };
+        (charmed, seven)
+    }
+    fn held_value(t: Trait, e: &RulesEmployee, c: &Context) -> f64 {
+        trait_value(&Code::Known(t), e, c, None, e.holds(t)).value.unwrap()
+    }
+
+    // The game finds toolboxes at the Luck it reports: coworkers' Lucky Charm
+    // and Jinx and their own Gambler count.
+    #[test]
+    fn scavenger_finds_toolboxes_at_the_reported_luck() {
+        let open = loot_context(false);
+        assert!(open.toolbox_value > 0.0);
+        let (charmed, seven) = charmed_and_seven(&[]);
+        let value = held_value(Trait::Scavenger, &charmed, &open);
+        close(value, held_value(Trait::Scavenger, &seven, &open));
+        assert!(value > held_value(Trait::Scavenger, &lucky(&[]), &open));
+        let (charmed, seven) = charmed_and_seven(&[Trait::Scavenger]);
+        close(hourly_loot(&charmed, &open), hourly_loot(&seven, &open));
+    }
+
+    #[test]
+    fn salvager_finds_toolboxes_at_the_reported_luck() {
+        let full = loot_context(true);
+        assert!(full.toolbox_value > 0.0);
+        let (charmed, seven) = charmed_and_seven(&[]);
+        let value = held_value(Trait::Salvager, &charmed, &full);
+        close(value, held_value(Trait::Salvager, &seven, &full));
+        assert!(value > held_value(Trait::Salvager, &lucky(&[]), &full));
+    }
+
+    // The game shows Luck, and finds toolboxes, rolls Long shot and deals
+    // rarity at it, never under 1: a loss counts only down to 1.
+    #[test]
+    fn retrain_out_of_luck_at_the_floor_loses_nothing() {
+        let ctx = Context { future_training: true, ..loot_context(false) };
+        let drill = |e: &RulesEmployee, delta: f64| {
+            card_value(e, &Card::drill(Stat::Luck, delta), &ctx, 0.0, &Memo::default()).unwrap()
+        };
+        // Luck 3 beside a Jinx: the game reports 1, and 1 after Retrain's 2.
+        let jinxed = RulesEmployee {
+            luck: 3.0,
+            training_luck: Some(1.0),
+            potential_left: 4.0,
+            ..lucky(&[])
+        };
+        close(drill(&jinxed, -2.0), 0.0);
+        // Reported 2: Retrain's 2 take one point, as a loss of 1 does.
+        let two = RulesEmployee { training_luck: Some(2.0), ..jinxed.clone() };
+        assert!(drill(&two, -1.0) < 0.0);
+        close(drill(&two, -2.0), drill(&two, -1.0));
+    }
+
+    #[test]
+    fn burnout_takes_luck_down_to_the_floor_only() {
+        // Reported Luck 2, 60 days in: Burnout's -3 leaves 1, one point lost.
+        let situation = Situation { tenure_days: 60.0, ..Situation::default() };
+        let ctx = Context { situation: Rc::new(situation), ..loot_context(false) };
+        let no_loot = Context { toolbox_value: 0.0, ..ctx.clone() };
+        let e = RulesEmployee { training_luck: Some(2.0), ..lucky(&[]) };
+        let value = |c: &Context| {
+            trait_value(&Code::Known(Trait::Burnout), &e, c, None, false).value.unwrap()
+        };
+        let point = 0.001 * 100.0 * 24.0 * working_days(&e).floor();
+        close(value(&ctx) - value(&no_loot), -point);
+    }
+
+    // The sum of Luck can sit below 1 (Luck 1 beside a Jinx is -1): a gain
+    // counts only what it lifts the shown Luck above 1.
+    #[test]
+    fn a_gain_below_the_floor_counts_what_it_lifts_above_it() {
+        let ctx = Context { future_training: true, ..loot_context(false) };
+        let drill = |e: &RulesEmployee, delta: f64| {
+            card_value(e, &Card::drill(Stat::Luck, delta), &ctx, 0.0, &Memo::default()).unwrap()
+        };
+        let below = RulesEmployee {
+            luck: 1.0,
+            training_luck: Some(-1.0),
+            potential_left: 4.0,
+            ..lucky(&[])
+        };
+        let at_one = RulesEmployee { training_luck: Some(1.0), ..below.clone() };
+        close(drill(&below, 2.0), 0.0);
+        assert!(drill(&at_one, 1.0) > 0.0);
+        // +3 from -1 finds the toolboxes +1 from 1 does (their later hands
+        // differ: a Long shot on Luck is worth less from -1).
+        let finds = |e: &RulesEmployee, delta: f64| {
+            hourly_gain(e, &Card::drill(Stat::Luck, delta), &loot_context(false)).unwrap()
+        };
+        assert!(finds(&at_one, 1.0) > 0.0);
+        close(finds(&below, 3.0), finds(&at_one, 1.0));
+    }
+
+    // A held trait's own Luck is in the reported total: it is worth the
+    // total with it against the total without it, each at least 1.
+    #[test]
+    fn a_held_trait_counts_its_luck_from_the_total_without_it() {
+        let found = |t: Trait, e: &RulesEmployee, c: &Context| {
+            held_value(t, e, c) - held_value(t, e, &Context { toolbox_value: 0.0, ..c.clone() })
+        };
+        let open = loot_context(false);
+        let point = 0.001 * 100.0 * 24.0 * working_days(&lucky(&[])).floor();
+        // Luck 1 beside a Jinx, with Gambler: reported 2, and 1 without Gambler.
+        let gambler =
+            RulesEmployee { luck: 1.0, training_luck: Some(2.0), ..lucky(&[Trait::Gambler]) };
+        close(found(Trait::Gambler, &gambler, &open), point);
+        // Luck 3 with Burnout, 60 days in: the sum is 0, shown 1, against 3
+        // without Burnout.
+        let situation = Situation { tenure_days: 60.0, ..Situation::default() };
+        let late = Context { situation: Rc::new(situation), ..open.clone() };
+        let burnt =
+            RulesEmployee { luck: 3.0, training_luck: Some(0.0), ..lucky(&[Trait::Burnout]) };
+        close(found(Trait::Burnout, &burnt, &late), -2.0 * point);
     }
 
     #[test]
@@ -2605,5 +3371,191 @@ mod tests {
         };
         assert_eq!(patriot(2.5), patriot(2.0));
         assert!(patriot(2.0).is_some_and(|v| v > 0.0));
+    }
+
+    // A hand of single cards is `expected_max`; a group is a card drawn
+    // evenly within it.
+    #[test]
+    fn expected_best_draws_within_groups() {
+        let vals = [1.0, 4.0, 2.0, 8.0, 5.0];
+        let single: Vec<Vec<f64>> = vals.iter().map(|&v| vec![v]).collect();
+        assert!((expected_best(&single, 3.0) - expected_max(&vals, 3.0)).abs() < 1e-12);
+        // Both groups are dealt: max(either of 0 and 10, 5) = 7.5.
+        assert!((expected_best(&[vec![0.0, 10.0], vec![5.0]], 3.0) - 7.5).abs() < 1e-12);
+        // Two of three groups: {a, b} 6, {a, c} 6.5, {b, c} 6.
+        let three = [vec![0.0, 10.0], vec![5.0], vec![6.0]];
+        let want = (7.5 + 8.0 + 6.0) / 3.0;
+        assert!((expected_best(&three, 2.0) - want).abs() < 1e-12);
+    }
+
+    #[test]
+    fn double_down_takes_common_out() {
+        let plain = rarity_odds(2.0, 5.0);
+        let boosted = hand_odds(2.0, 5.0, true);
+        assert_eq!(boosted[0], 0.0);
+        assert!((boosted.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+        assert!((boosted[2] / boosted[1] - plain[2] / plain[1]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn long_shot_hits_by_luck() {
+        let e = RulesEmployee { luck: 3.0, ..RulesEmployee::default() };
+        let card = Card { stat: Some(Stat::Production), delta: 3.0, ..Card::new(Kind::LongShot) };
+        let outcomes = card_outcomes(&e, &card, &Context::default());
+        assert_eq!(outcomes.len(), 2);
+        assert!((outcomes[0].probability - 0.33).abs() < 1e-12);
+        assert_eq!(outcomes[0].next.production, e.production + 3.0);
+        assert_eq!(outcomes[1].next.production, e.production);
+        let lucky = RulesEmployee { luck: 25.0, ..e };
+        assert_eq!(long_shot_chance(&lucky), CFG.cards.long_shot_chance_max);
+    }
+
+    #[test]
+    fn cram_and_health_kick_are_dealt_by_the_rules() {
+        let ctx = Context::default();
+        let cram = Card { stat: Some(Stat::Luck), delta: 3.0, ..Card::new(Kind::Cram) };
+        let none_left = RulesEmployee { potential_left: 0.0, ..RulesEmployee::default() };
+        assert!(card_outcomes(&none_left, &cram, &ctx).is_empty());
+        let e = RulesEmployee {
+            potential_left: 2.0,
+            potential_max: Some(8.0),
+            ..RulesEmployee::default()
+        };
+        let after = &card_outcomes(&e, &cram, &ctx)[0].next;
+        assert_eq!((after.potential_left, after.potential_max), (1.0, Some(7.0)));
+        let kick = Card { delta: 1.0, ..Card::new(Kind::HealthKick) };
+        let young = RulesEmployee { age: 18.0, ..RulesEmployee::default() };
+        assert!(!offered(&young, &kick, &ctx));
+        let spent = RulesEmployee { health_kick_years: 10.0, ..RulesEmployee::default() };
+        assert!(!offered(&spent, &kick, &ctx));
+        let kicked = &card_outcomes(&RulesEmployee::default(), &kick, &ctx)[0].next;
+        assert_eq!((kicked.age, kicked.health_kick_years), (29.0, 1.0));
+    }
+
+    #[test]
+    fn long_shot_reads_luck_as_training_does() {
+        let e = RulesEmployee { luck: 4.0, training_luck: Some(7.0), ..RulesEmployee::default() };
+        assert!((long_shot_chance(&e) - 0.37).abs() < 1e-12);
+        let own = RulesEmployee { training_luck: None, ..e.clone() };
+        assert!((long_shot_chance(&own) - 0.34).abs() < 1e-12);
+        let drill = Card { stat: Some(Stat::Luck), delta: 1.0, ..Card::new(Kind::Drill) };
+        let outcome = &card_outcomes(&e, &drill, &Context::default())[0];
+        assert_eq!((outcome.next.luck, outcome.next.training_luck), (5.0, Some(8.0)));
+        let set: Vec<(&str, f64)> = outcome.set.iter().take(2).map(|c| (c.name, c.value)).collect();
+        assert_eq!(set, vec![("luck", 5.0), ("trainingLuck", 8.0)]);
+    }
+
+    #[test]
+    fn fresh_hands_are_dealt_at_the_reported_luck() {
+        let ctx = Context::default();
+        let odds = |e: &RulesEmployee| -> Vec<f64> {
+            let outlook =
+                model_only(training_outlook(e, &ctx, &Price::Model, 1.0, &Memo::default()));
+            outlook.rarities.iter().map(|r| r.probability).collect()
+        };
+        let charmed =
+            RulesEmployee { luck: 4.0, training_luck: Some(7.0), ..RulesEmployee::default() };
+        let lucky = RulesEmployee { luck: 7.0, training_luck: None, ..charmed.clone() };
+        let plain = RulesEmployee { training_luck: None, ..charmed.clone() };
+        assert_eq!(odds(&charmed), odds(&lucky));
+        assert_ne!(odds(&charmed), odds(&plain));
+    }
+
+    /// What a Luck gain of `delta` adds to the later hands, spelled out:
+    /// each later training is dealt at the new Luck from the hands priced
+    /// now, their Long shots worth `scale` times as much, and is discounted
+    /// to the working days left when it comes.
+    fn luck_gain_with_long_shots(e: &RulesEmployee, delta: f64, scale: f64) -> f64 {
+        let ctx = Context::default();
+        let no_future = Context { future_training: false, ..ctx.clone() };
+        let mut now = model_only(card_pool(e, &no_future, &Price::Model, 0.0, &Memo::default()));
+        now.0[1].retain(|c| c.card.kind != Kind::Reroll);
+        let mut later = now.clone();
+        let long_shots = later.0.iter_mut().flatten().filter(|c| c.card.kind == Kind::LongShot);
+        let mut count = 0;
+        for c in long_shots {
+            c.value *= scale;
+            count += 1;
+        }
+        assert_eq!(count, 3, "a Long shot for each stat");
+        let luck = e.training_luck.unwrap();
+        let gain = reroll_value(&later, luck + delta, ctx.management, false)
+            - reroll_value(&now, luck, ctx.management, false);
+        let days = working_days(e);
+        (1..=e.potential_left as usize)
+            .map(|k| gain * (days - k as f64 / e.trainings_per_day).max(0.0) / days)
+            .sum()
+    }
+
+    fn reported(luck: f64) -> RulesEmployee {
+        RulesEmployee {
+            luck: luck - 3.0,
+            training_luck: Some(luck),
+            potential_left: 4.0,
+            ..RulesEmployee::default()
+        }
+    }
+
+    #[test]
+    fn a_luck_gain_reprices_later_long_shots() {
+        // Reported Luck 9 (their own 6 beside a Lucky Charm): Long shot hits
+        // 39% now, and 40% in every hand after a +1 Luck drill.
+        let e = reported(9.0);
+        let value = future_luck_value(&e, 1.0, &Context::default(), &Memo::default());
+        let rarity_only = luck_gain_with_long_shots(&e, 1.0, 1.0);
+        close(value, luck_gain_with_long_shots(&e, 1.0, 0.40 / 0.39));
+        assert!(value > rarity_only, "{value} against {rarity_only}");
+    }
+
+    #[test]
+    fn a_luck_gain_adds_no_long_shot_past_its_cap() {
+        // Reported Luck 10: Long shot is at 40% already.
+        let e = reported(10.0);
+        let memo = Memo::default();
+        let value = future_luck_value(&e, 1.0, &Context::default(), &memo);
+        close(value, luck_gain_with_long_shots(&e, 1.0, 1.0));
+        // From 9, +2 Luck takes Long shot to 40%, not 41%; a memo kept
+        // for one gain prices another at its own chance.
+        let e = reported(9.0);
+        let memo = Memo::default();
+        let one = future_luck_value(&e, 1.0, &Context::default(), &memo);
+        let two = future_luck_value(&e, 2.0, &Context::default(), &memo);
+        close(one, luck_gain_with_long_shots(&e, 1.0, 0.40 / 0.39));
+        close(two, luck_gain_with_long_shots(&e, 2.0, 0.40 / 0.39));
+    }
+
+    #[test]
+    fn a_luck_point_adds_a_point_to_later_long_shots() {
+        // Reported Luck 5: one point on 35%, about a thirtieth more of each
+        // later Long shot's value.
+        let e = reported(5.0);
+        let value = future_luck_value(&e, 1.0, &Context::default(), &Memo::default());
+        close(value, luck_gain_with_long_shots(&e, 1.0, 0.36 / 0.35));
+        let rarity_only = luck_gain_with_long_shots(&e, 1.0, 1.0);
+        assert!(value > rarity_only, "{value} against {rarity_only}");
+    }
+
+    #[test]
+    fn study_buddy_stops_at_the_coworkers_limit() {
+        let ctx = Context {
+            situation: Rc::new(Situation {
+                coworker_ids: Rc::from([Rc::from("a"), Rc::from("b")]),
+                study_buddy_received: Rc::from([(Rc::from("a"), 2.0)]),
+                ..Situation::default()
+            }),
+            ..Context::default()
+        };
+        let card = |id: &str| Card {
+            stat: Some(Stat::Production),
+            delta: CFG.cards.study_buddy_gain,
+            coworker: Some(Rc::from(id)),
+            ..Card::new(Kind::StudyBuddy)
+        };
+        let e = RulesEmployee::default();
+        assert!(offered(&e, &card("a"), &ctx));
+        let after = &card_outcomes(&e, &card("a"), &ctx)[0].next;
+        assert_eq!(after.study_buddy_given_to("a"), 1.0);
+        assert!(!offered(after, &card("a"), &ctx));
+        assert!(offered(after, &card("b"), &ctx));
     }
 }

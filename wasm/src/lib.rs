@@ -393,6 +393,11 @@ impl Subject {
         rules::can_negotiate(&self.employee, drop)
     }
 
+    #[wasm_bindgen(js_name = longShotChance)]
+    pub fn long_shot_chance(&self) -> f64 {
+        rules::long_shot_chance(&self.employee)
+    }
+
     /// On the context's situation.
     #[wasm_bindgen(js_name = comparisonProduction)]
     pub fn comparison_production(&self, day: f64) -> f64 {
@@ -527,9 +532,9 @@ pub fn toolbox_rate(luck: f64) -> f64 {
 }
 
 /// `toolboxValue(snapshot)`: what one more toolbox is worth to the
-/// snapshot's workforce, in money: its tool at work in a planned company,
-/// or the tool's scraps at `scrapPrice` when they sell for more
-/// (toolbox.rs).
+/// snapshot's workforce in the long run, in money: its tool scraps at what
+/// they earn at the seats, and the craft's steel (`steelPrice`) its tool
+/// saves (toolbox.rs).
 #[wasm_bindgen(js_name = toolboxValue)]
 pub fn toolbox_value(snapshot: &Snapshot) -> f64 {
     toolbox::value(&snapshot.0)

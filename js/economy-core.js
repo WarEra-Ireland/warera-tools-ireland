@@ -26,7 +26,7 @@
  *    profile     { level, countryId }, countries { id: { taxes } },
  *    settings    { managerRate }
  *  `skills` are the skills' values: { energy, production, companies,
- *  management }, strategic and prestige included.
+ *  management }, strategic and mastery included.
  */
 const EconomyCore = (() => {
   const HOURS_PER_DAY = 24;

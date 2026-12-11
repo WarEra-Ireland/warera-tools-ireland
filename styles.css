@@ -4046,7 +4046,7 @@ html[data-theme="light"] .view[data-view="fighting-build"] { --rar-common: #6b72
 .fb-gear-stats b { color: var(--text); font-variant-numeric: tabular-nums; }
 
 /* Skills as on the game's skills page: two groups, each skill in its game
-   colour, levels as segments. Hatched segments are fixed prestige levels. */
+   colour, levels as segments. Hatched segments are fixed mastery levels. */
 .view[data-view="fighting-build"] { --sk-orange: #fb923c; --sk-red: #f87171; --sk-gray: #94a3b8; --sk-green: #4ade80; --sk-lightgreen: #a3e635;
   --sk-deeporange: #f97316; --sk-pink: #f472b6; --sk-blue: #60a5fa; --sk-amber: #fbbf24; --sk-purple: #c084fc; }
 html[data-theme="light"] .view[data-view="fighting-build"] { --sk-orange: #c2410c; --sk-red: #dc2626; --sk-gray: #64748b; --sk-green: #16a34a;
@@ -4118,7 +4118,7 @@ html[data-theme="light"] .view[data-view="fighting-build"] { --sk-orange: #c2410
 .fb-segs { display: flex; gap: 3px; margin-top: 5px; }
 .fb-seg { width: 22px; height: 14px; border-radius: 3px; background: var(--panel-2); border: 1px solid var(--border); }
 .fb-seg.on { border-color: transparent; background: linear-gradient(180deg, var(--sk), color-mix(in srgb, var(--sk) 70%, #000)); }
-.fb-seg.prestige { border-color: var(--sk); background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--sk) 70%, transparent) 0 3px, transparent 3px 6px); }
+.fb-seg.mastery { border-color: var(--sk); background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--sk) 70%, transparent) 0 3px, transparent 3px 6px); }
 .fb-seg.over { border-style: dashed; }
 
 /* Form controls in the house style instead of browser defaults. */

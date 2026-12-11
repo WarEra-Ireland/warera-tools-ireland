@@ -108,7 +108,8 @@ const SkillPointAdvisorTool = (() => {
     const gear = war ? Object.values(s.war.strategy.equipment).filter(Boolean).map(e => nameOf(s, e.code)) : [];
     return `<div class="spa-card">
       <h3>At your levels now</h3>
-      <div class="spa-sub">Level ${me.level} · ${plural(me.budget, 'skill point')}, ${me.free} free · ${me.pointsPerLevel} more a level</div>
+      <div class="spa-sub">Level ${me.level} · ${plural(me.budget, 'skill point')}, ${me.free} free · ${
+        SP.pointsAtLevel(me, me.level + 1) ? `${me.pointsPerLevel} more a level` : `levels past ${SP.SKILL_POINT_LEVELS} bring mastery points, not skill points`}</div>
       <div class="spa-head">${money(now.money)} a day${war ? ` · ${damage(now.damage)} damage a day` : ''}</div>
       <div class="spa-chips">${chips(me.levels)}</div>
       ${companiesLine(s)}
@@ -126,7 +127,8 @@ const SkillPointAdvisorTool = (() => {
     const head = !pick ? '<div class="spa-head">Every skill that adds anything is at its highest level.</div>'
       : `<div class="spa-head">${label(pick.skill)} ${pick.from} → ${pick.to} · ${plural(pick.cost, 'point')}</div>
          <div class="spa-sub">${byDamage ? `+${damage(pick.damageGain)} damage a day, money ${money(pick.money)} a day` : `${signed(pick.moneyGain)} a day`}${
-           pick.cost > s.me.free ? ` · you have ${s.me.free} free: save ${pick.cost - s.me.free} more` : ''}</div>${
+           pick.cost <= s.me.free ? '' : SP.pointsAtLevel(s.me, s.me.level + 1) ? ` · you have ${s.me.free} free: save ${pick.cost - s.me.free} more`
+             : ` · you have ${s.me.free} free, and levels past ${SP.SKILL_POINT_LEVELS} bring no more`}</div>${
            pick.fallback ? '<div class="spa-tip">Every combat point would take your money a day below your floor, so this is the best economy point.</div>' : ''}`;
     const sorted = [...rows].sort((a, b) => per(b) - per(a));
     return `<div class="spa-card">
@@ -141,13 +143,15 @@ const SkillPointAdvisorTool = (() => {
     </div>`;
   }
 
-  // One row per player level, now and the next PLAN_LEVELS: the points it
-  // puts in, or the free points it saves, and the day at that level.
+  // One row per player level, now and the next PLAN_LEVELS that bring skill
+  // points: the points it puts in, or the free points it saves, and the day
+  // at that level.
   function planCard(s, planned, score) {
-    const war = s.mode === 'war', me = s.me;
+    const war = s.mode === 'war', me = s.me, noMore = !SP.pointsAtLevel(me, me.level + 1);
     let levels = { ...me.levels }, free = me.free;
-    const rows = !planned.steps.length ? '' : Array.from({ length: PLAN_LEVELS + 1 }, (_, i) => me.level + i).map(at => {
-      if (at > me.level) free += me.pointsPerLevel;
+    const rows = !planned.steps.length ? '' : Array.from({ length: PLAN_LEVELS + 1 }, (_, i) => me.level + i)
+      .filter(at => at === me.level || SP.pointsAtLevel(me, at)).map(at => {
+      if (at > me.level) free += SP.pointsAtLevel(me, at);
       const from = { ...levels };
       const bought = planned.steps.filter(step => step.level === at);
       for (const step of bought) { levels = { ...levels, [step.skill]: step.to }; free -= step.cost; }
@@ -159,10 +163,11 @@ const SkillPointAdvisorTool = (() => {
     }).join('');
     return `<div class="spa-card">
       <h3>As you level, without a reset</h3>
-      <div class="spa-sub">Each level's ${me.pointsPerLevel} points for the next ${PLAN_LEVELS} levels, never taking one back.</div>
+      <div class="spa-sub">${noMore ? `Levels past ${SP.SKILL_POINT_LEVELS} bring no skill points, so only your free points are left to put in`
+        : `Each level's ${me.pointsPerLevel} points for the next ${PLAN_LEVELS} levels${me.level + PLAN_LEVELS > SP.SKILL_POINT_LEVELS ? `, up to level ${SP.SKILL_POINT_LEVELS}, the last that brings any` : ''}`}, never taking one back.</div>
       ${rows ? `<div class="spa-table-wrap"><table class="spa-table">
         <thead><tr><th>When</th><th>Put points in</th><th class="num">Points</th>${war ? '<th class="num">Damage a day</th>' : ''}<th class="num">Money a day</th></tr></thead>
-        <tbody>${rows}</tbody></table></div>` : '<div class="spa-sub">Nothing left that adds anything.</div>'}
+        <tbody>${rows}</tbody></table></div>` : noMore && !me.free ? '' : '<div class="spa-sub">Nothing left that adds anything.</div>'}
     </div>`;
   }
 
@@ -227,7 +232,8 @@ const SkillPointAdvisorTool = (() => {
     Fighting Build Optimiser's battle settings. The game doesn't say which food you eat, so it's the cheapest health per coin. A
     combat point is only picked while your money a day (income less food, ammunition and gear wear) stays at or above your floor;
     it starts at today's.</p>
-    <p>Level N of a skill costs N points, and each player level brings ${state?.me.pointsPerLevel ?? 4} more.</p>`;
+    <p>Level N of a skill costs N points, and each player level up to ${SP.SKILL_POINT_LEVELS} brings ${state?.me.pointsPerLevel ?? 4} more;
+    the levels after it bring mastery points instead, each a level added to a skill.</p>`;
 
   // --- Wiring ---
 

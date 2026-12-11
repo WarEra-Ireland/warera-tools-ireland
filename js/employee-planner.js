@@ -59,8 +59,8 @@ const EmployeePlanner = (() => {
     const notes = ['Earnings assume employees stay, and leave out the chance they quit and future price changes.'];
     if (threshold) notes.push(`Minimum gain: prices come from recent trades, so the planner first takes ${100 * threshold.priceUncertainty}% off the output whose value depends on prices, netted by product. It recommends a change only if what is left still gains ${threshold.floor.toFixed(2)}, which is ${100 * threshold.floorShare}% of the planned companies' profit over the horizon. Moving or swapping someone moved in the last ${threshold.recentHours / 24} days needs ${threshold.recentFactor} times as much.`);
     if (s.tools.length) notes.push("When a tool runs out, its holder gets the best free tool. A retiring employee's tool passes on with its hours left, to whoever it raises output most. Spares replace only tools that ran out.");
-    if (s.toolboxValue > 0) notes.push(`Luck finds toolboxes. A toolbox counts as ${Number(s.toolboxValue).toFixed(2)}, which is what its tool would earn in your companies, or what the tool's scraps sell for when that is more. Tools move freely between your employees and companies, so this counts your whole workforce: when all your companies together find more toolboxes than their tools wear out, every employee soon has a tool and a new one can only replace a worse one, so more Luck makes each toolbox count for less.`);
-    else notes.push('Toolboxes count as nothing, because scraps have no recent price and no planned employee could use a tool.');
+    if (s.toolboxValue > 0) notes.push(`Luck finds toolboxes. A toolbox counts as ${Number(s.toolboxValue).toFixed(2)}, which is what its tool scraps earn when they are crafted into tools for your employees, plus the steel its tool saves when your employees use tools of its rarity. Tools move freely between your employees and companies, so this counts your whole workforce. Tool scraps can't be sold, so the more toolboxes your companies find, the less each one counts for. This is the long-run value: it assumes your employees hold the tools your toolboxes can keep them in, not the tools they hold today.`);
+    else notes.push('Toolboxes count as nothing, because no planned employee would use a tool, or your companies already find more tool scraps than their tools could use.');
     if (!s.trainingQuota) notes.push('Trainer and coworker Luck add nothing through training, because nobody has potential left to train or you have no energy for training.');
     else notes.push('Trainer and coworker Luck use an estimate of what extra trainings are worth, at today\'s training values, with an equal share of each day\'s energy.');
     if (s.toolboxValue || s.trainingQuota) notes.push("Unchanged rosters keep the game's reported Luck and training allowance. A changed roster gets Lucky Charm, Jinx and Trainer effects at once. A Trainer gained from a card works at once in the game; how soon moves and the Luck traits take effect is not yet known.");
@@ -591,7 +591,7 @@ const EmployeePlanner = (() => {
         const tool = at ? snapshot.tools.find(t => t.id === at.tool) : e.equipped;
         return { ...e, equipped: tool ? { ...tool, holder: e.id } : null,
           ...(e.company !== company.id ? { company: company.id, tenure: 0, moveAgeHours: 0 } : {}),
-          ...(changed ? { observed: { ...e.observed, luck: undefined, trainingsPerDay: undefined } } : {}) };
+          ...(changed ? { trainingLuck: undefined, observed: { ...e.observed, luck: undefined, trainingsPerDay: undefined } } : {}) };
       });
       tools = roster.flatMap(e => e.equipped ? [e.equipped] : []);
     } else {

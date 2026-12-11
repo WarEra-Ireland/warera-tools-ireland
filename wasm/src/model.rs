@@ -140,6 +140,36 @@ pub struct RulesEmployee {
     /// None when the traits aren't known (a coworker's, say).
     pub traits: Option<Rc<[Held]>>,
     pub nationality: Option<Rc<str>>,
+    /// Years Health kick has taken off (the game's `healthKickYears`).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub health_kick_years: f64,
+    /// Points gained from coworkers' Study buddy (`studyBuddyGain`).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub study_buddy_gain: f64,
+    /// Double down was taken: the next hand isn't common (`trainingBoost`).
+    #[serde(skip_serializing_if = "is_false")]
+    pub training_boost: bool,
+    /// Days left on a Long contract, while they can't be moved or fired
+    /// (the game's `contractUntil`, as days from now).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub contract_days: f64,
+    /// Luck as the game reports it: their own with their traits' and
+    /// coworkers' effects (the reported total, `trainingLuck`). A fresh
+    /// hand's rarity, Long shot's chance and toolbox finds read it; None is
+    /// their own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub training_luck: Option<f64>,
+    /// The Study buddy points they have given each coworker, by ID, in the
+    /// trainings the rules have taken (a career's picks).
+    #[serde(skip)]
+    pub study_buddy_given: Rc<[(Rc<str>, f64)]>,
+}
+
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
+}
+fn is_false(x: &bool) -> bool {
+    !*x
 }
 
 impl Default for RulesEmployee {
@@ -167,6 +197,12 @@ impl Default for RulesEmployee {
             events: Rc::new([]),
             traits: None,
             nationality: None,
+            health_kick_years: 0.0,
+            study_buddy_gain: 0.0,
+            training_boost: false,
+            contract_days: 0.0,
+            training_luck: None,
+            study_buddy_given: Rc::new([]),
         }
     }
 }
@@ -195,6 +231,11 @@ struct EmployeeInput {
     production_events: Option<Vec<EventInput>>,
     traits: Option<Vec<Held>>,
     nationality: Option<String>,
+    health_kick_years: Option<f64>,
+    study_buddy_gain: Option<f64>,
+    training_boost: Option<bool>,
+    contract_days: Option<f64>,
+    training_luck: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -241,6 +282,12 @@ impl From<EmployeeInput> for RulesEmployee {
                 .collect(),
             traits: input.traits.map(Into::into),
             nationality: text(input.nationality),
+            health_kick_years: known(input.health_kick_years).unwrap_or(0.0).max(0.0),
+            study_buddy_gain: known(input.study_buddy_gain).unwrap_or(0.0).max(0.0),
+            training_boost: input.training_boost.unwrap_or(false),
+            contract_days: known(input.contract_days).unwrap_or(0.0).max(0.0),
+            training_luck: known(input.training_luck),
+            study_buddy_given: Rc::new([]),
         }
     }
 }
@@ -268,8 +315,18 @@ impl RulesEmployee {
         match stat {
             Stat::Production => self.production = value,
             Stat::Responsibility => self.responsibility = value,
-            Stat::Luck => self.luck = value,
+            Stat::Luck => {
+                // Training's Luck moves with their own.
+                if let Some(luck) = &mut self.training_luck {
+                    *luck += value - self.luck;
+                }
+                self.luck = value;
+            }
         }
+    }
+    /// The Study buddy points they have given coworker `id`.
+    pub fn study_buddy_given_to(&self, id: &str) -> f64 {
+        self.study_buddy_given.iter().find(|(x, _)| &**x == id).map_or(0.0, |&(_, n)| n)
     }
 }
 
@@ -463,6 +520,10 @@ pub struct Situation {
     /// to their traits.
     pub coworker_models: Option<Rc<[Coworker]>>,
     pub coworker_ids: Rc<[Rc<str>]>,
+    /// The Study buddy points coworkers without a model have received, by
+    /// ID (a career's coworkers); missing is none.
+    #[serde(skip)]
+    pub study_buddy_received: Rc<[(Rc<str>, f64)]>,
     pub better_paid: f64,
     pub coworker_happiness: Option<f64>,
     #[serde(serialize_with = "text_or_empty")]
@@ -479,6 +540,14 @@ pub struct Situation {
     pub storage_full: bool,
     #[serde(serialize_with = "text_or_empty")]
     pub nationality: Option<Rc<str>>,
+}
+
+impl Situation {
+    /// The Study buddy points coworker `id` has received, as
+    /// `study_buddy_received` holds them.
+    pub fn study_buddy_received_by(&self, id: &str) -> f64 {
+        self.study_buddy_received.iter().find(|(x, _)| &**x == id).map_or(0.0, |&(_, n)| n)
+    }
 }
 
 /// A situation's text, `''` for none: a missing one would decode as the
@@ -505,6 +574,7 @@ impl Default for Situation {
             peers: None,
             coworker_models: None,
             coworker_ids: Rc::new([]),
+            study_buddy_received: Rc::new([]),
             better_paid: 0.0,
             coworker_happiness: None,
             place: Some("homeCore".into()),
@@ -580,6 +650,7 @@ impl From<SituationInput> for Situation {
                 .into_iter()
                 .map(Into::into)
                 .collect(),
+            study_buddy_received: d.study_buddy_received,
             better_paid: number(input.better_paid, d.better_paid),
             coworker_happiness: known(input.coworker_happiness),
             place: string(input.place, d.place),
@@ -736,6 +807,14 @@ pub enum Kind {
     WildCard,
     Mentoring,
     RemoveTrait,
+    Cram,
+    DoubleDown,
+    LongShot,
+    HealthKick,
+    Retrain,
+    CutCorners,
+    StudyBuddy,
+    LongContract,
     Other,
 }
 
@@ -753,6 +832,14 @@ impl Kind {
             "wildCard" => Kind::WildCard,
             "mentoring" => Kind::Mentoring,
             "removeTrait" => Kind::RemoveTrait,
+            "cram" => Kind::Cram,
+            "doubleDown" => Kind::DoubleDown,
+            "longShot" => Kind::LongShot,
+            "healthKick" => Kind::HealthKick,
+            "retrain" => Kind::Retrain,
+            "cutCorners" => Kind::CutCorners,
+            "studyBuddy" => Kind::StudyBuddy,
+            "longContract" => Kind::LongContract,
             _ => Kind::Other,
         }
     }
@@ -769,6 +856,14 @@ impl Kind {
             Kind::WildCard => "wildCard",
             Kind::Mentoring => "mentoring",
             Kind::RemoveTrait => "removeTrait",
+            Kind::Cram => "cram",
+            Kind::DoubleDown => "doubleDown",
+            Kind::LongShot => "longShot",
+            Kind::HealthKick => "healthKick",
+            Kind::Retrain => "retrain",
+            Kind::CutCorners => "cutCorners",
+            Kind::StudyBuddy => "studyBuddy",
+            Kind::LongContract => "longContract",
             Kind::Other => "other",
         }
     }
@@ -792,6 +887,10 @@ pub struct Card {
     pub codes: Option<Rc<[Code]>>,
     pub to: Option<Code>,
     pub arg: Option<Rc<str>>,
+    /// Retrain: the stat the points move to (`to`, from `stat`).
+    pub into: Option<Stat>,
+    /// Study buddy: the coworker's id.
+    pub coworker: Option<Rc<str>>,
 }
 
 #[derive(Deserialize)]
@@ -805,6 +904,7 @@ struct CardInput {
     codes: Option<Vec<String>>,
     to: Option<String>,
     arg: Option<String>,
+    coworker: Option<String>,
 }
 
 impl TryFrom<CardInput> for Card {
@@ -818,21 +918,48 @@ impl TryFrom<CardInput> for Card {
             None if needed => Err(error),
             None => Ok(0.0),
         };
-        if kind == Kind::Drill && stat.is_none() {
-            return Err("A drill needs a stat (production, responsibility or luck).");
+        let on_stat = matches!(
+            kind,
+            Kind::Drill
+                | Kind::Cram
+                | Kind::LongShot
+                | Kind::Retrain
+                | Kind::CutCorners
+                | Kind::StudyBuddy
+        );
+        if on_stat && stat.is_none() {
+            return Err("This card needs a stat (production, responsibility or luck).");
         }
+        let into = if kind == Kind::Retrain {
+            match c.to.as_deref().and_then(Stat::of) {
+                Some(to) if Some(to) != stat => Some(to),
+                _ => return Err("Retrain needs the stat it moves to, other than its own."),
+            }
+        } else {
+            None
+        };
         Ok(Card {
             kind,
             stat,
-            delta: number(c.delta, kind == Kind::Drill, "A drill needs a delta.")?,
-            drop: number(c.drop, kind == Kind::Negotiation, "A negotiation needs a drop.")?,
+            delta: number(
+                c.delta,
+                on_stat || kind == Kind::HealthKick,
+                "This card needs a delta.",
+            )?,
+            drop: number(
+                c.drop,
+                matches!(kind, Kind::Negotiation | Kind::LongContract),
+                "This card needs a drop.",
+            )?,
             gain: number(c.gain, kind == Kind::SecondWind, "A Second Wind needs a gain.")?,
             code: code(c.code),
             codes: c
                 .codes
                 .map(|codes| codes.iter().filter(|s| !s.is_empty()).map(|s| Code::of(s)).collect()),
-            to: code(c.to),
+            to: if kind == Kind::Retrain { None } else { code(c.to) },
             arg: text(c.arg),
+            into,
+            coworker: text(c.coworker),
         })
     }
 }
@@ -849,6 +976,8 @@ impl Card {
             codes: None,
             to: None,
             arg: None,
+            into: None,
+            coworker: None,
         }
     }
     pub fn drill(stat: Stat, delta: f64) -> Card {
@@ -875,6 +1004,27 @@ impl Card {
                 map.serialize_entry("code", &self.code)?;
                 map.serialize_entry("to", &self.to)?;
             }
+            Kind::Cram | Kind::LongShot => {
+                map.serialize_entry("stat", &self.stat)?;
+                map.serialize_entry("delta", &self.delta)?;
+            }
+            Kind::CutCorners => {
+                map.serialize_entry("stat", &self.stat)?;
+                map.serialize_entry("delta", &self.delta)?;
+                map.serialize_entry("code", &self.code)?;
+            }
+            Kind::StudyBuddy => {
+                map.serialize_entry("stat", &self.stat)?;
+                map.serialize_entry("delta", &self.delta)?;
+                map.serialize_entry("coworker", &self.coworker)?;
+            }
+            Kind::Retrain => {
+                map.serialize_entry("stat", &self.stat)?;
+                map.serialize_entry("to", &self.into)?;
+                map.serialize_entry("delta", &self.delta)?;
+            }
+            Kind::HealthKick => map.serialize_entry("delta", &self.delta)?,
+            Kind::LongContract => map.serialize_entry("drop", &self.drop)?,
             _ => {}
         }
         Ok(())
@@ -896,6 +1046,22 @@ impl From<&crate::cards::Card> for Card {
                 Card { drop, ..Card::new(Kind::Negotiation) }
             }
             crate::cards::Card::SecondWind { gain } => Card { gain, ..Card::new(Kind::SecondWind) },
+            crate::cards::Card::Cram { stat, delta } => {
+                Card { stat: Some(stat), delta, ..Card::new(Kind::Cram) }
+            }
+            crate::cards::Card::DoubleDown => Card::new(Kind::DoubleDown),
+            crate::cards::Card::LongShot { stat, delta } => {
+                Card { stat: Some(stat), delta, ..Card::new(Kind::LongShot) }
+            }
+            crate::cards::Card::HealthKick { delta } => {
+                Card { delta, ..Card::new(Kind::HealthKick) }
+            }
+            crate::cards::Card::Retrain { stat, to, delta } => {
+                Card { stat: Some(stat), into: Some(to), delta, ..Card::new(Kind::Retrain) }
+            }
+            crate::cards::Card::LongContract { drop } => {
+                Card { drop, ..Card::new(Kind::LongContract) }
+            }
         }
     }
 }

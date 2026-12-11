@@ -1141,6 +1141,8 @@ impl Pricer<'_> {
                 "wage" => record.wage = value,
                 "climberRaise" => record.climber_raise = value,
                 "potentialLeft" => record.potential_left = Some(value),
+                "age" => record.age = value,
+                "retireInDays" => record.retire_in_days = Some(value),
                 _ => {}
             }
         }
@@ -1567,6 +1569,59 @@ impl Pricer<'_> {
                     unpriced: None,
                 }
             }
+            // The next hand without commons: a forecast, as Second Wind's.
+            Kind::DoubleDown if rules::offered(self.employee, c, self.context) => {
+                let value = rules::model_only(rules::double_down_value(
+                    self.forecast_employee,
+                    self.context,
+                    1.0,
+                    &Price::Model,
+                    &self.forecast_memo,
+                ));
+                Quote {
+                    kind: QuoteKind::SecondWind,
+                    value: Some(value),
+                    stay: Some(value),
+                    outcomes: Vec::new(),
+                    plan: 0,
+                    coverage: Coverage::FullMenu,
+                    note: None,
+                    unpriced: None,
+                }
+            }
+            // Cram less the training it costs; Study buddy with what the
+            // coworker's +1 earns in their company.
+            Kind::Cram | Kind::StudyBuddy => {
+                let q = self.priced(base, c, pool, baseline)?;
+                let extra = if c.kind == Kind::Cram {
+                    -rules::model_only(rules::cram_cost(
+                        self.forecast_employee,
+                        self.context,
+                        1.0,
+                        &Price::Model,
+                        &self.forecast_memo,
+                    ))
+                } else {
+                    rules::study_buddy_share(c, self.context)
+                };
+                match q.value {
+                    None => q,
+                    Some(value) => Quote {
+                        value: Some(value + extra),
+                        stay: q.stay.map(|s| s + extra),
+                        outcomes: q
+                            .outcomes
+                            .into_iter()
+                            .map(|o| OutcomeQuote {
+                                value: o.value + extra,
+                                stay: o.stay + extra,
+                                ..o
+                            })
+                            .collect(),
+                        ..q
+                    },
+                }
+            }
             _ => self.priced(base, c, pool, baseline)?,
         };
         let q = Rc::new(q);
@@ -1630,7 +1685,8 @@ impl Pricer<'_> {
                     .as_ref()
                     .and_then(Code::known)
                     .is_some_and(|t| t.rule().polarity == Polarity::Negative)
-            || matches!(c.kind, Kind::Negotiation) && !rules::can_negotiate(self.employee, c.drop);
+            || matches!(c.kind, Kind::Negotiation) && !rules::can_negotiate(self.employee, c.drop)
+            || !rules::offered(self.employee, c, self.context);
         if blocked {
             return Ok(Quote {
                 kind: QuoteKind::Unpriced,

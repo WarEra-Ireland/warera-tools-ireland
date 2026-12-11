@@ -1,6 +1,6 @@
 //! Training cards: the ones the model prices by number (`NUMERIC_CARDS`).
 
-use crate::cfg::Rarity;
+use crate::cfg::{CFG, Rarity};
 use serde::Serialize;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -45,6 +45,32 @@ pub enum Card {
     SecondWind {
         gain: f64,
     },
+    /// +`delta` to a stat, one training fewer.
+    Cram {
+        stat: Stat,
+        delta: f64,
+    },
+    /// The next hand isn't common.
+    DoubleDown,
+    /// +`delta` to a stat, by a chance that Luck raises.
+    LongShot {
+        stat: Stat,
+        delta: f64,
+    },
+    /// `delta` years younger.
+    HealthKick {
+        delta: f64,
+    },
+    /// `delta` points moved from `stat` to `to`.
+    Retrain {
+        stat: Stat,
+        to: Stat,
+        delta: f64,
+    },
+    /// Lowers the wage expectation by `drop`, with a lock.
+    LongContract {
+        drop: f64,
+    },
 }
 
 /// The three drills of one size.
@@ -62,13 +88,45 @@ const fn second_wind(gain: f64) -> Card {
     Card::SecondWind { gain }
 }
 
-const COMMON: [Card; 4] = {
+const P: Stat = Stat::Production;
+const R: Stat = Stat::Responsibility;
+const L: Stat = Stat::Luck;
+const fn cram(stat: Stat) -> Card {
+    Card::Cram { stat, delta: CFG.cards.cram_gain }
+}
+const fn long_shot(stat: Stat) -> Card {
+    Card::LongShot { stat, delta: CFG.cards.long_shot_gain }
+}
+const fn retrain(stat: Stat, to: Stat) -> Card {
+    Card::Retrain { stat, to, delta: CFG.cards.retrain_points }
+}
+
+const COMMON: [Card; 18] = {
     let d = drills(1.0);
-    [d[0], d[1], d[2], negotiation(0.05)]
+    [
+        d[0],
+        d[1],
+        d[2],
+        negotiation(0.05),
+        cram(P),
+        cram(R),
+        cram(L),
+        Card::DoubleDown,
+        long_shot(P),
+        long_shot(R),
+        long_shot(L),
+        Card::HealthKick { delta: CFG.cards.health_kick_years },
+        retrain(P, R),
+        retrain(P, L),
+        retrain(R, P),
+        retrain(R, L),
+        retrain(L, P),
+        retrain(L, R),
+    ]
 };
-const UNCOMMON: [Card; 4] = {
+const UNCOMMON: [Card; 5] = {
     let d = drills(2.0);
-    [d[0], d[1], d[2], negotiation(0.10)]
+    [d[0], d[1], d[2], negotiation(0.10), Card::LongContract { drop: CFG.cards.long_contract_drop }]
 };
 const RARE: [Card; 2] = [negotiation(0.20), second_wind(2.0)];
 const EPIC: [Card; 4] = {
