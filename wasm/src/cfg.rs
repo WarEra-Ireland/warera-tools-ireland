@@ -16,6 +16,10 @@ pub enum Rarity {
 impl Rarity {
     pub const ALL: [Rarity; 5] =
         [Rarity::Common, Rarity::Uncommon, Rarity::Rare, Rarity::Epic, Rarity::Legendary];
+    /// The rarity a code names (`"common"` to `"legendary"`).
+    pub fn of(code: &str) -> Option<Rarity> {
+        Rarity::ALL.into_iter().find(|r| r.code() == code)
+    }
     pub fn code(self) -> &'static str {
         match self {
             Rarity::Common => "common",
@@ -43,6 +47,40 @@ pub struct Shift {
     pub rare: f64,
     pub epic: f64,
     pub legendary: f64,
+}
+
+/// A whole-number range, both ends included.
+#[derive(Clone, Copy, Serialize)]
+pub struct Range {
+    pub min: f64,
+    pub max: f64,
+}
+
+/// What a candidate of one rarity is dealt: their stat points (each stat
+/// starts at 1, every other point goes to one of the three at random),
+/// their potential, and whether their trait can be a negative one.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateTier {
+    pub stat_points: Range,
+    pub potential: Range,
+    pub negative_traits: bool,
+}
+
+/// Recruiting: a paid hand deals `candidate_slots` candidates, each at its
+/// own rarity, from `weights` moved by the owner's Management
+/// (`management_shift` a level, taken from Common).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recruiting {
+    pub candidate_slots: f64,
+    pub weights: RarityWeights,
+    pub management_shift: Shift,
+    /// In `Rarity::ALL` order.
+    pub tiers: [CandidateTier; 5],
+    /// The Management levels a Recruiter's scouted hand is rolled with on
+    /// top of the owner's.
+    pub recruiter_boost_levels: f64,
 }
 
 /// The game constants; `config()` serializes them as the facade's `CFG`.
@@ -88,6 +126,7 @@ pub struct Config {
     /// Employee tax takes tax² ÷ this happiness, to the hundredth
     /// (`tax_happiness_loss`). Before v0.28.3 it took the tax itself.
     pub tax_penalty_divisor: f64,
+    pub recruiting: Recruiting,
     /// The cards of v0.28.6, as the game's settings give them.
     pub cards: CardRules,
 }
@@ -163,6 +202,45 @@ pub const CFG: Config = Config {
     management_shift: Shift { uncommon: 1.0, rare: 0.6, epic: 0.3, legendary: 0.1 },
     luck_shift: Shift { uncommon: 0.5, rare: 0.3, epic: 0.15, legendary: 0.05 },
     tax_penalty_divisor: 60.0,
+    recruiting: Recruiting {
+        candidate_slots: 3.0,
+        weights: RarityWeights {
+            common: 55.0,
+            uncommon: 25.0,
+            rare: 13.0,
+            epic: 5.0,
+            legendary: 2.0,
+        },
+        management_shift: Shift { uncommon: 1.0, rare: 0.6, epic: 0.3, legendary: 0.1 },
+        tiers: [
+            CandidateTier {
+                stat_points: Range { min: 5.0, max: 6.0 },
+                potential: Range { min: 5.0, max: 8.0 },
+                negative_traits: true,
+            },
+            CandidateTier {
+                stat_points: Range { min: 7.0, max: 8.0 },
+                potential: Range { min: 5.0, max: 9.0 },
+                negative_traits: true,
+            },
+            CandidateTier {
+                stat_points: Range { min: 10.0, max: 11.0 },
+                potential: Range { min: 5.0, max: 9.0 },
+                negative_traits: false,
+            },
+            CandidateTier {
+                stat_points: Range { min: 13.0, max: 14.0 },
+                potential: Range { min: 6.0, max: 9.0 },
+                negative_traits: false,
+            },
+            CandidateTier {
+                stat_points: Range { min: 16.0, max: 17.0 },
+                potential: Range { min: 6.0, max: 10.0 },
+                negative_traits: false,
+            },
+        ],
+        recruiter_boost_levels: 5.0,
+    },
     cards: CardRules {
         cram_gain: 3.0,
         cram_potential_cost: 1.0,

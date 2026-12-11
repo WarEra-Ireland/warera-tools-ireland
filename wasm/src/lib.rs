@@ -7,7 +7,7 @@
 //! - The rules' inputs (model.rs) and the rules (rules.rs, hourly.rs): wage,
 //!   Luck odds, trait values, card outcomes and values, pools and outlooks,
 //!   over the trait, card and game tables (traits.rs, cards.rs, cfg.rs).
-//! - Recruiting (fresh.rs): a typed-in candidate and a fresh set.
+//! - Recruiting (fresh.rs): a typed-in candidate and a paid hand.
 //! - The planner snapshot (snapshot.rs), decoded once into the records
 //!   every part below reads (`Snapshot`).
 //! - The projection (project.rs): what a company's roster earns, hour by
@@ -594,8 +594,8 @@ pub fn candidate_value(
     Js::new(&fresh::candidate_value(&candidate.decode()?, &options.decode()?))
 }
 
-/// `freshSetValue`: what a fresh set of candidates is worth when the pick
-/// sees only what a card shows (see fresh.rs).
+/// `freshSetValue`: what a paid hand of candidates is worth, the pick
+/// seeing each candidate's whole card (see fresh.rs).
 #[wasm_bindgen(js_name = freshSetValue)]
 pub fn fresh_set_value(
     groups: Js<Vec<fresh::Group>>,
@@ -604,7 +604,8 @@ pub fn fresh_set_value(
     Ok(FreshSet(Rc::new(fresh::fresh_set_value(&groups.decode()?, &options.decode()?)?)))
 }
 
-/// A fresh set's value; `beat(bar)` reads its picks.
+/// A paid hand's value; `beat(bar)`, `bar(costs, day)` and `run(costs, day)` read
+/// its picks.
 #[wasm_bindgen]
 pub struct FreshSet(Rc<fresh::FreshSet>);
 
@@ -617,6 +618,45 @@ impl FreshSet {
     pub fn beat(&self, bar: f64) -> f64 {
         self.0.beat(bar)
     }
+    /// A run of rerolls from a hand in hand at `costs` (PP each, the next
+    /// reroll's first) and, when known, a whole `day`'s (see
+    /// `fresh::Costs`): `{ bar, rerolls, empty }`.
+    pub fn bar(
+        &self,
+        costs: Vec<f64>,
+        day: Option<Vec<f64>>,
+    ) -> Result<Js<fresh::Rerolls>, JsValue> {
+        let (costs, day) = (prices(costs), day.map(prices));
+        Js::new(&self.0.bar(fresh::Costs { today: &costs, day: day.as_deref() }))
+    }
+    /// Filling a slot from scratch, Recruit and rerolls at `costs` (PP
+    /// each, the Recruit's first) and `day`, as `bar`: `{ value, gross,
+    /// days, energy, hands, today, empty }`.
+    pub fn run(&self, costs: Vec<f64>, day: Option<Vec<f64>>) -> Result<Js<fresh::Run>, JsValue> {
+        let (costs, day) = (prices(costs), day.map(prices));
+        Js::new(&self.0.run(fresh::Costs { today: &costs, day: day.as_deref() }))
+    }
+    /// What a scouted Recruit adds to filling a slot at `costs` and `day`,
+    /// as `run` (no costs and no day: a hand taken as dealt), its hand
+    /// dealt from `scouted`, the same hand at the scout's Management.
+    pub fn scout(&self, scouted: &FreshSet, costs: Vec<f64>, day: Option<Vec<f64>>) -> f64 {
+        let (costs, day) = (prices(costs), day.map(prices));
+        self.0.scout(&scouted.0, fresh::Costs { today: &costs, day: day.as_deref() })
+    }
+}
+
+/// Reroll prices from the page, anything not a number as 0.
+fn prices(costs: Vec<f64>) -> Vec<f64> {
+    costs.into_iter().map(|c| if c.is_finite() { c } else { 0.0 }).collect()
+}
+
+/// `scouting(snapshot)`: the team's scouted Recruits (snapshot.rs
+/// `ScoutingTable`), for a one-company snapshot to carry; null when no
+/// company's hiring is valued.
+#[wasm_bindgen]
+pub fn scouting(snapshot: &Snapshot) -> Result<Js<Option<snapshot::ScoutingTable>>, JsValue> {
+    let table = snapshot.0.companies.iter().find_map(|c| c.record.scouting.as_deref());
+    Js::new(&table.map(snapshot::ScoutingTable::of))
 }
 
 // --- Careers ---
@@ -935,11 +975,11 @@ impl KeepSession {
         self.0.prepare(employee).map_err(js_error)
     }
     /// Employee `employee`'s keep row: `feed` is `{ alt, trainingValue,
-    /// energyValue }`.
+    /// energyValue, costs }`.
     pub fn row(&mut self, employee: usize, feed: Js<keep::Feed>) -> Result<Js<keep::Row>, JsValue> {
         Js::new(&self.0.row(employee, feed.decode()?).map_err(js_error)?)
     }
-    /// A fresh set in `roster`: `options` is `{ alt, slots }`.
+    /// A paid hand in `roster`: `options` is `{ alt, slots, rate }`.
     #[wasm_bindgen(js_name = freshSet)]
     pub fn fresh_set(
         &mut self,
@@ -948,6 +988,20 @@ impl KeepSession {
     ) -> Result<FreshSet, JsValue> {
         let roster = self.0.roster(roster.decode()?).map_err(js_error)?;
         Ok(FreshSet(self.0.fresh_set_for(roster, options.decode()?)))
+    }
+    /// What a Recruiter's scouted Recruit adds to filling a slot in
+    /// `roster` by rerolling at `costs` (PP each, the Recruit's first) and
+    /// `day` (see `fresh::Costs`), at `alt` PP per 10 energy elsewhere.
+    pub fn scout(
+        &mut self,
+        roster: Js<keep::RosterInput>,
+        alt: f64,
+        costs: Vec<f64>,
+        day: Option<Vec<f64>>,
+    ) -> Result<f64, JsValue> {
+        let roster = self.0.roster(roster.decode()?).map_err(js_error)?;
+        let (costs, day) = (prices(costs), day.map(prices));
+        Ok(self.0.scout(roster, alt, fresh::Costs { today: &costs, day: day.as_deref() }))
     }
     /// What `newcomer` (`{ nationality, gender, production, wage }`) does to
     /// the traits of `roster`'s employees: `{ value, notes: [{ employee,
@@ -959,6 +1013,18 @@ impl KeepSession {
     ) -> Result<Js<keep::Impact>, JsValue> {
         let roster = self.0.roster(roster.decode()?).map_err(js_error)?;
         Js::new(&*self.0.impact(roster, newcomer.decode()?))
+    }
+    /// What keeping `employee` is worth in `company` (both by place), their
+    /// own or one they would move to: `{ stay, days }`, in PP (see
+    /// `keep::Session::stay_in`); `alt` is what 10 energy earns elsewhere.
+    #[wasm_bindgen(js_name = stayIn)]
+    pub fn stay_in(
+        &mut self,
+        employee: usize,
+        company: usize,
+        alt: f64,
+    ) -> Result<Js<keep::Stay>, JsValue> {
+        Js::new(&self.0.stay_in(employee, company, alt).map_err(js_error)?)
     }
     /// A typed candidate (`candidateValue`'s) who is `newcomer` joining
     /// `roster`: `{ value, place }`; `options` is `{ alt }`.

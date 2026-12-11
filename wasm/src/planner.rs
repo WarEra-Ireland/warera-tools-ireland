@@ -667,7 +667,6 @@ impl Env {
         call.management = self.plan.management;
         call.toolbox_value = self.plan.toolbox;
         call.current_size = self.plan.current_size[slot];
-        call.vacated = None;
         call.members.clear();
         call.segments.clear();
         for (k, m) in members.iter().enumerate() {
@@ -3690,7 +3689,7 @@ impl Comparison {
         let remaining = primary.options.max_projections - primary.env.misses - planned as f64;
         // Recruiting counts only where a Recruiter works.
         let recruiting = plan.people.iter().any(|e| e.flags & project::flag::RECRUITER != 0)
-            && primary.env.planned.iter().any(|&s| plan.companies[s].record.recruitment.is_some());
+            && primary.env.planned.iter().any(|&s| plan.companies[s].record.scouting.is_some());
         let more = plan.toolbox != 0.0 || plan.quota != 0.0 || recruiting;
         (remaining > planned as f64 && more).then_some(remaining)
     }
@@ -3709,7 +3708,7 @@ impl Comparison {
         plan.quota = 0.0;
         plan.toolbox = 0.0;
         for c in &mut plan.companies {
-            c.record.recruitment = None;
+            c.record.scouting = None;
         }
         let company_count = plan.company_count;
         let skip: Vec<bool> = (0..company_count).map(|s| plan.companies[s].excluded).collect();

@@ -208,8 +208,8 @@ const EconomySnapshot = (() => {
    *  planning it (it's valued all the same).
    *  A day is the model's first projected day with no trainings in it:
    *  energy pays for those separately (EconomyCore.day). It's a steady day,
-   *  so it leaves out Recruiter's candidates for a seat that opens: they
-   *  come once, not every day.
+   *  so it leaves out Recruiter's scouts for a seat that opens: they come
+   *  once, not every day.
    */
   function valueCompanies(team, market, { totals, now = Date.now() } = {}) {
     const out = { companies: {}, trainings: {}, reason: null };
@@ -236,7 +236,7 @@ const EconomySnapshot = (() => {
     const hasActive = id => { const m = contractOf(id); return !!m && !m.isInactive; };
     const strip = (snapshot) => ({ ...snapshot, ppValue: market.ppValue, days: 1, trainingQuota: 0,
       companies: snapshot.companies.map(({ excluded, ...c }) => c) });
-    const steady = (snapshot) => ({ ...snapshot, companies: snapshot.companies.map(({ recruitmentValues, ...c }) => c) });
+    const steady = (snapshot) => ({ ...snapshot, companies: snapshot.companies.map(({ scoutValue, ...c }) => c) });
     const base = strip(on.snapshot || s);
     const membersOf = new Map(base.companies.map(c => [c.id, base.employees.filter(e => e.company === c.id)]));
     // Without its manager's contract a company's bonus can't be charged for.

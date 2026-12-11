@@ -25,14 +25,14 @@
 
 use crate::cache::Recent;
 use crate::fresh::{
-    self, Candidate, CandidateOptions, CandidateValue, FreshSet, FreshSetOptions, Hire,
-    OwnTablesBuilder, Rate, SetGroup, Setting, Summary,
+    self, Candidate, CandidateOptions, CandidateValue, Costs, CoworkerRows, FreshSet,
+    FreshSetOptions, Hire, OwnTablesBuilder, Rate, Run, SetGroup, Setting, Summary,
 };
 use crate::model::{
     Code, Context, Coworker, Energy, Held, Peer, ProductionEvent, RulesEmployee, Situation,
 };
 use crate::pricing::{Kept, Retention, Roster};
-use crate::project::{intern_optional, recruiter_value, seat_openings, string, truthy_string};
+use crate::project::{Scouting, intern_optional, string, truthy_string};
 use crate::rules::{Memo, comparison_production, potential_value, trait_value, working_days};
 use crate::snapshot::Snapshot;
 use crate::traits::Trait;
@@ -99,8 +99,8 @@ struct Member {
     /// The lasting happiness losses a newcomer would share.
     shared_loss: f64,
     has_tool: bool,
-    /// Holds Recruiter (a hidden one too): a candidate slot more.
-    recruiter: bool,
+    /// Their id (interned), as the team's scouting knows them.
+    id: u32,
 }
 
 impl Member {
@@ -132,11 +132,8 @@ struct Place {
     bonus: f64,
     manager_pct: f64,
     disabled: bool,
-    /// How many employees it seats.
-    capacity: f64,
-    /// What one set of candidates is worth with 0 to 3 Recruiters, in PP,
-    /// when hiring there is valued.
-    recruitment: Option<[f64; 4]>,
+    /// The team's scouted Recruits, when hiring there is valued.
+    scouting: Option<Rc<Scouting>>,
 }
 
 /// Where someone works, seen from their nationality: `{ place, homeCore }`
@@ -170,11 +167,13 @@ fn other_nationalities<'a>(own: u32, coworkers: impl Iterator<Item = &'a Person>
 
 /// Who joins a company: a fresh set's candidate or a typed one. A fresh
 /// set's newcomer has no wage: who is better paid is read on Production.
+/// Their Luck is their own, before the coworkers' Lucky Charm and Jinx.
 #[derive(Clone, Copy)]
 struct Newcomer {
     nationality: u32,
     female: bool,
     production: f64,
+    luck: f64,
     wage: Option<f64>,
 }
 
@@ -241,8 +240,7 @@ impl Data {
                     bonus: r.bonus,
                     manager_pct: c.manager_pct,
                     disabled: r.disabled,
-                    capacity: c.capacity,
-                    recruitment: r.recruitment.map(|values| values.map(|v| v / pp)),
+                    scouting: r.scouting.clone(),
                 }
             })
             .collect();
@@ -364,7 +362,7 @@ impl Data {
                     potential_left,
                     shared_loss: e.shared_loss,
                     has_tool: e.has_tool,
-                    recruiter: e.held.iter().any(|h| h.code.is(Trait::Recruiter)),
+                    id: r.id,
                 }
             })
             .collect::<Vec<Member>>();
@@ -417,35 +415,26 @@ impl Data {
                 if let (Some(a), Some(b)) = (value(&among), value(&alone))
                     && a - b <= -0.5
                 {
-                    notes.push(Note { employee: i, code: t.code.clone() });
+                    notes.push(Note { employee: i, code: t.code.clone(), value: a - b });
                 }
             }
         }
         notes
     }
 
-    /// What Recruiter adds for `employee` in their company as it is, in PP:
-    /// a candidate more in the set of each seat that opens while they work,
-    /// a seat empty now or a coworker's when they retire (as the projection
-    /// counts them). None when the company's hiring isn't valued.
+    /// What Recruiter adds for `employee` working in `company`, in PP: the
+    /// team's scouted Recruits they add over its other Recruiters while they
+    /// work, wherever the seats open. 0 in a disabled company, where nobody
+    /// works; None when the company's hiring isn't valued.
     fn recruiter_value(&self, company: usize, employee: usize) -> Option<f64> {
         let c = &self.places[company];
-        let values = c.recruitment?;
+        let scouting = c.scouting.as_deref()?;
         if c.disabled {
             return Some(0.0);
         }
-        let days = |i: usize| working_days(&self.members[i].employee);
-        let lone_machinist = c.members.len() == 1
-            && self.members[employee].traits().iter().any(|h| h.code.is(Trait::TalksToMachines));
-        // Their own seat opens as they retire, too late for them.
-        let openings =
-            seat_openings(c.capacity, c.members.iter().map(|&i| days(i)), None, lone_machinist);
-        // The other Recruiters still at work when a seat opens.
-        let others = |at: f64| {
-            let recruiter = |i: usize| i != employee && self.members[i].recruiter && days(i) > at;
-            c.members.iter().filter(|&&i| recruiter(i)).count()
-        };
-        Some(recruiter_value(&values, openings, 0.0, days(employee), others))
+        let m = &self.members[employee];
+        let days = working_days(&m.employee);
+        Some(scouting.recruiter_value(m.id, 0.0, f64::INFINITY, days) / self.pp)
     }
 
     /// The roster's employees, by place.
@@ -560,9 +549,19 @@ impl Data {
         }
     }
 
-    /// The newcomer as a member of the roster they join: 20 years old, no
-    /// traits, no history.
-    fn newcomer(&self, n: &Newcomer) -> Person {
+    /// The newcomer as a member of the roster `employees` they join: 20
+    /// years old, no traits, no history, and reported at their own Luck with
+    /// the coworkers' Lucky Charm and Jinx.
+    fn newcomer(&self, n: &Newcomer, employees: &[usize]) -> Person {
+        let team_luck: f64 = employees
+            .iter()
+            .flat_map(|&i| self.members[i].traits())
+            .map(|t| match () {
+                _ if t.code.is(Trait::LuckyCharm) => 3.0,
+                _ if t.code.is(Trait::Jinx) => -2.0,
+                _ => 0.0,
+            })
+            .sum();
         let listed = RulesEmployee {
             age: 20.0,
             retire_in_days: None,
@@ -581,8 +580,8 @@ impl Data {
             output: None,
             compared: Rc::new(RulesEmployee {
                 production: n.production,
-                // Luck isn't known: an average one, as hiring reads it.
-                luck: crate::fresh::Hire::AVERAGE_STAT,
+                luck: n.luck,
+                training_luck: Some(n.luck + team_luck),
                 traits: Some(Rc::from([])),
                 ..listed.clone()
             }),
@@ -595,7 +594,7 @@ impl Data {
     /// and its bonus is the owner's Management with the manager's and +5% in
     /// a core region of the owner's country.
     fn join(&self, c: &Place, employees: &[usize], n: &Newcomer) -> Join {
-        let newcomer = self.newcomer(n);
+        let newcomer = self.newcomer(n, employees);
         let mut joined = self.persons(employees);
         joined.push(&newcomer);
         let peers: Vec<Peer> = (0..employees.len()).map(|j| self.peer(c, &joined, j)).collect();
@@ -681,6 +680,7 @@ impl Data {
                     nationality,
                     female: false,
                     production: Hire::AVERAGE_STAT,
+                    luck: Hire::AVERAGE_STAT,
                     wage: None,
                 };
                 let join = self.join(c, employees, &newcomer);
@@ -706,10 +706,11 @@ struct Base {
     was: Vec<Option<f64>>,
 }
 /// A roster's coworkers before a newcomer, and whether any holds a trait
-/// that reads the newcomer's wage.
+/// that reads the newcomer's wage or Luck.
 struct Bases {
     coworkers: Vec<Base>,
     by_wage: bool,
+    by_luck: bool,
 }
 
 /// What a newcomer does to the coworkers' traits: `{ value, notes }`, the
@@ -719,13 +720,14 @@ pub struct Impact {
     value: f64,
     notes: Vec<Note>,
 }
-/// A coworker's trait a newcomer moves: `{ employee, trait }`, the employee
-/// by place.
+/// A coworker's trait a newcomer moves: `{ employee, trait, value }`, the
+/// employee by place and the change in the trait's value, in PP.
 #[derive(Serialize)]
 struct Note {
     employee: usize,
     #[serde(rename = "trait")]
     code: Code,
+    value: f64,
 }
 
 /// A trait that reads the newcomer's wage: who is better paid.
@@ -733,9 +735,14 @@ fn reads_wage(code: &Code) -> bool {
     code.is(Trait::PrimaDonna) || code.is(Trait::Envious)
 }
 
-/// A newcomer as impacts are kept: nationality, gender, Production and
-/// wage, by bits.
-type NewcomerKey = (u32, bool, u64, Option<u64>);
+/// A trait that reads the newcomer's Luck: what it gives each coworker.
+fn reads_luck(code: &Code) -> bool {
+    code.is(Trait::LuckyCharm) || code.is(Trait::Jinx)
+}
+
+/// A newcomer as impacts are kept: nationality, gender, Production, Luck
+/// and wage, by bits.
+type NewcomerKey = (u32, bool, u64, Option<u64>, Option<u64>);
 
 /// What the session keeps between calls.
 struct Stores {
@@ -744,7 +751,7 @@ struct Stores {
     /// A coworker's trait value with a newcomer: by roster, coworker,
     /// trait, and the newcomer, whose wage only the wage traits read.
     after: HashMap<(RosterKey, usize, usize, NewcomerKey), Option<f64>>,
-    sets: Recent<(RosterKey, u64, u32), Rc<FreshSet>>,
+    sets: Recent<(RosterKey, u64, u32, bool), Rc<FreshSet>>,
     /// What `row` reads of each employee's retention.
     retained: HashMap<usize, Retained>,
 }
@@ -781,26 +788,34 @@ struct Warming {
     row: usize,
 }
 
-/// The keep step's feed: `{ alt, trainingValue, energyValue }`, what 10
-/// energy earns elsewhere now, the employee's next training's value in the
-/// feed (the model's own when unknown) and by day (`energyCurve`).
+/// The keep step's feed: `{ alt, trainingValue, energyValue, costs, day }`,
+/// what 10 energy earns elsewhere now, the employee's next training's value
+/// in the feed (the model's own when unknown), by day (`energyCurve`), and
+/// what each 10 energy of a replacement's Recruit and rerolls would earn
+/// otherwise today, the Recruit's first (`[alt]` when unknown), and on a
+/// whole day when known (see `fresh::Costs`).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Feed {
     alt: Option<f64>,
     training_value: Option<f64>,
     energy_value: Option<Energy>,
+    costs: Option<Vec<f64>>,
+    day: Option<Vec<f64>>,
 }
 
 /// A keep row's figures, in PP: what keeping them earns (`own`, retention's
 /// own part, and `potential`, their trainings) and what their leaving costs
 /// the rest (`leaving`, negative when it costs); `stay` = keep - leaving.
-/// The slot earns `fresh.rate` a day anyway, so keeping is charged `held`
-/// for their `days`: `surplus`. A candidate must beat `bar` (surplus plus
-/// the hire's energy) to replace them: `chance` of a fresh set's pick does,
-/// by `gain` on average. `left` is the potential left, `slots` the fresh
-/// set's. `leave`: firing them later beats both firing them now and keeping
-/// them to retirement, and the bar is then the better of the two keeps.
+/// The slot earns `fresh.rate` a day anyway, the rate of rerolling to the
+/// bar, so keeping is charged `held` for their `days`: `surplus`. `bar` is
+/// what keeping them is worth against a new hire (the surplus, or firing
+/// them later's when that is better): `chance` of new hands' picks beat
+/// it. Replacing them is `run`, Recruit and rerolls until a hand clears the
+/// bar for a new hire, which `cleared` of new hands' picks do; it gains
+/// `gain` = run.value - bar. `reroll` is the price of the next 10 energy.
+/// `left` is the potential left, `slots` the hand's. `leave`: firing them
+/// later beats both firing them now and keeping them to retirement.
 /// `harm`: the coworkers' traits they hold back on the day they cost the
 /// company most, when they cost it something that day.
 #[derive(Serialize)]
@@ -816,6 +831,9 @@ pub struct Row {
     bar: f64,
     gain: f64,
     chance: f64,
+    run: Run,
+    cleared: f64,
+    reroll: f64,
     left: f64,
     slots: u32,
     fresh: Summary,
@@ -834,6 +852,15 @@ pub struct Leave {
     value: f64,
     surplus: f64,
     retires: Option<usize>,
+}
+
+/// What keeping an employee is worth in a company, in PP, as a keep row's
+/// `stay` (their own part, their trainings and what they do for the
+/// coworkers), with their working `days`.
+#[derive(Serialize)]
+pub struct Stay {
+    stay: f64,
+    days: f64,
 }
 
 /// `{ energyValue, coworkers }` of an employee's model: what 10 energy earns
@@ -862,21 +889,25 @@ pub struct RosterInput {
     without: Option<usize>,
 }
 
-/// `{ alt, slots }`: what 10 energy earns elsewhere (0 when unknown) and
-/// the candidates in a set (3 when unknown).
+/// `{ alt, slots, rate }`: what 10 energy earns elsewhere (0 when unknown),
+/// the candidates in a set (3 when unknown) and the slot's rate, `'slot'`
+/// (taking the best of one hand, the default) or `'reroll'` (rerolling
+/// until a hand clears the bar; see `fresh::Rate`).
 #[derive(Deserialize)]
 pub struct SetOptions {
     alt: Option<f64>,
     slots: Option<f64>,
+    rate: Option<Rate>,
 }
 
-/// Who joins: `{ nationality, gender, production, wage }`, the wage per
-/// hour in money (Production 2.5 and no wage when unknown).
+/// Who joins: `{ nationality, gender, production, luck, wage }`, the wage
+/// per hour in money (Production and Luck 2.5 and no wage when unknown).
 #[derive(Deserialize)]
 pub struct NewcomerInput {
     nationality: Option<String>,
     gender: Option<String>,
     production: Option<f64>,
+    luck: Option<f64>,
     wage: Option<f64>,
 }
 
@@ -886,6 +917,7 @@ impl From<NewcomerInput> for Newcomer {
             nationality: intern_optional(n.nationality.as_deref()),
             female: n.gender.as_deref() == Some("female"),
             production: n.production.filter(|p| p.is_finite()).unwrap_or(Hire::AVERAGE_STAT),
+            luck: n.luck.filter(|l| l.is_finite()).unwrap_or(Hire::AVERAGE_STAT),
             wage: n.wage.filter(|w| w.is_finite()),
         }
     }
@@ -1021,9 +1053,11 @@ impl Session {
                 Base { employee: i, was }
             })
             .collect();
-        let by_wage =
-            employees.iter().any(|&i| data.members[i].traits().iter().any(|t| reads_wage(&t.code)));
-        let bases = Rc::new(Bases { coworkers, by_wage });
+        let holds = |reads: fn(&Code) -> bool| {
+            employees.iter().any(|&i| data.members[i].traits().iter().any(|t| reads(&t.code)))
+        };
+        let bases =
+            Rc::new(Bases { coworkers, by_wage: holds(reads_wage), by_luck: holds(reads_luck) });
         self.kept.bases.insert(key, bases.clone());
         bases
     }
@@ -1031,19 +1065,26 @@ impl Session {
     /// What newcomer `n` (with a wage) does to the traits of roster `key`'s
     /// coworkers. Their traits are valued with the newcomer among them, each
     /// once per newcomer it can tell apart: the wage reaches them only
-    /// through who is better paid, which only the wage traits read.
+    /// through who is better paid, which only the wage traits read, and the
+    /// Luck only Lucky Charm and Jinx read.
     fn impact_of(&mut self, key: RosterKey, n: &Newcomer) -> Rc<Impact> {
         let bases = self.bases(key);
         let wage = n.wage.unwrap_or(f64::NAN).to_bits();
-        let newcomer_key =
-            (n.nationality, n.female, n.production.to_bits(), bases.by_wage.then_some(wage));
+        let luck = n.luck.to_bits();
+        let newcomer_key = (
+            n.nationality,
+            n.female,
+            n.production.to_bits(),
+            bases.by_luck.then_some(luck),
+            bases.by_wage.then_some(wage),
+        );
         if let Some(impact) = self.kept.impacts.get(&(key, newcomer_key)) {
             return impact.clone();
         }
         let data = &self.data;
         let c = &data.places[key.0];
         let employees = data.roster(key);
-        let newcomer = data.newcomer(n);
+        let newcomer = data.newcomer(n, &employees);
         let mut joined = data.persons(&employees);
         joined.push(&newcomer);
         let (mut value, mut notes) = (0.0, Vec::new());
@@ -1055,6 +1096,7 @@ impl Session {
                     n.nationality,
                     n.female,
                     n.production.to_bits(),
+                    reads_luck(&t.code).then_some(luck),
                     reads_wage(&t.code).then_some(wage),
                 );
                 let now = match self.kept.after.get(&(key, k, i, trait_key)) {
@@ -1074,7 +1116,11 @@ impl Session {
                     continue;
                 }
                 value += now - was;
-                notes.push(Note { employee: base.employee, code: t.code.clone() });
+                notes.push(Note {
+                    employee: base.employee,
+                    code: t.code.clone(),
+                    value: now - was,
+                });
             }
         }
         let impact = Rc::new(Impact { value, notes });
@@ -1088,7 +1134,7 @@ impl Session {
     }
 
     /// What newcomers of `group` in roster `key` do to the coworkers, on the
-    /// wage grid at Production `p` (1 to 4) for one gender.
+    /// wage grid at Production `p` (1 to `Hire::MAX_STAT`) for one gender.
     fn grid_row(&mut self, key: RosterKey, nationality: u32, female: bool, p: usize) -> Vec<f64> {
         let production = p as f64;
         fresh::wage_grid()
@@ -1099,6 +1145,7 @@ impl Session {
                     nationality,
                     female,
                     production,
+                    luck: Hire::AVERAGE_STAT,
                     wage: Some(wage_pp * self.data.pp),
                 };
                 self.impact_of(key, &n).value
@@ -1106,17 +1153,53 @@ impl Session {
             .collect()
     }
 
-    /// A fresh set in roster `key` (`rate: 'slot'`, 6,000 draws, seed 1).
-    pub fn fresh_set(&mut self, key: RosterKey, alt: f64, slots: u32) -> Rc<FreshSet> {
-        let set_key = (key, alt.to_bits(), slots);
+    /// A paid hand in roster `key` (`rate: 'slot'`, or `'reroll'` with
+    /// `reroll`; 6,000 draws, seed 1).
+    pub fn fresh_set(
+        &mut self,
+        key: RosterKey,
+        alt: f64,
+        slots: u32,
+        reroll: bool,
+    ) -> Rc<FreshSet> {
+        let set_key = (key, alt.to_bits(), slots, reroll);
         if let Some(set) = self.kept.sets.get(&set_key) {
             return set;
         }
+        let rate = if reroll { Rate::Reroll } else { Rate::Slot };
+        let set = Rc::new(self.build_set(key, alt, slots, rate, 0.0));
+        self.kept.sets.insert(set_key, set.clone());
+        set
+    }
+
+    /// What a Recruiter's scouted Recruit adds to filling a slot in roster
+    /// `key` by rerolling at `costs` (see `fresh::Costs`), in PP:
+    /// the paid hand rerolled to the bar against the same hand rolled with
+    /// the scout's Management at its rate (`FreshSet::scout`). Not kept.
+    pub fn scout(&mut self, key: RosterKey, alt: f64, costs: Costs) -> f64 {
+        let alt = if alt.is_finite() { alt } else { 0.0 };
+        let slots = crate::cfg::CFG.recruiting.candidate_slots as u32;
+        let plain = self.fresh_set(key, alt, slots, true);
+        let boost = crate::cfg::CFG.recruiting.recruiter_boost_levels;
+        let scouted = self.build_set(key, alt, slots, Rate::Fixed(plain.rate), boost);
+        plain.scout(&scouted, costs).max(0.0)
+    }
+
+    /// A paid hand in roster `key` at `rate`, with `management` levels
+    /// added for its rarity odds (6,000 draws, seed 1).
+    fn build_set(
+        &mut self,
+        key: RosterKey,
+        alt: f64,
+        slots: u32,
+        rate: Rate,
+        management: f64,
+    ) -> FreshSet {
         let employees = self.data.roster(key);
         let groups = self.data.groups(&self.data.places[key.0], &employees);
         let mut coworkers = Vec::with_capacity(groups.len());
         for g in &groups {
-            let mut rows: [[Option<Vec<f64>>; 5]; 2] = Default::default();
+            let mut rows = CoworkerRows::default();
             if !employees.is_empty() {
                 for (female, by_production) in [false, true].into_iter().zip(&mut rows) {
                     for (p, row) in by_production.iter_mut().enumerate().skip(1) {
@@ -1131,17 +1214,15 @@ impl Session {
             .zip(coworkers)
             .map(|(g, coworkers)| SetGroup { setting: &g.setting, weight: g.weight, coworkers })
             .collect();
-        let options = FreshSetOptions { alt, slots, draws: 6000, seed: 1, rate: Rate::Slot };
-        let set = Rc::new(fresh::fresh_set_of(read, &options));
-        self.kept.sets.insert(set_key, set.clone());
-        set
+        let options = FreshSetOptions { alt, slots, draws: 6000, seed: 1, rate, management };
+        fresh::fresh_set_of(read, &options)
     }
 
     /// `fresh_set` for the page.
     pub fn fresh_set_for(&mut self, key: RosterKey, options: SetOptions) -> Rc<FreshSet> {
         let alt = options.alt.filter(|a| a.is_finite()).unwrap_or(0.0);
         let slots = options.slots.filter(|s| s.is_finite()).map_or(3, |n| n as u32);
-        self.fresh_set(key, alt, slots)
+        self.fresh_set(key, alt, slots, matches!(options.rate, Some(Rate::Reroll)))
     }
 
     /// One step of building employee `employee`'s fresh set (the company
@@ -1174,13 +1255,14 @@ impl Session {
                 }
                 break;
             }
-            if !coworkers || w.row >= 8 {
+            let stats = Hire::MAX_STAT as usize;
+            if !coworkers || w.row >= 2 * stats {
                 w.group += 1;
                 w.tables_done = false;
                 w.row = 0;
                 continue;
             }
-            let (female, p) = (w.row >= 4, w.row % 4 + 1);
+            let (female, p) = (w.row >= stats, w.row % stats + 1);
             let nationality = g.nationality;
             w.row += 1;
             self.grid_row(key, nationality, female, p);
@@ -1222,10 +1304,19 @@ impl Session {
         let training_value = feed.training_value.filter(|v| v.is_finite());
         let potential = potential_value(&e, &context, left, alt, training_value, &Memo::default());
         let days = working_days(&e);
-        let rest = data.roster((company, Some(employee)));
-        // 3 candidate slots, plus 1 per Recruiter in the company, up to 3 extra.
-        let slots = 3 + rest.iter().filter(|&&i| data.members[i].recruiter).count().min(3) as u32;
-        let fresh = self.fresh_set((company, Some(employee)), alt, slots);
+        let slots = crate::cfg::CFG.recruiting.candidate_slots as u32;
+        let fresh = self.fresh_set((company, Some(employee)), alt, slots, true);
+        let costs: Vec<f64> = feed
+            .costs
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(|c| if c.is_finite() { *c } else { 0.0 })
+            .collect();
+        let day: Option<Vec<f64>> =
+            feed.day.map(|d| d.into_iter().map(|c| if c.is_finite() { c } else { 0.0 }).collect());
+        let costs = if costs.is_empty() && day.is_none() { vec![alt] } else { costs };
+        let run = fresh.run(Costs { today: &costs, day: day.as_deref() });
         let keep = own + potential;
         let leaving = -coworkers;
         let stay = keep - leaving;
@@ -1260,7 +1351,7 @@ impl Session {
             .min_by(|a, b| a.1.total_cmp(b.1))
             .map(|(d, _)| d as f64);
         let harm = worst.map_or_else(Vec::new, |d| data.held_back(company, employee, d));
-        let bar = leave.as_ref().map_or(surplus, |l| l.surplus.max(surplus)) + alt;
+        let bar = leave.as_ref().map_or(surplus, |l| l.surplus.max(surplus));
         Ok(Row {
             own,
             potential,
@@ -1271,14 +1362,61 @@ impl Session {
             held,
             surplus,
             bar,
-            gain: fresh.best - bar,
+            gain: run.value - bar,
             chance: fresh.beat(bar),
+            cleared: fresh.beat(run.value),
+            reroll: costs
+                .first()
+                .or(day.as_deref().and_then(|d| d.first()))
+                .map_or(0.0, |c| c.max(0.0)),
+            run,
             left,
             slots,
             fresh: fresh.summary(),
             leave,
             harm,
         })
+    }
+
+    /// What keeping employee `employee` is worth in `company`, their own or
+    /// another one they would move to (with its members, retention's
+    /// `moved`), as a keep row's `stay`: their own part, what they do for
+    /// the coworkers, and their trainings at the model's own value, so two
+    /// companies compare alike. `alt` is what 10 energy earns elsewhere.
+    pub fn stay_in(
+        &mut self,
+        employee: usize,
+        company: usize,
+        alt: f64,
+    ) -> Result<Stay, &'static str> {
+        let from = self.company_of(employee)?;
+        if company >= self.data.places.len() {
+            return Err("No such company.");
+        }
+        // Retention, in money: their own part and the coworkers' together.
+        let value = if company == from {
+            match self.kept.retained.get(&employee) {
+                Some(kept) => kept.value,
+                None => self.retention(employee)?.value,
+            }
+        } else {
+            self.retention.moved(employee, company).map_err(|f| f.message())?.value
+        };
+        let data = &self.data;
+        let (c, m) = (&data.places[company], &data.members[employee]);
+        let mut members: Vec<usize> =
+            c.members.iter().copied().filter(|&i| i != employee).collect();
+        members.push(employee);
+        let roster = data.persons(&members);
+        let context = Context {
+            recruiter_value: data.recruiter_value(company, employee),
+            ..data.context(c, m, &roster, members.len() - 1, None, Energy::Number(0.0))
+        };
+        let e = RulesEmployee { potential_max: m.potential_max, ..m.employee.clone() };
+        let alt = if alt.is_finite() { alt } else { 0.0 };
+        let potential =
+            potential_value(&e, &context, m.potential_left, alt, None, &Memo::default());
+        Ok(Stay { stay: (value / data.pp) + potential, days: working_days(&e) })
     }
 
     /// A typed candidate joining roster `key`: their value in the company as

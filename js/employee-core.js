@@ -214,23 +214,57 @@ const EmployeeCore = (() => {
 
   // A typed-in candidate over their working life, in PP. cand: { age,
   // gender, wagePP (hourly wage ÷ V), expectation (the card's wage against
-  // the market, 1 = market), production, responsibility, luck }: either
-  // wage will do (see wasm/src/fresh.rs). { value, output, trait,
-  // potential, happiness, wageExpectation, reading (the wage against the
-  // market, as read), odds: { greedy, modest }, spread }.
+  // the market, 1 = market), production, responsibility, luck, potential,
+  // trait, traitArg, rarity ('common' to 'legendary') }: either wage will
+  // do, and what is left out is a dealt candidate's average (see
+  // wasm/src/fresh.rs). { value, output, trait, potential, happiness,
+  // wageExpectation, reading (the wage against the market, as read),
+  // spread }.
   // The module checks the candidate and fills in the options' defaults
   // (bonus 0, happinessLoss 0, alt 0).
   const candidateValue = (cand, ctx = {}, options = {}) => api().candidateValue(cand, { ...options, ctx });
-  // A fresh set of candidates (see wasm/src/fresh.rs). groups: [{ weight,
+  // A paid hand of candidates (see wasm/src/fresh.rs). groups: [{ weight,
   // ctx, bonus, happinessLoss, coworkers }]; groups in one setting (ctx,
   // bonus, happinessLoss) share a newcomer. options: { alt, slots, draws,
-  // seed, rate: 'slot' | PP a slot-day }. { best, gross, days, rate,
-  // average, coworkers, beat(bar) }.
+  // seed, rate: 'slot' | 'reroll' | PP a slot-day, management (levels added
+  // to the owner's, for a Recruiter's scouted hand) }; 'slot' is the rate a
+  // slot earns taking the best of one hand, 'reroll' the rate it earns
+  // rerolling until a hand clears the bar. { best, gross, days, rate,
+  // average, coworkers, beat(bar), bar(costs), run(costs), scout(costs) }: bar takes a reroll's cost
+  // in PP, or a list of them, the next reroll's first (the last holds after
+  // it, the run taken as done at once), or { today, day }: today's from the
+  // next reroll on and a whole day's, each day after today starting again
+  // from the day's first, the run free to go on tomorrow with the slot
+  // charged its rate for each day it stays empty. It gives { bar, rerolls,
+  // empty }: the bar the pick must clear, and about how many rerolls and
+  // days past today that takes from a hand that doesn't. run(costs) fills a
+  // slot from scratch, Recruit then rerolls at those costs (the Recruit's
+  // first): { value, gross, days, energy, hands, today, empty }, the hire
+  // kept on average (gross over days), the energy's PP over the hands paid
+  // for (`today` of them today), the days past today the slot stays empty,
+  // and value = gross - the slot's rate for those days and the empty ones -
+  // energy.
+  // The model's arguments for reroll costs (above), as a list to spread.
+  const rerollCosts = costs => {
+    const list = x => Float64Array.from([].concat(x), Number);
+    return costs && typeof costs === 'object' && !Array.isArray(costs)
+      ? [list(costs.today ?? []), costs.day == null ? undefined : list(costs.day)] : [list(costs)];
+  };
   const groupsOf = groups => Array.isArray(groups) ? groups : [groups || {}];
   function freshSetValue(groups, options = {}) {
     const set = api().freshSetValue(groupsOf(groups), options);
     const out = set.summary();
     out.beat = bar => set.beat(bar);
+    out.bar = costs => set.bar(...rerollCosts(costs));
+    out.run = costs => set.run(...rerollCosts(costs));
+    // What a Recruiter's scouted Recruit adds to filling the slot by
+    // rerolling at `costs` (none: a hand taken as dealt), its hand rolled
+    // with the scout's Management levels added, at this hand's rate.
+    out.scout = costs => {
+      const scouted = api().freshSetValue(groupsOf(groups), { ...options, rate: out.rate,
+        management: (options.management || 0) + M.CFG.recruiting.recruiterBoostLevels });
+      try { return set.scout(scouted, ...(costs == null ? [new Float64Array()] : rerollCosts(costs))); } finally { scouted.free(); }
+    };
     return out;
   }
   // How many times the Automated Engine's own output an API employee's
@@ -243,7 +277,7 @@ const EmployeeCore = (() => {
   const EC = {
     toolboxRate, RARITIES, currentTraits, ownTraitProduction, paidProduction, engineShare, subject, inputs,
     cardPool, cardOutcomes, gameDailyProfit, gameMargins, tradePrice, PRICE_TRADES, wildCardOutcomes, secondWindValue, energyOn, trainingOutlook, rolledTraitValue, futureLuckValue,
-    potentialValue, candidateValue, freshSetValue,
+    potentialValue, candidateValue, freshSetValue, rerollCosts,
     comparisonProduction, productionStanding, peerProduction, nationalitySituation, locationSituation, eligibleTraits, wildCardRisk, canNegotiate, longShotChance, traitValue,
     drill, neg, wind, cardValue, rarityOdds,
     expectedTrainingValue, marginPerPoint, hourlyProfit, careerBonus, workingDays,

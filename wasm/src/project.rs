@@ -278,28 +278,83 @@ pub fn seat_openings(
     (0..empty).map(|_| 0.0).chain(held).chain(members)
 }
 
-/// What a seat's set of candidates gains from `count` Recruiters at work
-/// when it opens, over `fewer` of them: a candidate more each, up to three.
-/// `values` is a set's worth with 0 to 3 Recruiters.
-pub fn recruiter_gain(values: &[f64; 4], count: usize, fewer: usize) -> f64 {
-    values[count.min(3)] - values[fewer.min(3)]
+/// The team's scouted Recruits. Each Recruiter at work scouts one hand a
+/// day for any of the owner's companies, rolled with more Management, and
+/// a scout is spent on the Recruit of a seat that opens that day: one
+/// empty now on day 0, one whose employee retires on that day. A day's
+/// seats beyond its scouts get none, then or later. Values are in money.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scouting {
+    /// Day by day from today, what a scout adds to the Recruit of each
+    /// seat that opens that day, most first.
+    pub days: Vec<Vec<f64>>,
+    /// The Recruiters at work: their id, working days left, and what a
+    /// scout adds to the seat their own retirement opens.
+    pub recruiters: Vec<(u32, f64, f64)>,
 }
 
-/// What Recruiter adds for an employee who works until day `until`: a
-/// candidate more in the set of each of `openings` from day `from` on and
-/// before they retire. `others(at)` is how many other Recruiters are still
-/// at work on day `at`.
-pub fn recruiter_value(
-    values: &[f64; 4],
-    openings: impl Iterator<Item = f64>,
-    from: f64,
-    until: f64,
-    others: impl Fn(f64) -> usize,
-) -> f64 {
-    openings.filter(|&at| from <= at && at < until).fold(0.0, |sum, at| {
-        let count = others(at);
-        sum + values[(count + 1).min(3)] - values[count.min(3)]
-    })
+impl Scouting {
+    /// The table for seats opening at `(day, gain)` (fractional days fall
+    /// on the day they are in) and the Recruiters `(id, working days, their
+    /// own seat's gain)`.
+    pub fn new(
+        openings: impl Iterator<Item = (f64, f64)>,
+        recruiters: Vec<(u32, f64, f64)>,
+    ) -> Scouting {
+        let mut days: Vec<Vec<f64>> = Vec::new();
+        for (at, gain) in
+            openings.filter(|(at, gain)| at.is_finite() && *at >= 0.0 && gain.is_finite())
+        {
+            let day = at as usize;
+            if days.len() <= day {
+                days.resize_with(day + 1, Vec::new);
+            }
+            days[day].push(gain.max(0.0));
+        }
+        for gains in &mut days {
+            gains.sort_by(|a, b| b.total_cmp(a));
+        }
+        Scouting { days, recruiters }
+    }
+    /// The Recruiters other than `id` at work on day `day`: still working
+    /// once it starts.
+    pub fn others_at(&self, day: usize, id: u32) -> usize {
+        self.recruiters.iter().filter(|&&(r, days, _)| r != id && days > day as f64).count()
+    }
+    /// What `count` scouts earn on day `day`: the best `count` seats'.
+    pub fn earned(&self, day: usize, count: usize) -> f64 {
+        self.days.get(day).map_or(0.0, |gains| gains.iter().take(count).sum())
+    }
+    /// What Recruiter `id` earns on day `day` as one of those at work then,
+    /// an equal share of the day's scouts.
+    pub fn share(&self, day: usize, id: u32) -> f64 {
+        let count = self.others_at(day, id) + 1;
+        let earned = self.earned(day, count);
+        if earned == 0.0 { 0.0 } else { earned / count as f64 }
+    }
+    /// What Recruiter `id` working until day `until` adds over the other
+    /// Recruiters from day `from` on, before day `to`: on each day the seat
+    /// the others' scouts leave over, if any. Their own seat is never
+    /// theirs: it opens as they leave, on the day the table has it even
+    /// when they work on past it (a Health kick's days).
+    pub fn recruiter_value(&self, id: u32, from: f64, to: f64, until: f64) -> f64 {
+        let first = from.max(0.0).ceil() as usize;
+        let end = to.min(until).min(self.days.len() as f64);
+        let own = self
+            .recruiters
+            .iter()
+            .find(|r| r.0 == id)
+            .map(|&(_, days, gain)| (days as usize, gain));
+        (first..).take_while(|&day| (day as f64) < end).fold(0.0, |sum, day| {
+            let seats = &self.days[day];
+            let skip = own
+                .filter(|&(at, _)| at == day)
+                .and_then(|(_, gain)| seats.iter().position(|&g| g == gain));
+            let mut left =
+                seats.iter().enumerate().filter(|&(i, _)| Some(i) != skip).map(|(_, g)| *g);
+            sum + left.nth(self.others_at(day, id)).unwrap_or(0.0)
+        })
+    }
 }
 
 /// The wage as reported, plus Climber raises to come.
@@ -352,10 +407,9 @@ pub struct CompanyRecord {
     pub switch_cost: f64,
     /// How many employees it seats (`capacity`).
     pub capacity: f64,
-    /// What one set of candidates is worth with 0 to 3 Recruiters at work,
-    /// when hiring there is valued. A set is counted for each seat that
-    /// opens: one empty now (`empty_seats`), a member's when they retire.
-    pub recruitment: Option<[f64; 4]>,
+    /// The team's scouted Recruits, when hiring there is valued: its
+    /// Recruiters at work earn a share of them (`Scouting::share`).
+    pub scouting: Option<Rc<Scouting>>,
 }
 
 /// A tool: its type (interned), bonus and hours left.
@@ -419,10 +473,6 @@ pub struct Call {
     pub toolbox_value: f64,
     /// How many work at the company in the snapshot (`currentSize`).
     pub current_size: f64,
-    /// The working days left of an employee left out of `members` whose
-    /// seat still counts as theirs (retention's company without them): it
-    /// opens when they retire, not now.
-    pub vacated: Option<f64>,
     pub company: CompanyRecord,
     pub members: Vec<Member>,
     pub segments: Vec<Segment>,
@@ -1480,30 +1530,21 @@ impl Workspace {
                 h = next;
             }
         }
-        // Recruiting: a set of candidates for each seat that opens inside
-        // the hours projected, a candidate more per Recruiter at work then.
-        if let Some(values) = co.recruitment.filter(|_| !co.disabled)
-            && (0..n).any(|i| view.employee(i).flags & RECRUITER != 0)
-        {
-            let lone_machinist =
-                n == 1 && view.employee(0).traits.iter().any(|t| t.id == Some(TalksToMachines));
-            let days = (0..n).map(|i| working_days(view.employee(i)));
-            let openings = seat_openings(co.capacity, days, call.vacated, lone_machinist);
-            for at in openings.filter(|&at| at * 24.0 < end) {
-                // A Recruiter still at work when the seat opens.
-                let recruiter = |i: usize| {
-                    let e = view.employee(i);
-                    e.flags & RECRUITER != 0 && working_days(e) > at
-                };
-                let count = (0..n).filter(|&i| recruiter(i)).count();
-                if count == 0 {
-                    continue;
-                }
-                let benefit = recruiter_gain(&values, count, 0);
-                value += benefit;
-                self.result.daily[(at as usize).min(day_count - 1)] += benefit;
-                for i in (0..n).filter(|&i| recruiter(i)) {
-                    self.slot_totals[self.totals_slot[i]].value += benefit / count as f64;
+        // Recruiting: each Recruiter at work earns its share of the team's
+        // scouted Recruits on each day projected (a part day included).
+        if let Some(scouting) = co.scouting.as_deref().filter(|_| !co.disabled) {
+            for i in (0..n).filter(|&i| view.employee(i).flags & RECRUITER != 0) {
+                let e = view.employee(i);
+                let until = working_days(e);
+                let days = scouting.days.len().min(day_count);
+                for day in (0..days).take_while(|&day| (day as f64) < until) {
+                    let share = scouting.share(day, e.id);
+                    if share == 0.0 {
+                        continue;
+                    }
+                    value += share;
+                    self.result.daily[day] += share;
+                    self.slot_totals[self.totals_slot[i]].value += share;
                 }
             }
         }
@@ -1785,19 +1826,46 @@ mod tests {
         assert_eq!(held.collect::<Vec<_>>(), [0.0, 3.0, 5.0, 8.0]);
         let alone = seat_openings(4.0, [5.0].into_iter(), None, true);
         assert_eq!(alone.collect::<Vec<_>>(), [5.0]);
+    }
 
-        let values = [20.0, 25.0, 28.0, 30.0];
-        assert_eq!(recruiter_gain(&values, 2, 0), 8.0);
-        assert_eq!(recruiter_gain(&values, 5, 3), 0.0);
-        // Working until day 8 beside a Recruiter who works until day 6:
-        // the seats of day 0 and 5 get a second candidate, day 7's a
-        // first, and day 8's and 9's come too late.
-        let others = |at: f64| usize::from(6.0 > at);
-        let seats = || [0.0, 5.0, 7.0, 8.0, 9.0].into_iter();
-        assert_eq!(recruiter_value(&values, seats(), 0.0, 8.0, others), 3.0 + 3.0 + 5.0);
-        // From day 5 on, the seat of day 0 has been counted.
-        assert_eq!(recruiter_value(&values, seats(), 5.0, 8.0, others), 3.0 + 5.0);
-        assert_eq!(recruiter_value(&values, seats(), 7.5, 8.0, others), 0.0);
+    // Scouting: one scouted Recruit a day per Recruiter at work, spent on
+    // the best seat opening that day; seats beyond the day's scouts get
+    // none.
+    #[test]
+    fn scouts_over_the_seats_that_open() {
+        // Two seats today worth 4 and 9, one on day 5.4 worth 3, one on day 7.
+        let seats = [(0.0, 4.0), (5.4, 3.0), (0.0, 9.0), (7.0, 2.0)];
+        // Recruiter 1 works until day 6, recruiter 2 until day 8.
+        let s = Scouting::new(seats.into_iter(), vec![(1, 6.0, 1.0), (2, 8.0, 1.0)]);
+        assert_eq!(s.days.len(), 8);
+        assert_eq!(s.days[0], [9.0, 4.0]);
+        assert_eq!(s.earned(0, 1), 9.0);
+        assert_eq!(s.earned(0, 3), 13.0);
+        assert_eq!(s.others_at(5, 2), 1);
+        assert_eq!(s.others_at(6, 2), 0);
+        // Day 0: both scouts are spent, a share each; day 5: one seat, two
+        // scouts; day 7: recruiter 2 alone.
+        assert_eq!(s.share(0, 1), 6.5);
+        assert_eq!(s.share(5, 2), 1.5);
+        assert_eq!(s.share(7, 2), 2.0);
+        // Over the other: recruiter 2 adds day 0's second seat and day 7's;
+        // day 5's has a scout without them.
+        assert_eq!(s.recruiter_value(2, 0.0, f64::INFINITY, 8.0), 4.0 + 2.0);
+        assert_eq!(s.recruiter_value(1, 0.0, 6.0, 6.0), 4.0);
+        // A third Recruiter adds nothing: every seat has a scout already.
+        assert_eq!(s.recruiter_value(3, 0.0, f64::INFINITY, 9.0), 0.0);
+        // From day 0.5, today is over; before day 7, day 7 isn't counted.
+        assert_eq!(s.recruiter_value(2, 0.5, 7.0, 8.0), 0.0);
+        // A lone Recruiter takes each day's best seat, and retiring on day
+        // 7.5 still works day 7.
+        let alone = Scouting::new(seats.into_iter(), Vec::new());
+        assert_eq!(alone.recruiter_value(1, 0.0, f64::INFINITY, 7.5), 9.0 + 3.0 + 2.0);
+        assert_eq!(alone.recruiter_value(1, 0.0, f64::INFINITY, 7.0), 9.0 + 3.0);
+        // A Recruiter's own seat (day 7.5, worth 5) isn't theirs, even when
+        // they work on past it: the other seat that day is.
+        let own = Scouting::new([(7.5, 5.0), (7.2, 3.0)].into_iter(), vec![(1, 7.5, 5.0)]);
+        assert_eq!(own.recruiter_value(1, 0.0, f64::INFINITY, 8.5), 3.0);
+        assert_eq!(own.recruiter_value(2, 0.0, f64::INFINITY, 8.5), 3.0);
     }
 
     #[test]

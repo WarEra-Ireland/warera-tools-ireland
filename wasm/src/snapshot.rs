@@ -39,8 +39,8 @@ use crate::check::{
 };
 use crate::model::{Code, Held, known};
 use crate::project::{
-    self, CompanyRecord, EmployeeRecord, TimedEvent, TraitRecord, intern, intern_optional, string,
-    truthy_string,
+    self, CompanyRecord, EmployeeRecord, Scouting, TimedEvent, TraitRecord, flag::RECRUITER,
+    intern, intern_optional, seat_openings, string, truthy_string, working_days,
 };
 use crate::traits::{Trait, TraitSet};
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -97,6 +97,9 @@ pub struct Company {
     pub valid_numbers: u8,
     /// The manager's bonus, %, which a company without employees gets.
     pub manager_pct: f64,
+    /// What a Recruiter's scout adds to a Recruit here, in money, when
+    /// hiring here is valued.
+    pub scout_value: Option<f64>,
 }
 
 /// An employee: the record the projection reads and what the planner and
@@ -234,6 +237,45 @@ struct SnapshotInput {
     owner_country: Option<String>,
     #[serde(rename = "ppValue")]
     pp_value: Option<f64>,
+    /// The team's scouted Recruits, when given (a career's one-company
+    /// snapshot carries the whole team's); built from the companies'
+    /// `scoutValue` otherwise.
+    scouting: Option<ScoutingTable>,
+}
+
+/// `scouting(snapshot)` and a snapshot's `scouting`: `{ days, recruiters }`,
+/// `days[d]` what a scout adds to each seat that opens on day d (money,
+/// most first), `recruiters` each Recruiter at work as `[id, working days
+/// left, what a scout adds to the seat they leave]`.
+#[derive(Deserialize, Serialize)]
+pub struct ScoutingTable {
+    days: Vec<Vec<f64>>,
+    recruiters: Vec<(String, f64, f64)>,
+}
+
+impl ScoutingTable {
+    pub fn of(scouting: &Scouting) -> ScoutingTable {
+        ScoutingTable {
+            days: scouting.days.clone(),
+            recruiters: scouting
+                .recruiters
+                .iter()
+                .map(|&(id, days, gain)| {
+                    (string(id).map_or_else(String::new, |s| s.to_string()), days, gain)
+                })
+                .collect(),
+        }
+    }
+    fn decode(self) -> Scouting {
+        Scouting {
+            days: self.days,
+            recruiters: self
+                .recruiters
+                .iter()
+                .map(|(id, days, gain)| (intern(id), *days, *gain))
+                .collect(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -267,7 +309,9 @@ struct CompanyInput {
     switched_age_hours: Option<f64>,
     /// Set on a company re-tooled onto another good (`retool`).
     switch: Option<SwitchInput>,
-    recruitment_values: Option<Vec<Option<f64>>>,
+    /// What a Recruiter's scout adds to a Recruit here, in money, when
+    /// hiring here is valued.
+    scout_value: Option<f64>,
     manager_pct: Option<f64>,
 }
 
@@ -478,8 +522,46 @@ fn events(list: Option<Vec<EventInput>>) -> Vec<TimedEvent> {
         .collect()
 }
 
+/// The team's scouted Recruits: the seats that open in each planned,
+/// working company whose hiring is valued (`seat_openings`, each worth its
+/// company's `scout_value`), and the Recruiters at work in those companies.
+fn scouting_of(companies: &[Company], employees: &[Employee]) -> Scouting {
+    let hiring = |c: &Company| c.scout_value.is_some() && !c.excluded && !c.record.disabled;
+    let mut openings: Vec<(f64, f64)> = Vec::new();
+    let mut recruiters: Vec<(u32, f64, f64)> = Vec::new();
+    for c in companies.iter().filter(|c| hiring(c)) {
+        let members: Vec<&EmployeeRecord> =
+            employees.iter().map(|e| &e.record).filter(|r| r.company == c.record.id).collect();
+        let lone_machinist = members.len() == 1
+            && members[0].traits.iter().any(|t| t.id == Some(Trait::TalksToMachines));
+        let days = members.iter().map(|r| working_days(r));
+        let gain = c.scout_value.unwrap_or(0.0);
+        openings.extend(seat_openings(c.capacity, days, None, lone_machinist).map(|at| (at, gain)));
+        recruiters.extend(
+            members
+                .iter()
+                .filter(|r| r.flags & RECRUITER != 0)
+                .map(|r| (r.id, working_days(r), gain.max(0.0))),
+        );
+    }
+    Scouting::new(openings.into_iter(), recruiters)
+}
+
 impl From<SnapshotInput> for Snapshot {
     fn from(input: SnapshotInput) -> Snapshot {
+        let mut companies: Vec<Company> = input.companies.into_iter().map(Company::from).collect();
+        let employees: Vec<Employee> = input.employees.into_iter().map(Employee::from).collect();
+        // The team's scouted Recruits, shared by every company whose hiring
+        // is valued.
+        if companies.iter().any(|c| c.scout_value.is_some()) {
+            let table = Rc::new(match input.scouting {
+                Some(table) => table.decode(),
+                None => scouting_of(&companies, &employees),
+            });
+            for c in companies.iter_mut().filter(|c| c.scout_value.is_some()) {
+                c.record.scouting = Some(table.clone());
+            }
+        }
         Snapshot {
             days: required(input.days),
             days_integer: input.days.is_some_and(|d| d.is_finite() && d.trunc() == d),
@@ -491,8 +573,8 @@ impl From<SnapshotInput> for Snapshot {
             toolbox_value: zero(input.toolbox_value),
             steel_price: zero(input.steel_price).max(0.0),
             pp_value: known(input.pp_value).filter(|&v| v > 0.0),
-            companies: input.companies.into_iter().map(Company::from).collect(),
-            employees: input.employees.into_iter().map(Employee::from).collect(),
+            companies,
+            employees,
             tools: input.tools.unwrap_or_default().into_iter().map(Tool::from).collect(),
         }
     }
@@ -502,11 +584,6 @@ impl From<CompanyInput> for Company {
     fn from(c: CompanyInput) -> Company {
         let product = intern_optional(c.product.as_deref());
         let item_type = intern_optional(c.item_type.as_deref());
-        // A candidate set's values with 0 to 3 Recruiters, if all four are known.
-        let recruitment = c.recruitment_values.and_then(|list| {
-            let values: Vec<f64> = list.into_iter().take(4).map(known).collect::<Option<_>>()?;
-            <[f64; 4]>::try_from(values).ok()
-        });
         let bits = |finite: bool, bit: u8| if finite { bit } else { 0 };
         let capacity_integer = c.capacity.is_some_and(|v| v.is_finite() && v.trunc() == v);
         let record = CompanyRecord {
@@ -533,7 +610,7 @@ impl From<CompanyInput> for Company {
             switched: c.switch.is_some(),
             switch_cost: c.switch.as_ref().map_or(0.0, |s| zero(s.cost)),
             capacity: required(c.capacity),
-            recruitment,
+            scouting: None,
         };
         Company {
             item_type,
@@ -551,6 +628,7 @@ impl From<CompanyInput> for Company {
                 | bits(is_finite(c.tax), COMPANY_TAX)
                 | bits(capacity_integer, COMPANY_CAPACITY),
             manager_pct: zero(c.manager_pct),
+            scout_value: known(c.scout_value),
             record,
         }
     }

@@ -363,20 +363,27 @@ const EmployeeAssignments = (() => {
     } catch { return 0; } finally { h?.free(); }
   }
 
-  // A set of candidates in one company setting, in PP: the best of 3, then
-  // of 4, 5 and 6 (a candidate more per Recruiter), each less what the slot
-  // earns at the rate a set of 3 gives it. One set, taken as dealt: rerolls
-  // and the next day's free set are not counted. Kept by setting, since
-  // companies share them and a snapshot is taken often.
-  const setValues = new Map();
-  function candidateSetValues(groups) {
-    const key = JSON.stringify(groups);
-    if (!setValues.has(key)) {
-      if (setValues.size >= 200) setValues.clear();
-      const first = EC.freshSetValue(groups, { slots: 3, rate: 'slot' });
-      setValues.set(key, [first.best, ...[4, 5, 6].map(slots => EC.freshSetValue(groups, { slots, rate: first.rate }).best)]);
+  // What a Recruiter's scouted Recruit adds to filling a slot in one
+  // company setting, in PP: Recruit, then Reroll all until a hand clears the
+  // bar, each reroll at `price` (PP, what 10 energy earns elsewhere), the
+  // scouted hand rolled with more Management. Without a price, a hand taken
+  // as dealt. Kept by setting and price, since companies share them and a
+  // snapshot is taken often.
+  const scoutValues = new Map();
+  function scoutValueOf(groups, price) {
+    const key = JSON.stringify([groups, price]);
+    if (!scoutValues.has(key)) {
+      if (scoutValues.size >= 200) scoutValues.clear();
+      const set = price > 0 ? EC.freshSetValue(groups, { slots: 3, rate: 'reroll', alt: price }) : EC.freshSetValue(groups, { slots: 3, rate: 'slot' });
+      scoutValues.set(key, Math.max(0, set.scout(price > 0 ? [price] : null)));
     }
-    return setValues.get(key);
+    return scoutValues.get(key);
+  }
+  // What 10 energy earns on self-work, in PP, from the team's projected
+  // self-work; null when it isn't known.
+  function selfWorkPrice(team, market) {
+    const s = team?.totalProfit?.projectedSelfWork;
+    return s?.actions > 0 && s.cost > 0 && market?.ppValue > 0 ? s.profit / s.actions * 10 / s.cost / market.ppValue : null;
   }
 
   function snapshotOf(team, market, settings, now = Date.now()) {
@@ -493,13 +500,16 @@ const EmployeeAssignments = (() => {
           .map(value => value * market.ppValue);
       } finally { subject.free(); }
     }
-    // What one set of candidates is worth to each planned company with 0 to
-    // 3 Recruiters. The model counts a set for each seat that opens: a seat
-    // empty now, and an employee's when they retire.
+    // What a Recruiter's scout adds to a Recruit in each planned company, in
+    // money. The model spends the team's scouts on the seats that open: a
+    // seat empty now, and an employee's when they retire. Those Recruits are
+    // to come, so their rerolls are priced at what 10 energy earns on
+    // self-work.
+    const price = selfWorkPrice(team, market);
     for (const c of companies) if (!c.excluded) {
-      c.recruitmentValues = c.disabled ? [0, 0, 0, 0] : candidateSetValues([{ bonus: c.bonus / 100, happinessLoss: c.taxLoss,
+      c.scoutValue = c.disabled ? 0 : market.ppValue * scoutValueOf([{ bonus: c.bonus / 100, happinessLoss: c.taxLoss,
         ctx: { sellRatio: c.margin / market.ppValue, toolboxValue: toolboxValue / market.ppValue, management: team.management || 0, futureTraining: false,
-          situation: { itemType: c.type, product: c.product, incomeTax: c.tax } } }]).map(value => value * market.ppValue);
+          situation: { itemType: c.type, product: c.product, incomeTax: c.tax } } }], price);
     }
     const days = settings.horizon === 'career' ? lives : Number(settings.horizon);
     // Product switches need the switch's concrete priced;

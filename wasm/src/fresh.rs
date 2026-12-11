@@ -1,9 +1,14 @@
-//! Recruiting: a typed-in candidate (`candidateValue`) and a fresh set of
-//! candidates (`freshSetValue`, or keep.rs' sets with their coworkers read
+//! Recruiting: a typed-in candidate (`candidateValue`) and a paid hand of
+//! candidates (`freshSetValue`, or keep.rs' hands with their coworkers read
 //! natively; the newcomer's own tables are built a few steps at a time for
 //! the keep session's `prepare`).
+//!
+//! A hand deals each candidate a rarity (the owner's Management moves the
+//! odds), which sets their stat points, potential and whether their trait
+//! can be a negative one. The card shows all of it, so the pick sees each
+//! candidate's whole value.
 
-use crate::cfg::CFG;
+use crate::cfg::{CFG, CandidateTier, Range, Rarity};
 use crate::model::{Code, Context, RulesEmployee, known};
 use crate::rules::{
     Memo, Price, call_js_function, gender_name, hire_production, hourly_loot, hourly_profit,
@@ -11,28 +16,103 @@ use crate::rules::{
     working_days,
 };
 use crate::sort::{sort_list, sort_places};
-use crate::traits::{TRAITS, Trait};
+use crate::traits::{Polarity, TRAITS, Trait};
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::rc::Rc;
 use wasm_bindgen::JsValue;
 
-/// What a candidate card can show, and the hidden ranges.
+/// What a candidate card can show.
 pub struct Hire;
 impl Hire {
     pub const MIN_STAT: f64 = 1.0;
-    pub const MAX_STAT: f64 = 4.0;
-    pub const MIN_POTENTIAL: f64 = 3.0;
-    pub const MAX_POTENTIAL: f64 = 10.0;
+    /// The most a stat starts at: a Legendary's most points with the other
+    /// two stats at their least.
+    pub const MAX_STAT: f64 = CFG.recruiting.tiers[4].stat_points.max - 2.0 * Hire::MIN_STAT;
     pub const MIN_AGE: f64 = 18.0;
     pub const MAX_AGE: f64 = 45.0;
+    /// The stats of the hire the tables price traits and trainings on.
     pub const AVERAGE_STAT: f64 = 2.5;
 }
 /// How many hiring ages there are.
 const AGE_COUNT: usize = (Hire::MAX_AGE - Hire::MIN_AGE + 1.0) as usize;
-/// How many potentials a hire can have.
-const POTENTIAL_COUNT: f64 = Hire::MAX_POTENTIAL - Hire::MIN_POTENTIAL + 1.0;
+/// Tables by stat run from 0 to `Hire::MAX_STAT`.
+pub const STAT_COUNT: usize = Hire::MAX_STAT as usize + 1;
+/// The most potential any rarity deals.
+const MAX_POTENTIAL: usize = {
+    let tiers = &CFG.recruiting.tiers;
+    let (mut i, mut most) = (0, 0.0);
+    while i < tiers.len() {
+        if tiers[i].potential.max > most {
+            most = tiers[i].potential.max;
+        }
+        i += 1;
+    }
+    most as usize
+};
+
+/// The rarity odds of a dealt candidate at `management` levels, in
+/// `Rarity::ALL` order: each level moves `management_shift` from Common to
+/// the rarer ones, Common going no lower than 0.
+pub fn candidate_odds(management: f64) -> [f64; 5] {
+    let r = &CFG.recruiting;
+    let (w, s) = (&r.weights, &r.management_shift);
+    let m = management.max(0.0);
+    let moved = (s.uncommon + s.rare + s.epic + s.legendary) * m;
+    let weights = [
+        (w.common - moved).max(0.0),
+        w.uncommon + s.uncommon * m,
+        w.rare + s.rare * m,
+        w.epic + s.epic * m,
+        w.legendary + s.legendary * m,
+    ];
+    let total = weights.iter().fold(0.0, |a, w| a + w);
+    weights.map(|w| w / total)
+}
+
+/// The odds of each rarity for a typed candidate: theirs when known, a
+/// dealt candidate's at `management` levels otherwise.
+fn rarity_mix(rarity: Option<Rarity>, management: f64) -> [f64; 5] {
+    match rarity {
+        Some(r) => {
+            let mut mix = [0.0; 5];
+            mix[r as usize] = 1.0;
+            mix
+        }
+        None => candidate_odds(management),
+    }
+}
+/// A stat's average over the rarities' odds: the least, plus a third of the
+/// points beyond the three stats' least.
+fn average_stat(mix: &[f64; 5]) -> f64 {
+    let points = mix
+        .iter()
+        .zip(&CFG.recruiting.tiers)
+        .fold(0.0, |a, (p, t)| a + p * (t.stat_points.min + t.stat_points.max) / 2.0);
+    Hire::MIN_STAT + (points - 3.0 * Hire::MIN_STAT) / 3.0
+}
+/// The chance of each potential, 0 to `MAX_POTENTIAL`, over the rarities'
+/// odds: each rarity's range evenly.
+fn potential_odds(mix: &[f64; 5]) -> [f64; MAX_POTENTIAL + 1] {
+    let mut odds = [0.0; MAX_POTENTIAL + 1];
+    for (p, tier) in mix.iter().zip(&CFG.recruiting.tiers) {
+        let Range { min, max } = tier.potential;
+        for chance in &mut odds[min as usize..=max as usize] {
+            *chance += p / (max - min + 1.0);
+        }
+    }
+    odds
+}
+/// The chance that a candidate of these odds can have a negative trait.
+fn negatives_allowed(mix: &[f64; 5]) -> f64 {
+    mix.iter()
+        .zip(&CFG.recruiting.tiers)
+        .fold(0.0, |a, (p, t)| if t.negative_traits { a + p } else { a })
+}
+fn is_negative(t: Trait) -> bool {
+    t.rule().polarity == Polarity::Negative
+}
 
 /// The wage multiplier of a trait: Greedy's and Modest's, 1 for the rest.
 fn wage_multiplier(trait_id: Trait) -> f64 {
@@ -54,22 +134,14 @@ fn hire_happiness(responsibility: f64, loss: f64) -> f64 {
 fn with_happiness(bonus: f64, happiness: f64) -> f64 {
     bonus + (happiness - 50.0) / 100.0
 }
-/// How likely a wage reading is for a trait whose reading is `multiplier`
-/// times the wage expectation.
-fn wage_fit(reading: f64, multiplier: f64) -> f64 {
-    let expectation = reading / multiplier;
-    if (CFG.wage_floor - 1e-6..=2.0 - CFG.wage_floor + 1e-6).contains(&expectation) {
-        1.0 / multiplier
-    } else {
-        0.0
-    }
-}
 
 /// A typed-in candidate: `{ age, gender, wagePP, expectation, production,
-/// responsibility, luck }`. The age must be known (an input error
-/// otherwise); either wage reading will do (`wagePP`, the hourly wage over
-/// the PP's value, or `expectation`, the card's wage against the market);
-/// an unknown stat is the average hire's.
+/// responsibility, luck, potential, trait, traitArg, rarity }`. The age
+/// must be known (an input error otherwise); either wage reading will do
+/// (`wagePP`, the hourly wage over the PP's value, or `expectation`, the
+/// card's wage against the market). What is left out is a dealt
+/// candidate's average at the rarity (`"common"` to `"legendary"`), or over
+/// the rarities when that is left out too.
 #[derive(Deserialize)]
 #[serde(try_from = "CandidateInput")]
 pub struct Candidate {
@@ -80,9 +152,14 @@ pub struct Candidate {
     pub production: Option<f64>,
     pub responsibility: Option<f64>,
     pub luck: Option<f64>,
+    pub potential: Option<f64>,
+    pub trait_code: Option<Code>,
+    pub trait_arg: Option<Rc<str>>,
+    pub rarity: Option<Rarity>,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CandidateInput {
     age: Option<f64>,
     gender: Option<String>,
@@ -92,11 +169,23 @@ struct CandidateInput {
     production: Option<f64>,
     responsibility: Option<f64>,
     luck: Option<f64>,
+    potential: Option<f64>,
+    #[serde(rename = "trait")]
+    trait_code: Option<String>,
+    trait_arg: Option<String>,
+    rarity: Option<String>,
 }
 
 impl TryFrom<CandidateInput> for Candidate {
     type Error = &'static str;
     fn try_from(c: CandidateInput) -> Result<Candidate, &'static str> {
+        let rarity = match c.rarity.as_deref().filter(|r| !r.is_empty()) {
+            Some(code) => Some(
+                Rarity::of(code)
+                    .ok_or("A candidate's rarity is common, uncommon, rare, epic or legendary.")?,
+            ),
+            None => None,
+        };
         Ok(Candidate {
             age: known(c.age).ok_or("A candidate needs a known age.")?,
             female: c.gender.as_deref() == Some("female"),
@@ -105,6 +194,10 @@ impl TryFrom<CandidateInput> for Candidate {
             production: known(c.production),
             responsibility: known(c.responsibility),
             luck: known(c.luck),
+            potential: known(c.potential),
+            trait_code: c.trait_code.filter(|t| !t.is_empty()).map(|t| Code::of(&t)),
+            trait_arg: c.trait_arg.filter(|a| !a.is_empty()).map(Rc::from),
+            rarity,
         })
     }
 }
@@ -117,7 +210,7 @@ pub struct CandidateOptions {
     pub context: Context,
     pub bonus: f64,
     pub happiness_loss: f64,
-    /// What a slot-day earns otherwise, in PP.
+    /// What 10 energy earns otherwise, in PP.
     pub alt: f64,
 }
 
@@ -154,15 +247,10 @@ pub struct CandidateValue {
     pub wage_expectation: f64,
     /// The wage against the market, as read.
     pub reading: f64,
-    pub odds: Odds,
     pub spread: Vec<Spread>,
 }
-#[derive(Serialize)]
-pub struct Odds {
-    pub greedy: f64,
-    pub modest: f64,
-}
-/// One of the candidate's possible values, by trait roll and potential.
+/// One of the candidate's possible values, by trait and potential (one when
+/// the card's are typed).
 #[derive(Serialize)]
 pub struct Spread {
     #[serde(rename = "p")]
@@ -170,17 +258,13 @@ pub struct Spread {
     pub value: f64,
 }
 
-/// A trait the candidate may have rolled, as `candidateValue` weighs it.
+/// A trait the candidate has or may have, as `candidateValue` weighs it
+/// (None: a code the model doesn't know, worth nothing).
 struct TraitRoll {
-    trait_id: Trait,
+    trait_id: Option<Trait>,
     probability: f64,
     value: f64,
     wage_base: f64,
-    /// The Production the wage is paid on, the trait's included.
-    paid: f64,
-    /// The wage reading per unit of wage expectation: the trait's wage
-    /// multiplier times paid over shown Production.
-    reading_multiplier: f64,
 }
 
 /// A trait roll's own figures: its wage expectation per paid point, its
@@ -208,16 +292,18 @@ fn hire_employee(bonus: f64, happiness_loss: f64) -> RulesEmployee {
 pub fn candidate_value(candidate: &Candidate, options: &CandidateOptions) -> CandidateValue {
     let CandidateOptions { context, bonus, happiness_loss, alt } = options;
     let (bonus, happiness_loss, alt) = (*bonus, *happiness_loss, *alt);
-    let production = candidate.production.unwrap_or(Hire::AVERAGE_STAT);
+    let mix = rarity_mix(candidate.rarity, context.management);
+    let average = average_stat(&mix);
+    let production = candidate.production.unwrap_or(average);
     let gender = if candidate.female { "female" } else { "male" };
-    // Either wage reading will do: the card's expectation (the wage against
-    // the market, 1 = market) is the game's own, so it reads the trait
-    // without our V; the wage, when typed, sets the pay (wage / (Production/4 x V)).
+    // Either wage reading sets the pay: the card's expectation (the wage
+    // against the market, 1 = market) is the game's own; the wage, when
+    // typed, is wage / (Production/4 x V).
     let shown = candidate.wage_pp.map(|wage_pp| 4.0 * wage_pp / production);
     let reading = candidate.expectation.or(shown).unwrap_or(0.0);
     // The wage paid, per shown point, / V.
     let pay = shown.unwrap_or(reading);
-    let responsibility = candidate.responsibility.unwrap_or(Hire::AVERAGE_STAT);
+    let responsibility = candidate.responsibility.unwrap_or(average);
     let happiness = hire_happiness(responsibility, happiness_loss);
     let employee = RulesEmployee {
         age: candidate.age,
@@ -225,7 +311,7 @@ pub fn candidate_value(candidate: &Candidate, options: &CandidateOptions) -> Can
         trait_production: 0.0,
         extra_production: 0.0,
         responsibility,
-        luck: candidate.luck.unwrap_or(Hire::AVERAGE_STAT),
+        luck: candidate.luck.unwrap_or(average),
         bonus: with_happiness(bonus, happiness),
         happiness: Some(happiness),
         specialization: 0.0,
@@ -236,51 +322,65 @@ pub fn candidate_value(candidate: &Candidate, options: &CandidateOptions) -> Can
         ..RulesEmployee::default()
     };
     let hours = hours_left(&employee);
-    let situation = context.with_gender(gender).situation;
-    let rolls: Vec<TraitRoll> = rolled_traits(&employee, context, gender)
-        .into_iter()
-        .map(|rolled| {
-            let paid =
-                (production + hire_production(rolled.trait_id, employee.age, &situation)).max(1.0);
-            TraitRoll {
-                trait_id: rolled.trait_id,
-                probability: rolled.probability,
-                value: rolled.value,
-                wage_base: rolled.wage_base,
-                paid,
-                reading_multiplier: wage_multiplier(rolled.trait_id) * paid / production,
-            }
-        })
-        .collect();
-    // The roll weights given the wage reading (traitsGivenWage).
-    let fits: Vec<f64> = rolls
-        .iter()
-        .map(|roll| roll.probability * wage_fit(reading, roll.reading_multiplier))
-        .collect();
-    let total = fits.iter().fold(0.0, |a, v| a + v);
-    let given: Vec<TraitRoll> = if total != 0.0 {
-        rolls
-            .into_iter()
-            .zip(&fits)
-            .map(|(roll, fit)| TraitRoll { probability: fit / total, ..roll })
-            .filter(|roll| roll.probability > 0.0)
-            .collect()
-    } else {
-        rolls
+    let gendered = context.with_gender(gender);
+    // The card's trait, or each one the rarities can roll by its chance.
+    let rolls: Vec<TraitRoll> = match &candidate.trait_code {
+        Some(code) => {
+            let priced = code.known().filter(|t| !t.rule().partner).map(|_| {
+                trait_value(code, &employee, &gendered, candidate.trait_arg.clone(), false)
+            });
+            vec![TraitRoll {
+                trait_id: code.known(),
+                probability: 1.0,
+                value: priced.as_ref().and_then(|r| r.value).unwrap_or(0.0),
+                wage_base: priced.map_or(0.0, |r| r.wage_base),
+            }]
+        }
+        None => {
+            let allowed = negatives_allowed(&mix);
+            let rolled = rolled_traits(&employee, context, gender);
+            let weight = |t: Trait| f64::from(t.rule().weight);
+            let total = rolled.iter().fold(0.0, |a, r| a + weight(r.trait_id));
+            let kept = rolled
+                .iter()
+                .filter(|r| !is_negative(r.trait_id))
+                .fold(0.0, |a, r| a + weight(r.trait_id));
+            rolled
+                .into_iter()
+                .map(|r| {
+                    let without = if is_negative(r.trait_id) || kept == 0.0 {
+                        0.0
+                    } else {
+                        (1.0 - allowed) / kept
+                    };
+                    TraitRoll {
+                        trait_id: Some(r.trait_id),
+                        probability: weight(r.trait_id) * (allowed / total + without),
+                        value: r.value,
+                        wage_base: r.wage_base,
+                    }
+                })
+                .filter(|roll| roll.probability > 0.0)
+                .collect()
+        }
     };
     // Each roll's own output and wage, with the toolboxes their Luck finds,
     // and the trait priced at that expectation; Greedy and Modest are
     // already in the wage.
     let loot = hourly_loot(&employee, context);
-    let roll_values: Vec<RollValue> = given
+    let roll_values: Vec<RollValue> = rolls
         .iter()
         .map(|roll| {
-            let wage_expectation = pay * production / roll.paid;
+            let flat = roll
+                .trait_id
+                .map_or(0.0, |t| hire_production(t, employee.age, &gendered.situation));
+            let paid = (production + flat).max(1.0);
+            let wage_expectation = pay * production / paid;
             let output =
                 (hourly_profit(&RulesEmployee { wage_expectation, ..employee.clone() }, context)
                     + loot)
                     * hours;
-            let value = if in_wage_multiplier(roll.trait_id) {
+            let value = if roll.trait_id.is_some_and(in_wage_multiplier) {
                 0.0
             } else {
                 roll.value + (pay - wage_expectation) * roll.wage_base
@@ -289,7 +389,7 @@ pub fn candidate_value(candidate: &Candidate, options: &CandidateOptions) -> Can
         })
         .collect();
     let mean = |part: fn(&RollValue) -> f64| {
-        given
+        rolls
             .iter()
             .zip(&roll_values)
             .fold(0.0, |a, (roll, values)| a + roll.probability * part(values))
@@ -298,11 +398,22 @@ pub fn candidate_value(candidate: &Candidate, options: &CandidateOptions) -> Can
     let traits_value = mean(|values| values.value);
     let wage_expectation = mean(|values| values.wage_expectation);
     let expected = RulesEmployee { wage_expectation, ..employee.clone() };
+    // The card's potential, or each one the rarities deal by its chance.
+    let odds: Vec<(f64, f64)> = match candidate.potential {
+        Some(potential) => vec![(potential, 1.0)],
+        None => potential_odds(&mix)
+            .iter()
+            .enumerate()
+            .filter(|&(_, &p)| p > 0.0)
+            .map(|(k, &p)| (k as f64, p))
+            .collect(),
+    };
     let memo = Memo::default();
     let mut outlook = None;
-    let potentials: Vec<f64> = (0..POTENTIAL_COUNT as usize)
-        .map(|i| {
-            let potential = Hire::MIN_POTENTIAL + i as f64;
+    // (chance, value) of each potential.
+    let potentials: Vec<(f64, f64)> = odds
+        .iter()
+        .map(|&(potential, p)| {
             // The outlook doesn't depend on the potential: worked out once.
             if working_days(&expected) != 0.0 && potential != 0.0 && outlook.is_none() {
                 outlook = Some(
@@ -310,19 +421,16 @@ pub fn candidate_value(candidate: &Candidate, options: &CandidateOptions) -> Can
                         .value,
                 );
             }
-            potential_value(&expected, context, potential, alt, outlook, &memo)
+            (p, potential_value(&expected, context, potential, alt, outlook, &memo))
         })
         .collect();
-    let potential = potentials.iter().fold(0.0, |a, v| a + v) / potentials.len() as f64;
-    let chance = |trait_id: Trait| {
-        given.iter().find(|roll| roll.trait_id == trait_id).map_or(0.0, |roll| roll.probability)
-    };
-    let spread = given
+    let potential = potentials.iter().fold(0.0, |a, (p, v)| a + p * v);
+    let spread = rolls
         .iter()
         .zip(&roll_values)
         .flat_map(|(roll, values)| {
-            potentials.iter().map(move |&v| Spread {
-                probability: roll.probability / POTENTIAL_COUNT,
+            potentials.iter().map(move |&(p, v)| Spread {
+                probability: roll.probability * p,
                 value: values.output + values.value + v,
             })
         })
@@ -335,12 +443,11 @@ pub fn candidate_value(candidate: &Candidate, options: &CandidateOptions) -> Can
         happiness,
         wage_expectation,
         reading,
-        odds: Odds { greedy: chance(Trait::Greedy), modest: chance(Trait::Modest) },
         spread,
     }
 }
 
-// --- A fresh set of candidates ---
+// --- A paid hand of candidates ---
 
 /// One company setting (`groups[i]` of freshSetValue): `{ ctx, bonus,
 /// happinessLoss, weight, coworkers }`. The context defaults; an unknown
@@ -390,53 +497,72 @@ impl From<GroupInput> for Group {
     }
 }
 
-/// A rollable trait: its weight, wage multiplier, value and wageBase by
-/// Production (priced at age 31), and the flat Production it gives at each
-/// hiring age.
+/// A rollable trait: its weight, whether it is a negative one, its wage
+/// multiplier, value and wageBase by Production (priced at age 31), and the
+/// flat Production it gives at each hiring age.
 struct TraitRow {
     weight: f64,
+    negative: bool,
     wage_multiplier: f64,
-    value: [f64; 5],
-    wage_base: [f64; 5],
+    value: [f64; STAT_COUNT],
+    wage_base: [f64; STAT_COUNT],
     production: Vec<f64>,
 }
-/// Traits that read alike on the card at one age and Production (the same
-/// wage multiplier and paid Production), their figures summed by weight.
-struct TraitGroup {
-    /// The wage reading per unit of wage expectation.
-    reading_multiplier: f64,
-    /// Shown over paid Production: a reading times this is the wage
-    /// expectation per paid point.
-    paid_share: f64,
-    weight: f64,
-    value: f64,
-    wage_base: f64,
-}
-/// One gender's rollable traits: their rows and total weight, and per
-/// hiring age, by Production, the groups that read alike.
+/// One gender's rollable traits: their rows, total weight, and the weight
+/// without the negative ones.
 struct RollableTraits {
     rows: Vec<TraitRow>,
     total_weight: f64,
-    groups: Vec<[Vec<TraitGroup>; 5]>,
+    kept_weight: f64,
+}
+
+impl RollableTraits {
+    /// The trait `roll` (0 to 1) lands on, among all or only the ones that
+    /// aren't negative.
+    fn roll(&self, roll: f64, negatives: bool) -> &TraitRow {
+        let mut left = roll * if negatives { self.total_weight } else { self.kept_weight };
+        let mut rolled = &self.rows[0];
+        for row in self.rows.iter().filter(|row| negatives || !row.negative) {
+            rolled = row;
+            left -= row.weight;
+            if left < 0.0 {
+                break;
+            }
+        }
+        rolled
+    }
 }
 
 /// The newcomer's own tables for a company setting (`ownTables`).
 pub struct OwnTables {
     /// By Responsibility, per hiring age: output per paid point before wages.
-    gross: [Vec<f64>; 5],
-    /// What the toolboxes a hire's own Luck finds are worth an hour, at the
-    /// average hiring Luck (a hire's Luck isn't drawn).
-    loot: f64,
+    gross: Vec<Vec<f64>>,
+    /// What the toolboxes a point of a hire's own Luck finds are worth an
+    /// hour.
+    loot_per_luck: f64,
     /// Per hiring age: the hours left.
     hours_left: Vec<f64>,
     /// Per hiring age: the working days.
     working_days: Vec<f64>,
     /// By Production: the typical hire's training outlook per working day.
-    outlook_per_day: [f64; 5],
+    outlook_per_day: [f64; STAT_COUNT],
+    /// By Luck: what it adds to the typical hire's outlook per working day
+    /// over their own Luck (Luck moves the rarity of training hands).
+    luck_gain_per_day: [f64; STAT_COUNT],
     /// By gender, as `GENDERS` lists them.
     traits: [RollableTraits; 2],
     /// The typical hire's working days.
     typical_working_days: f64,
+}
+
+impl OwnTables {
+    /// What `potential` trainings earn above `alt` each, for a hire of
+    /// Production `p` and Luck `l` at hiring age `age` (an index).
+    fn trainings(&self, p: usize, l: usize, age: usize, potential: usize, alt: f64) -> f64 {
+        let per_day = self.outlook_per_day[p] + self.luck_gain_per_day[l];
+        let days = self.working_days[age];
+        (0..potential).fold(0.0, |a, k| a + (per_day * (days - k as f64).max(0.0) - alt).max(0.0))
+    }
 }
 
 /// Own tables kept for their setting.
@@ -474,21 +600,43 @@ fn cache_own_tables(setting: Setting, tables: Rc<OwnTables>) {
     });
 }
 
+/// The Production and Luck the training outlook is worked out at; the
+/// stats between take the line between their neighbours, and Luck adds to
+/// the outlook at Production. Over a dealt hand this is about 1% off
+/// working out every pair (5% at most), for a tenth of the work.
+const OUTLOOK_STATS: [f64; 6] = [1.0, 2.0, 3.0, 5.0, 8.0, Hire::MAX_STAT];
+const OUTLOOK_LUCKS: [f64; 4] = [1.0, 2.0, 5.0, Hire::MAX_STAT];
+
+/// A table by stat (1 to `Hire::MAX_STAT`) from values at `stats`, each
+/// stat between two of them on the line between their values.
+fn by_stat(stats: &[f64], values: &[f64]) -> [f64; STAT_COUNT] {
+    let mut table = [0.0; STAT_COUNT];
+    for (s, cell) in table.iter_mut().enumerate().skip(Hire::MIN_STAT as usize) {
+        let x = s as f64;
+        let i = stats.iter().position(|&at| at >= x).unwrap_or(stats.len() - 1).max(1);
+        let (a, b) = (stats[i - 1], stats[i]);
+        *cell = values[i - 1] + (values[i] - values[i - 1]) * (x - a) / (b - a);
+    }
+    table
+}
+
 /// The newcomer's own tables (`ownTables`), built a step at a time. A
-/// `step` works out one value: the training outlook at the next Production,
-/// then, once those are done, the next trait.
+/// `step` works out one value: the training outlook at the next of
+/// `OUTLOOK_STATS`, then at the next of `OUTLOOK_LUCKS`, then, once those
+/// are done, the next trait.
 pub struct OwnTablesBuilder {
     setting: Setting,
     /// The hire at age 31, average Production and wage expectation 1.
     typical_hire: RulesEmployee,
-    gross: [Vec<f64>; 5],
-    loot: f64,
+    gross: Vec<Vec<f64>>,
+    loot_per_luck: f64,
     hours_left: Vec<f64>,
     working_days: Vec<f64>,
-    outlook_per_day: [f64; 5],
+    /// The typical hire's outlook at each of `OUTLOOK_STATS`, then at each
+    /// of `OUTLOOK_LUCKS`, as far as worked out.
+    outlooks: Vec<f64>,
     trait_rows: [Vec<TraitRow>; 2],
-    /// 1..=4: `outlook_per_day[Production]`; then traits by gender.
-    next_production: usize,
+    /// Traits by gender.
     next_gender: usize,
     next_trait: usize,
 }
@@ -508,7 +656,7 @@ impl OwnTablesBuilder {
         };
         // Per age: output per paid point before wages (by Responsibility),
         // hours left, working days.
-        let mut gross: [Vec<f64>; 5] = Default::default();
+        let mut gross = vec![Vec::new(); STAT_COUNT];
         let (mut hours, mut days) = (Vec::new(), Vec::new());
         for age in 0..AGE_COUNT {
             let employee = RulesEmployee {
@@ -528,17 +676,17 @@ impl OwnTablesBuilder {
             hours.push(hours_left(&employee));
             days.push(working_days(&employee));
         }
-        let loot = hourly_loot(&RulesEmployee { luck: Hire::AVERAGE_STAT, ..hire }, context);
+        // Toolboxes found go up with Luck point for point.
+        let loot_per_luck = hourly_loot(&RulesEmployee { luck: 1.0, ..hire }, context);
         OwnTablesBuilder {
             setting,
             typical_hire,
             gross,
-            loot,
+            loot_per_luck,
             hours_left: hours,
             working_days: days,
-            outlook_per_day: [0.0; 5],
+            outlooks: Vec::new(),
             trait_rows: Default::default(),
-            next_production: 1,
             next_gender: 0,
             next_trait: 0,
         }
@@ -547,19 +695,26 @@ impl OwnTablesBuilder {
     /// One step; the tables once they are built (and cached).
     pub fn step(&mut self) -> Option<Rc<OwnTables>> {
         let typical_days = working_days(&self.typical_hire);
-        if self.next_production <= Hire::MAX_STAT as usize {
-            let production = self.next_production as f64;
-            let employee = RulesEmployee { production, ..self.typical_hire.clone() };
-            self.outlook_per_day[self.next_production] = model_only(training_outlook(
+        let done = self.outlooks.len();
+        if done < OUTLOOK_STATS.len() + OUTLOOK_LUCKS.len() {
+            // Production at the typical hire's Luck, then Luck at their
+            // Production.
+            let employee = match OUTLOOK_STATS.get(done) {
+                Some(&production) => RulesEmployee { production, ..self.typical_hire.clone() },
+                None => RulesEmployee {
+                    luck: OUTLOOK_LUCKS[done - OUTLOOK_STATS.len()],
+                    ..self.typical_hire.clone()
+                },
+            };
+            let outlook = model_only(training_outlook(
                 &employee,
                 &self.setting.context,
                 &Price::Model,
                 1.0,
                 &Memo::default(),
             ))
-            .value
-                / typical_days;
-            self.next_production += 1;
+            .value;
+            self.outlooks.push(outlook / typical_days);
             return None;
         }
         while self.next_gender < 2 {
@@ -576,21 +731,20 @@ impl OwnTablesBuilder {
                 // (wageBase moves it), with the flat Production it gives at
                 // each hiring age.
                 let gender_context = self.setting.context.with_gender(gender);
-                let mut value = [0.0; 5];
-                let mut wage_base = [0.0; 5];
-                for p in 1..5 {
-                    if rolled.rule().partner || in_wage_multiplier(rolled) {
-                        continue;
+                let mut value = [0.0; STAT_COUNT];
+                let mut wage_base = [0.0; STAT_COUNT];
+                if !rolled.rule().partner && !in_wage_multiplier(rolled) {
+                    for p in Hire::MIN_STAT as usize..STAT_COUNT {
+                        let priced = trait_value(
+                            &Code::Known(rolled),
+                            &RulesEmployee { production: p as f64, ..self.typical_hire.clone() },
+                            &gender_context,
+                            None,
+                            false,
+                        );
+                        value[p] = priced.value.unwrap_or(0.0);
+                        wage_base[p] = priced.wage_base;
                     }
-                    let priced = trait_value(
-                        &Code::Known(rolled),
-                        &RulesEmployee { production: p as f64, ..self.typical_hire.clone() },
-                        &gender_context,
-                        None,
-                        false,
-                    );
-                    value[p] = priced.value.unwrap_or(0.0);
-                    wage_base[p] = priced.wage_base;
                 }
                 let production = (0..AGE_COUNT)
                     .map(|age| {
@@ -603,6 +757,7 @@ impl OwnTablesBuilder {
                     .collect();
                 self.trait_rows[self.next_gender].push(TraitRow {
                     weight: f64::from(rolled.rule().weight),
+                    negative: is_negative(rolled),
                     wage_multiplier: wage_multiplier(rolled),
                     value,
                     wage_base,
@@ -614,51 +769,26 @@ impl OwnTablesBuilder {
             self.next_gender += 1;
             self.next_trait = 0;
         }
-        let trait_rows = std::mem::take(&mut self.trait_rows);
-        let traits = trait_rows.map(|rows| {
+        let traits = std::mem::take(&mut self.trait_rows).map(|rows| {
             let total_weight = rows.iter().fold(0.0, |a, row| a + row.weight);
-            // Traits that read alike on the card, by age and Production: the
-            // same wage multiplier and paid Production.
-            let groups = (0..AGE_COUNT)
-                .map(|age| {
-                    let mut by_production: [Vec<TraitGroup>; 5] = Default::default();
-                    for (p, groups) in by_production.iter_mut().enumerate().skip(1) {
-                        let production = p as f64;
-                        // (wage multiplier, paid Production) of each group.
-                        let mut keys: Vec<(f64, f64)> = Vec::new();
-                        for row in &rows {
-                            let paid = (production + row.production[age]).max(1.0);
-                            let at = keys
-                                .iter()
-                                .position(|&(m, q)| m == row.wage_multiplier && q == paid)
-                                .unwrap_or_else(|| {
-                                    keys.push((row.wage_multiplier, paid));
-                                    groups.push(TraitGroup {
-                                        reading_multiplier: row.wage_multiplier * paid / production,
-                                        paid_share: production / paid,
-                                        weight: 0.0,
-                                        value: 0.0,
-                                        wage_base: 0.0,
-                                    });
-                                    keys.len() - 1
-                                });
-                            let group = &mut groups[at];
-                            group.weight += row.weight;
-                            group.value += row.weight * row.value[p];
-                            group.wage_base += row.weight * row.wage_base[p];
-                        }
-                    }
-                    by_production
-                })
-                .collect();
-            RollableTraits { rows, total_weight, groups }
+            let kept_weight =
+                rows.iter().filter(|row| !row.negative).fold(0.0, |a, row| a + row.weight);
+            RollableTraits { rows, total_weight, kept_weight }
         });
+        // What Luck adds over the typical hire's own.
+        let at_lucks = &self.outlooks[OUTLOOK_STATS.len()..];
+        let own = OUTLOOK_LUCKS
+            .iter()
+            .position(|&luck| luck == self.typical_hire.luck)
+            .map_or(0.0, |i| at_lucks[i]);
+        let luck_gain: Vec<f64> = at_lucks.iter().map(|v| v - own).collect();
         let tables = Rc::new(OwnTables {
             gross: std::mem::take(&mut self.gross),
-            loot: self.loot,
+            loot_per_luck: self.loot_per_luck,
             hours_left: std::mem::take(&mut self.hours_left),
             working_days: std::mem::take(&mut self.working_days),
-            outlook_per_day: self.outlook_per_day,
+            outlook_per_day: by_stat(&OUTLOOK_STATS, &self.outlooks[..OUTLOOK_STATS.len()]),
+            luck_gain_per_day: by_stat(&OUTLOOK_LUCKS, &luck_gain),
             traits,
             typical_working_days: typical_days,
         });
@@ -675,12 +805,15 @@ impl OwnTablesBuilder {
     }
 }
 
-/// `rate`: a fixed PP a slot-day, or 'slot' (solved for the slot's own
-/// rate). Decoded from `'slot'` or a number (unknown is 0).
+/// `rate`: a fixed PP a slot-day, 'slot' (solved for the rate a slot earns
+/// taking the best of one hand) or 'reroll' (the rate it earns rerolling
+/// until a hand clears the bar). Decoded from `'slot'`, `'reroll'` or a
+/// number (unknown is 0).
 #[derive(Clone, Copy)]
 pub enum Rate {
     Fixed(f64),
     Slot,
+    Reroll,
 }
 
 impl<'de> Deserialize<'de> for Rate {
@@ -689,13 +822,13 @@ impl<'de> Deserialize<'de> for Rate {
         impl Visitor<'_> for RateVisitor {
             type Value = Rate;
             fn expecting(&self, formatter: &mut core::fmt::Formatter) -> core::fmt::Result {
-                formatter.write_str("'slot' or a number")
+                formatter.write_str("'slot', 'reroll' or a number")
             }
             fn visit_str<E: de::Error>(self, v: &str) -> Result<Rate, E> {
-                if v == "slot" {
-                    Ok(Rate::Slot)
-                } else {
-                    Err(E::invalid_value(de::Unexpected::Str(v), &self))
+                match v {
+                    "slot" => Ok(Rate::Slot),
+                    "reroll" => Ok(Rate::Reroll),
+                    _ => Err(E::invalid_value(de::Unexpected::Str(v), &self)),
                 }
             }
             fn visit_f64<E: de::Error>(self, v: f64) -> Result<Rate, E> {
@@ -715,9 +848,13 @@ impl<'de> Deserialize<'de> for Rate {
     }
 }
 
-/// `freshSetValue`'s options: `{ alt, slots, draws, seed, rate }`; unknown
-/// ones are 0, 3, 6,000, 1 and a rate of 0. Slots, draws and the seed are
-/// whole numbers: a known one is rounded toward 0 into `u32`'s range.
+/// `freshSetValue`'s options: `{ alt, slots, draws, seed, rate, management
+/// }`; unknown ones are 0, 3, 6,000, 1, a rate of 0 and 0. `alt` is what 10
+/// energy earns otherwise, in PP: the hand costs it, and each training
+/// counts above it. `management` is levels added to the owner's Management
+/// for the hand's rarity odds (a Recruiter's scouted hand). Slots, draws
+/// and the seed are whole numbers: a known one is rounded toward 0 into
+/// `u32`'s range.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(from = "FreshSetOptionsInput")]
 pub struct FreshSetOptions {
@@ -726,6 +863,7 @@ pub struct FreshSetOptions {
     pub draws: u32,
     pub seed: u32,
     pub rate: Rate,
+    pub management: f64,
 }
 
 #[derive(Deserialize)]
@@ -735,16 +873,18 @@ struct FreshSetOptionsInput {
     draws: Option<f64>,
     seed: Option<f64>,
     rate: Option<Rate>,
+    management: Option<f64>,
 }
 
 impl From<FreshSetOptionsInput> for FreshSetOptions {
     fn from(o: FreshSetOptionsInput) -> FreshSetOptions {
         FreshSetOptions {
             alt: known(o.alt).unwrap_or(0.0),
-            slots: known(o.slots).map_or(3, |n| n as u32),
+            slots: known(o.slots).map_or(CFG.recruiting.candidate_slots as u32, |n| n as u32),
             draws: known(o.draws).map_or(6000, |n| n as u32),
             seed: known(o.seed).map_or(1, |n| n as u32),
             rate: o.rate.unwrap_or(Rate::Fixed(0.0)),
+            management: known(o.management).unwrap_or(0.0),
         }
     }
 }
@@ -757,10 +897,13 @@ pub struct Pick {
     pub days: f64,
     pub probability: f64,
 }
-/// A pick's value and the chance it is the one taken.
+/// A pick's value, its gross and working days, and the chance it is the
+/// one taken.
 #[derive(Clone, Copy)]
 pub struct RankedPick {
     pub value: f64,
+    pub gross: f64,
+    pub days: f64,
     pub probability: f64,
 }
 /// `freshSetValue`'s result; `beat(bar)` reads the sorted picks.
@@ -774,41 +917,30 @@ pub struct FreshSet {
     pub picks: Vec<RankedPick>,
 }
 
-/// The newcomer's own tables for a setting, with what their trainings earn
-/// above `alt`: by Production, per hiring age, the sum over the first n
-/// trainings.
-struct NewcomerTables {
-    own: Rc<OwnTables>,
-    trainings: [Vec<Vec<f64>>; 5],
-}
-/// A setting's newcomer tables: groups in one setting share them.
-struct KnownNewcomer<'a> {
-    setting: &'a Setting,
-    tables: Rc<NewcomerTables>,
-}
+/// What a newcomer does to the coworkers, read on the wage grid
+/// (`wage_grid`): by gender as `GENDERS` lists them, then by Production
+/// (None without coworkers).
+pub type CoworkerRows = [[Option<Vec<f64>>; STAT_COUNT]; 2];
 
-/// A group of a fresh set with what the newcomer does to the coworkers, read
-/// on the wage grid (`wage_grid`): by gender as `GENDERS` lists them, then
-/// Production 1 to 4 (None without coworkers).
+/// A group of a hand with what the newcomer does to the coworkers.
 pub struct SetGroup<'a> {
     pub setting: &'a Setting,
     pub weight: f64,
-    pub coworkers: [[Option<Vec<f64>>; 5]; 2],
+    pub coworkers: CoworkerRows,
 }
 
-/// A group as the draws read it: its weight, the newcomer's tables, and the
-/// coworkers on the wage grid.
+/// A group as the draws read it: its weight, the newcomer's tables, the
+/// rarity odds and the coworkers on the wage grid.
 struct GroupTables {
     weight: f64,
-    newcomer: Rc<NewcomerTables>,
-    coworkers: [[Option<Vec<f64>>; 5]; 2],
+    own: Rc<OwnTables>,
+    odds: [f64; 5],
+    coworkers: CoworkerRows,
 }
 
-/// A drawn candidate: their value as the card reads, their value, and their
-/// working days.
+/// A drawn candidate: their value and their working days.
 #[derive(Clone, Copy)]
 struct DrawnCandidate {
-    seen: f64,
     value: f64,
     days: f64,
 }
@@ -855,9 +987,37 @@ impl Mulberry32 {
     }
 }
 
-/// `freshSetValue`: what a fresh set of candidates is worth when the pick
-/// sees only what a card shows; a group's `coworkers` callback is read on
-/// the wage grid.
+/// The index `roll` (0 to 1) lands on among `odds` (summing to 1).
+fn pick_index(odds: &[f64], roll: f64) -> usize {
+    let mut left = roll;
+    for (i, &p) in odds.iter().enumerate() {
+        left -= p;
+        if left < 0.0 && p > 0.0 {
+            return i;
+        }
+    }
+    odds.iter().rposition(|&p| p > 0.0).unwrap_or(0)
+}
+/// The whole number `roll` (0 to 1) lands on in `range`, evenly.
+fn whole_in(range: Range, roll: f64) -> f64 {
+    range.min + (roll * (range.max - range.min + 1.0)).floor()
+}
+
+/// A candidate's Production, Luck and Responsibility at `tier`: each starts
+/// at its least, and every other point of the rarity's goes to one of the
+/// three at random.
+fn deal_stats(tier: &CandidateTier, random: &mut Mulberry32) -> [f64; 3] {
+    let points = whole_in(tier.stat_points, random.next());
+    let mut stats = [Hire::MIN_STAT; 3];
+    for _ in 0..(points - 3.0 * Hire::MIN_STAT) as usize {
+        stats[((random.next() * 3.0) as usize).min(2)] += 1.0;
+    }
+    stats
+}
+
+/// `freshSetValue`: what a paid hand of candidates is worth, the pick
+/// seeing each candidate's whole card; a group's `coworkers` callback is
+/// read on the wage grid.
 pub fn fresh_set_value(groups: &[Group], options: &FreshSetOptions) -> Result<FreshSet, JsValue> {
     if groups.is_empty() {
         return Err(JsValue::from_str("freshSetValue: no groups"));
@@ -866,10 +1026,11 @@ pub fn fresh_set_value(groups: &[Group], options: &FreshSetOptions) -> Result<Fr
     let mut read = Vec::with_capacity(groups.len());
     for group in groups {
         // What a newcomer does to the coworkers, by gender, Production and wage.
-        let mut coworkers: [[Option<Vec<f64>>; 5]; 2] = Default::default();
+        let mut coworkers = CoworkerRows::default();
         if group.coworkers.is_function() {
             for (gender, by_production) in GENDERS.iter().zip(&mut coworkers) {
-                for (p, slot) in by_production.iter_mut().enumerate().skip(1) {
+                for (p, slot) in by_production.iter_mut().enumerate().skip(Hire::MIN_STAT as usize)
+                {
                     let production = p as f64;
                     let mut row = Vec::with_capacity(grid.len());
                     for &x in &grid {
@@ -889,46 +1050,26 @@ pub fn fresh_set_value(groups: &[Group], options: &FreshSetOptions) -> Result<Fr
     Ok(fresh_set_of(read, options))
 }
 
-/// A fresh set over groups whose coworkers are read already (at least one
+/// A hand over groups whose coworkers are read already (at least one
 /// group).
 pub fn fresh_set_of(groups: Vec<SetGroup>, options: &FreshSetOptions) -> FreshSet {
-    let FreshSetOptions { alt, slots, draws, seed, rate } = *options;
+    let FreshSetOptions { alt, slots, draws, seed, rate, management } = *options;
     let grid = wage_grid();
-    let mut newcomers: Vec<KnownNewcomer> = Vec::new();
+    let mut known: Vec<(&Setting, Rc<OwnTables>)> = Vec::new();
     let mut tables = Vec::with_capacity(groups.len());
     for group in groups {
         let setting = group.setting;
-        let newcomer = match newcomers.iter().find(|known| *known.setting == *setting) {
-            Some(known) => known.tables.clone(),
+        let own = match known.iter().find(|(s, _)| **s == *setting) {
+            Some((_, own)) => own.clone(),
             None => {
                 let own = own_tables_cached(setting)
                     .unwrap_or_else(|| OwnTablesBuilder::new(setting).run());
-                // Trainings by Production, age and potential, above what 10 energy earns.
-                let mut trainings: [Vec<Vec<f64>>; 5] = Default::default();
-                for (p, row) in trainings.iter_mut().enumerate().skip(1) {
-                    *row = own
-                        .working_days
-                        .iter()
-                        .map(|&days| {
-                            let mut by_count = vec![0.0];
-                            for k in 0..Hire::MAX_POTENTIAL as usize {
-                                by_count.push(
-                                    by_count[k]
-                                        + (own.outlook_per_day[p] * (days - k as f64).max(0.0)
-                                            - alt)
-                                            .max(0.0),
-                                );
-                            }
-                            by_count
-                        })
-                        .collect();
-                }
-                let tables = Rc::new(NewcomerTables { own, trainings });
-                newcomers.push(KnownNewcomer { setting, tables: tables.clone() });
-                tables
+                known.push((setting, own.clone()));
+                own
             }
         };
-        tables.push(GroupTables { weight: group.weight, newcomer, coworkers: group.coworkers });
+        let odds = candidate_odds(setting.context.management + management);
+        tables.push(GroupTables { weight: group.weight, own, odds, coworkers: group.coworkers });
     }
     let coworker_at = |row: &Option<Vec<f64>>, x: f64| -> f64 {
         let Some(row) = row else { return 0.0 };
@@ -943,91 +1084,51 @@ pub fn fresh_set_of(groups: Vec<SetGroup>, options: &FreshSetOptions) -> FreshSe
     let mut coworker_sum = 0.0;
     for _ in 0..draws {
         let mut roll = random.next() * weights;
-        let mut setting = &tables[0];
+        let mut group = &tables[0];
         for t in &tables {
             roll -= t.weight;
             if roll < 0.0 {
-                setting = t;
+                group = t;
                 break;
             }
         }
-        let NewcomerTables { own, trainings } = &*setting.newcomer;
+        let own = &*group.own;
         let gender = if random.next() < 0.5 { 0 } else { 1 };
-        let production =
-            Hire::MIN_STAT + (random.next() * (Hire::MAX_STAT - Hire::MIN_STAT + 1.0)).floor();
-        let responsibility =
-            Hire::MIN_STAT + (random.next() * (Hire::MAX_STAT - Hire::MIN_STAT + 1.0)).floor();
+        let tier = &CFG.recruiting.tiers[pick_index(&group.odds, random.next())];
+        let [production, luck, responsibility] = deal_stats(tier, &mut random);
         let expectation = CFG.wage_floor + random.next() * 0.6;
         let age = (random.next() * AGE_COUNT as f64).floor() as usize;
-        let potential = (Hire::MIN_POTENTIAL + (random.next() * POTENTIAL_COUNT).floor()) as usize;
-        let traits = &own.traits[gender];
-        let mut trait_roll = random.next() * traits.total_weight;
-        let mut rolled = &traits.rows[0];
-        for row in &traits.rows {
-            trait_roll -= row.weight;
-            if trait_roll < 0.0 {
-                rolled = row;
-                break;
-            }
-        }
-        let (p, r) = (production as usize, responsibility as usize);
+        let potential = whole_in(tier.potential, random.next()) as usize;
+        let rolled = own.traits[gender].roll(random.next(), tier.negative_traits);
+        let (p, l, r) = (production as usize, luck as usize, responsibility as usize);
         let scale = own.working_days[age] / own.typical_working_days;
-        // w is the expectation per paid point; the card reads x, the wage
-        // / (Production/4 x V), which holds the trait's paid Production.
+        // w is the expectation per paid point; x, the wage / (Production/4
+        // x V), holds the trait's paid Production.
         let w = expectation * rolled.wage_multiplier;
         let x = w * (production + rolled.production[age]).max(1.0) / production;
-        let coworker_effect = coworker_at(&setting.coworkers[gender][p], x);
+        let coworker_effect = coworker_at(&group.coworkers[gender][p], x);
         coworker_sum += coworker_effect;
         let hours = own.hours_left[age];
-        let fixed = (production / CFG.output_divisor * own.gross[r][age] + own.loot) * hours
-            + coworker_effect;
-        let own_value = |w: f64, weight: f64, value: f64, wage_base: f64| {
-            -production / CFG.output_divisor * w * hours * weight
-                + (value + (1.0 - w) * wage_base) * scale
-        };
-        let value = fixed
-            + own_value(w, 1.0, rolled.value[p], rolled.wage_base[p])
-            + trainings[p][age][potential];
-        // As the card reads: each group of traits by how well it fits x.
-        let (mut fit, mut read) = (0.0, 0.0);
-        let alike = &traits.groups[age][p];
-        for group in alike {
-            let f = wage_fit(x, group.reading_multiplier) * group.weight;
-            if f != 0.0 {
-                fit += f;
-                read += wage_fit(x, group.reading_multiplier)
-                    * own_value(x * group.paid_share, group.weight, group.value, group.wage_base);
-            }
-        }
-        if fit == 0.0 {
-            for group in alike {
-                fit += group.weight;
-                read += own_value(x * group.paid_share, group.weight, group.value, group.wage_base);
-            }
-        }
-        let potentials_mean =
-            trainings[p][age][Hire::MIN_POTENTIAL as usize..].iter().fold(0.0, |s, v| s + v)
-                / POTENTIAL_COUNT;
-        let seen = fixed + read / fit + potentials_mean;
-        candidates.push(DrawnCandidate { seen, value, days: own.working_days[age] });
+        let output = (production / CFG.output_divisor * (own.gross[r][age] - w)
+            + own.loot_per_luck * luck)
+            * hours;
+        let trait_value = (rolled.value[p] + (1.0 - w) * rolled.wage_base[p]) * scale;
+        let value =
+            output + coworker_effect + trait_value + own.trainings(p, l, age, potential, alt);
+        candidates.push(DrawnCandidate { value, days: own.working_days[age] });
     }
     let chances: Vec<f64> =
         (0..candidates.len()).map(|k| best_of_chance(k, draws, slots)).collect();
     let pick_at = |day_rate: f64| {
-        let seen: Vec<f64> = candidates.iter().map(|c| c.seen - day_rate * c.days).collect();
+        let net: Vec<f64> = candidates.iter().map(|c| c.value - day_rate * c.days).collect();
         let mut order: Vec<usize> = (0..candidates.len()).collect();
-        sort_places(&mut order, &|a, b| seen[a].total_cmp(&seen[b]));
+        sort_places(&mut order, &|a, b| net[a].total_cmp(&net[b]));
         let picks: Vec<Pick> = order
             .iter()
             .zip(&chances)
             .map(|(&i, &probability)| {
                 let c = &candidates[i];
-                Pick {
-                    value: c.value - day_rate * c.days,
-                    gross: c.value,
-                    days: c.days,
-                    probability,
-                }
+                Pick { value: net[i], gross: c.value, days: c.days, probability }
             })
             .collect();
         let mean =
@@ -1035,24 +1136,56 @@ pub fn fresh_set_of(groups: Vec<SetGroup>, options: &FreshSetOptions) -> FreshSe
         let (best, gross, days) = (mean(|x| x.value), mean(|x| x.gross), mean(|x| x.days));
         Picked { picks, best, gross, days }
     };
-    // The slot's rate and the pick depend on each other; a few rounds settle it.
-    let solve = matches!(rate, Rate::Slot);
     let mut day_rate = match rate {
         Rate::Fixed(v) => v,
-        Rate::Slot => 0.0,
+        Rate::Slot | Rate::Reroll => 0.0,
     };
     let mut picked = pick_at(day_rate);
-    if solve {
-        for _ in 0..4 {
-            // No working days at all: the surplus is taken as a day's.
-            let days = if picked.days == 0.0 { 1.0 } else { picked.days };
-            day_rate = ((picked.gross - alt) / days).max(0.0);
-            picked = pick_at(day_rate);
+    match rate {
+        Rate::Fixed(_) => {}
+        // The slot's rate and the pick depend on each other; a few rounds settle it.
+        Rate::Slot => {
+            for _ in 0..4 {
+                // No working days at all: the surplus is taken as a day's.
+                let days = if picked.days == 0.0 { 1.0 } else { picked.days };
+                day_rate = ((picked.gross - alt) / days).max(0.0);
+                picked = pick_at(day_rate);
+            }
+        }
+        // Rerolling for `alt` until a hand clears the bar, the slot earns
+        // the rate at which the bar is 0: a new hand's best is worth `alt`
+        // above 0, E[(X)+] = alt. A higher rate lowers every surplus.
+        Rate::Reroll => {
+            let above =
+                |p: &Picked| p.picks.iter().fold(0.0, |a, x| a + x.probability * x.value.max(0.0));
+            if above(&picked) > alt {
+                let (mut low, mut high) = (0.0, 0.0f64);
+                for c in candidates.iter().filter(|c| c.days > 0.0) {
+                    high = high.max(c.value / c.days);
+                }
+                for _ in 0..48 {
+                    let mid = (low + high) / 2.0;
+                    if above(&pick_at(mid)) > alt {
+                        low = mid;
+                    } else {
+                        high = mid;
+                    }
+                }
+                day_rate = high;
+                picked = pick_at(day_rate);
+            }
         }
     }
     let Picked { picks, best, gross, days } = picked;
-    let mut ranked: Vec<RankedPick> =
-        picks.iter().map(|x| RankedPick { value: x.value, probability: x.probability }).collect();
+    let mut ranked: Vec<RankedPick> = picks
+        .iter()
+        .map(|x| RankedPick {
+            value: x.value,
+            gross: x.gross,
+            days: x.days,
+            probability: x.probability,
+        })
+        .collect();
     sort_list(&mut ranked, &|x, y| x.value.total_cmp(&y.value));
     FreshSet {
         best,
@@ -1077,10 +1210,300 @@ pub struct Summary {
     coworkers: f64,
 }
 
+/// A run of rerolls: the bar the hand in hand must clear, about how many
+/// rerolls it takes from a hand that doesn't (infinite when none would),
+/// and about how many days past today the slot stays empty meanwhile
+/// (`empty`, 0 when the run is taken as done at once).
+#[derive(Serialize)]
+pub struct Rerolls {
+    pub bar: f64,
+    pub rerolls: f64,
+    pub empty: f64,
+}
+
+/// A slot filled from scratch by rerolling to the bar (see `Costs`):
+/// Recruit, then rerolls, each hand kept when its pick clears the bar after
+/// it. On average the hire kept is worth `gross` over `days` working days,
+/// the energy paid comes to `energy` (PP) over `hands` hands, `today` of
+/// them dealt today, and the slot stays empty `empty` days past today;
+/// `value` = gross - the slot's rate for those days and the empty ones -
+/// energy, the bar for a hand in hand at the same costs. `hands`, `energy`
+/// and `empty` are infinite when no hand would ever clear it.
+#[derive(Serialize)]
+pub struct Run {
+    pub value: f64,
+    pub gross: f64,
+    pub days: f64,
+    pub energy: f64,
+    pub hands: f64,
+    pub today: f64,
+    pub empty: f64,
+}
+
+/// What each reroll's 10 energy would earn otherwise, in PP: `today`'s,
+/// from the next 10 energy on, and, when known, a whole `day`'s, its first
+/// 10 energy's first. Without a day the run is taken as done at once, the
+/// last of today's holding after it. With one, today's prices end with
+/// today's energy and each later day starts again from `day`'s first; a
+/// run may stop for the day and go on tomorrow, and each day it goes past
+/// today the slot, empty meanwhile, is charged its rate.
+#[derive(Clone, Copy)]
+pub struct Costs<'a> {
+    pub today: &'a [f64],
+    pub day: Option<&'a [f64]>,
+}
+
+#[cfg(test)]
+impl<'a> Costs<'a> {
+    /// A run done at once at `today`'s costs.
+    pub fn flat(today: &'a [f64]) -> Self {
+        Costs { today, day: None }
+    }
+}
+
+/// A price as a run reads it: below 0 counts as 0.
+fn price(cost: f64) -> f64 {
+    if cost.is_finite() { cost.max(0.0) } else { 0.0 }
+}
+
+/// One reroll of a run, `(price, bar)`: its hand is kept when its pick
+/// clears the bar. `None`: the run stops for the day.
+type Step = Option<(f64, f64)>;
+
+/// How a run goes: `bar` is what rerolling on is worth with a hand in hand
+/// (the bar it must clear), `today` the rerolls left today, then `day`
+/// over and over, each one entered a day waited when `days`, charged
+/// `wait`.
+struct Plan {
+    bar: f64,
+    today: Vec<Step>,
+    day: Vec<Step>,
+    wait: f64,
+    days: bool,
+}
+
+/// The picks' sums from each pick up, so a bar reads them in O(log n).
+struct Sums {
+    values: Vec<f64>,
+    chance: Vec<f64>,
+    worth: Vec<f64>,
+    gross: Vec<f64>,
+    days: Vec<f64>,
+}
+
+impl Sums {
+    fn new(picks: &[RankedPick]) -> Sums {
+        let n = picks.len();
+        let mut sums = Sums {
+            values: picks.iter().map(|x| x.value).collect(),
+            chance: vec![0.0; n + 1],
+            worth: vec![0.0; n + 1],
+            gross: vec![0.0; n + 1],
+            days: vec![0.0; n + 1],
+        };
+        for (i, x) in picks.iter().enumerate().rev() {
+            sums.chance[i] = sums.chance[i + 1] + x.probability;
+            sums.worth[i] = sums.worth[i + 1] + x.probability * x.value;
+            sums.gross[i] = sums.gross[i + 1] + x.probability * x.gross;
+            sums.days[i] = sums.days[i + 1] + x.probability * x.days;
+        }
+        sums
+    }
+    /// The first pick at or above `bar` (the picks run from the lowest).
+    fn from(&self, bar: f64) -> usize {
+        self.values.partition_point(|&v| v < bar)
+    }
+    /// The chance a pick clears `bar`, and its gross and days when it does.
+    fn kept(&self, bar: f64) -> (f64, f64, f64) {
+        let i = self.from(bar);
+        (self.chance[i], self.gross[i], self.days[i])
+    }
+    /// E[max(X, bar)]: a new hand's pick, or `bar` when it falls short.
+    fn best_of(&self, bar: f64) -> f64 {
+        let i = self.from(bar);
+        bar + self.worth[i] - bar * self.chance[i]
+    }
+}
+
 impl FreshSet {
     /// How often the pick beats `bar`.
     pub fn beat(&self, bar: f64) -> f64 {
         self.picks.iter().fold(0.0, |a, x| if x.value > bar { a + x.probability } else { a })
+    }
+    /// What the pick is worth above `bar`, on average: E[(X - bar)+].
+    fn above(&self, bar: f64) -> f64 {
+        self.picks.iter().fold(0.0, |a, x| a + x.probability * (x.value - bar).max(0.0))
+    }
+    /// The bar where a new hand's pick is worth `cost` above it, E[(X -
+    /// t)+] = cost: with a reroll at `cost` for as long as it takes, reroll
+    /// while the pick is below it. A cost below 0 counts as 0.
+    pub fn bar_at(&self, cost: f64) -> f64 {
+        let cost = cost.max(0.0);
+        // Down from the best pick, E[(X - t)+] runs on a line between two
+        // picks: the chance above t, `chance`, times t, from `sum`.
+        let (mut chance, mut sum) = (0.0, 0.0);
+        for x in self.picks.iter().rev() {
+            if sum - chance * x.value >= cost {
+                return if chance > 0.0 { (sum - cost) / chance } else { x.value };
+            }
+            chance += x.probability;
+            sum += x.probability * x.value;
+        }
+        if chance > 0.0 { (sum - cost) / chance } else { -cost }
+    }
+    /// A run of rerolls at `costs` from a hand in hand: the bar it must
+    /// clear, and about how many rerolls and empty days it takes from a
+    /// hand that doesn't.
+    pub fn bar(&self, costs: Costs) -> Rerolls {
+        let sums = Sums::new(&self.picks);
+        let plan = self.plan(costs, &sums);
+        let run = self.follow(&plan, &sums);
+        Rerolls { bar: plan.bar, rerolls: run.hands, empty: run.empty }
+    }
+    /// Filling the slot from scratch at `costs` (see `Run`).
+    pub fn run(&self, costs: Costs) -> Run {
+        let sums = Sums::new(&self.picks);
+        self.follow(&self.plan(costs, &sums), &sums)
+    }
+    /// The bars of a run at once at `costs`, C(0) to C(n - 1), the last
+    /// holding on: the hand after `k` rerolls is kept when its pick clears
+    /// C(k) = E[max(X, C(k + 1))] - the next reroll's cost, which falls as
+    /// rerolls get dearer and from the last cost on is `bar_at`.
+    fn bars(&self, costs: &[f64]) -> Vec<f64> {
+        let n = costs.len().max(1);
+        let tail = self.bar_at(costs.last().copied().unwrap_or(0.0));
+        let mut bars = vec![tail; n];
+        for k in (0..n - 1).rev() {
+            let next = bars[k + 1];
+            bars[k] = next + self.above(next) - costs[k].max(0.0);
+        }
+        bars
+    }
+    /// How a run at `costs` goes (see `Plan`). At once: hand j, from 1,
+    /// costs the (j - 1)th cost and is kept when its pick clears C(j); from
+    /// hand n on both hold. Over days: the bar with the next reroll at a
+    /// place in a day is the better of rerolling there, E[max(X, the next
+    /// place's bar)] - its price, and waiting for tomorrow, a day's start
+    /// less the slot's rate; a day's start is where that settles.
+    fn plan(&self, costs: Costs, sums: &Sums) -> Plan {
+        let day = costs.day.filter(|d| !d.is_empty() && !self.picks.is_empty());
+        let Some(day) = day else {
+            let today = if costs.today.is_empty() { &[0.0][..] } else { costs.today };
+            let bars = self.bars(today);
+            let n = bars.len();
+            return Plan {
+                bar: bars[0],
+                today: (0..n - 1).map(|k| Some((price(today[k]), bars[k + 1]))).collect(),
+                day: vec![Some((price(today[n - 1]), bars[n - 1]))],
+                wait: 0.0,
+                days: false,
+            };
+        };
+        let wait = self.rate.max(0.0);
+        // The bars back from a list's end, where the run goes on tomorrow at
+        // `after`; a later day's first reroll is never put off.
+        let walk = |list: &[f64], after: f64, first: bool| {
+            let mut next = after;
+            let mut steps: Vec<Step> = vec![None; list.len()];
+            for i in (0..list.len()).rev() {
+                let go = sums.best_of(next) - price(list[i]);
+                if go >= after || (i == 0 && !first) {
+                    steps[i] = Some((price(list[i]), next));
+                    next = go;
+                } else {
+                    next = after;
+                }
+            }
+            (next, steps)
+        };
+        // A day's start S solves S = walk(day, S - wait): above it the walk
+        // gives less, below more (its slope is the chance no hand clears all
+        // day), between the mean pick less the first price and the best.
+        let (mut lo, mut hi) =
+            (sums.worth[0] - price(day[0]) - 1.0, sums.values[sums.values.len() - 1]);
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if walk(day, mid - wait, false).0 > mid {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+            if hi - lo <= 1e-12 * (1.0 + hi.abs()) {
+                break;
+            }
+        }
+        let after = 0.5 * (lo + hi) - wait;
+        let (_, later) = walk(day, after, false);
+        let (bar, today) = walk(costs.today, after, true);
+        Plan { bar, today, day: later, wait, days: true }
+    }
+    /// A run from scratch along `plan`: today's rerolls, then days that
+    /// repeat, so the rest is a geometric run of days.
+    fn follow(&self, plan: &Plan, sums: &Sums) -> Run {
+        // Down `steps` with `reach` of the chance still on: the gross, days,
+        // energy and hands added, and the chance left on at the end.
+        let pass = |steps: &[Step], mut reach: f64| {
+            let (mut gross, mut days, mut energy, mut hands) = (0.0, 0.0, 0.0, 0.0);
+            for &(cost, bar) in steps.iter().map_while(|s| s.as_ref()) {
+                let (p, g, d) = sums.kept(bar);
+                hands += reach;
+                energy += reach * cost;
+                gross += reach * g;
+                days += reach * d;
+                reach *= 1.0 - p;
+            }
+            (gross, days, energy, hands, reach)
+        };
+        let (mut gross, mut days, mut energy, mut hands, reach) = pass(&plan.today, 1.0);
+        let today = hands;
+        let mut empty = 0.0;
+        let (g, d, e, h, left) = pass(&plan.day, 1.0);
+        if reach > 0.0 {
+            if left < 1.0 {
+                let each = reach / (1.0 - left);
+                gross += each * g;
+                days += each * d;
+                energy += each * e;
+                hands += each * h;
+                if plan.days {
+                    empty = each;
+                }
+            } else {
+                hands = f64::INFINITY;
+                energy = f64::INFINITY;
+                if plan.days {
+                    empty = f64::INFINITY;
+                }
+            }
+        }
+        let waited = if plan.wait > 0.0 { plan.wait * empty } else { 0.0 };
+        Run {
+            value: gross - self.rate * days - energy - waited,
+            gross,
+            days,
+            energy,
+            hands,
+            today,
+            empty,
+        }
+    }
+    /// What a scouted Recruit adds to filling the slot by rerolling at
+    /// `costs` (see `run`): its hand is dealt from `scouted` (the same
+    /// setting and rate, more Management), the rerolls after it as usual,
+    /// and the energy is the same, E[max(Y, C)] - E[max(X, C)] with C the
+    /// first hand's bar. Without costs, a hand taken as dealt: the scouted
+    /// pick's mean over this one's.
+    pub fn scout(&self, scouted: &FreshSet, costs: Costs) -> f64 {
+        if costs.today.is_empty() && costs.day.is_none() {
+            let mean =
+                |set: &FreshSet| set.picks.iter().fold(0.0, |a, x| a + x.probability * x.value);
+            return mean(scouted) - mean(self);
+        }
+        let sums = Sums::new(&self.picks);
+        let plan = self.plan(costs, &sums);
+        let first = plan.today.iter().chain(&plan.day).find_map(|s| s.map(|(_, bar)| bar));
+        let bar = first.unwrap_or(plan.bar);
+        scouted.above(bar) - self.above(bar)
     }
     pub fn summary(&self) -> Summary {
         Summary {
@@ -1091,5 +1514,252 @@ impl FreshSet {
             average: self.average,
             coworkers: self.coworkers,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+    fn setting() -> Setting {
+        Setting { context: Context::default(), bonus: 0.2, happiness_loss: 0.0 }
+    }
+
+    #[test]
+    fn management_moves_candidates_from_common() {
+        let base = candidate_odds(0.0);
+        for (got, want) in base.iter().zip([0.55, 0.25, 0.13, 0.05, 0.02]) {
+            assert!(close(*got, want));
+        }
+        let ten = candidate_odds(10.0);
+        for (got, want) in ten.iter().zip([0.35, 0.35, 0.19, 0.08, 0.03]) {
+            assert!(close(*got, want));
+        }
+        // Common runs out; the rest still add up.
+        let most = candidate_odds(40.0);
+        assert_eq!(most[0], 0.0);
+        assert!(close(most.iter().sum(), 1.0));
+    }
+
+    #[test]
+    fn a_rarity_sets_the_stat_points_and_potential() {
+        let mut random = Mulberry32 { state: 3 };
+        for tier in &CFG.recruiting.tiers {
+            for _ in 0..2000 {
+                let stats = deal_stats(tier, &mut random);
+                let total: f64 = stats.iter().sum();
+                assert!(total >= tier.stat_points.min && total <= tier.stat_points.max);
+                assert!(stats.iter().all(|&s| s >= Hire::MIN_STAT && s <= Hire::MAX_STAT));
+            }
+        }
+        // A Legendary stat can go past 4.
+        let legendary = &CFG.recruiting.tiers[Rarity::Legendary as usize];
+        assert!((0..500).any(|_| deal_stats(legendary, &mut random)[0] > 4.0));
+        let rare = rarity_mix(Some(Rarity::Rare), 0.0);
+        assert!(close(average_stat(&rare), 3.5));
+        let odds = potential_odds(&rare);
+        assert!((5..=9).all(|k| close(odds[k], 0.2)));
+        assert!(close(odds.iter().sum(), 1.0));
+    }
+
+    #[test]
+    fn rare_and_up_roll_no_negative_trait() {
+        let tables = OwnTablesBuilder::new(&setting()).run();
+        for traits in &tables.traits {
+            assert!(traits.rows.iter().any(|row| row.negative));
+            for k in 0..1000 {
+                let roll = k as f64 / 1000.0;
+                assert!(!traits.roll(roll, false).negative);
+            }
+            assert!((0..1000).any(|k| traits.roll(k as f64 / 1000.0, true).negative));
+        }
+    }
+
+    fn typed(rarity: Option<Rarity>, potential: Option<f64>, code: Option<&str>) -> Candidate {
+        Candidate {
+            age: 25.0,
+            female: true,
+            wage_pp: None,
+            expectation: Some(1.0),
+            production: Some(4.0),
+            responsibility: Some(3.0),
+            luck: Some(3.0),
+            potential,
+            trait_code: code.map(Code::of),
+            trait_arg: None,
+            rarity,
+        }
+    }
+
+    #[test]
+    fn the_card_counts_its_trait_and_potential() {
+        let options = CandidateOptions {
+            context: Context::default(),
+            bonus: 0.2,
+            happiness_loss: 0.0,
+            alt: 0.1,
+        };
+        let seen = candidate_value(&typed(None, Some(7.0), Some("quickStudy")), &options);
+        assert_eq!(seen.spread.len(), 1);
+        assert!(close(seen.spread[0].value, seen.value));
+        // A Rare's trait left out is any trait but a negative one.
+        let rare = candidate_value(&typed(Some(Rarity::Rare), Some(7.0), None), &options);
+        let common = candidate_value(&typed(Some(Rarity::Common), Some(7.0), None), &options);
+        let rollable = |negatives: bool| {
+            TRAITS
+                .iter()
+                .filter(|t| {
+                    let r = t.rule();
+                    r.weight > 0
+                        && r.gender.is_none_or(|g| gender_name(g) == "female")
+                        && (negatives || !is_negative(**t))
+                })
+                .count()
+        };
+        assert_eq!(rare.spread.len(), rollable(false));
+        assert_eq!(common.spread.len(), rollable(true));
+        // Potential left out is the rarity's range.
+        let open = candidate_value(&typed(Some(Rarity::Rare), None, Some("quickStudy")), &options);
+        assert_eq!(open.spread.len(), 5);
+    }
+
+    fn hand_at(rate: Rate, alt: f64) -> FreshSet {
+        let setting = setting();
+        let group = SetGroup { setting: &setting, weight: 1.0, coworkers: Default::default() };
+        let options =
+            FreshSetOptions { alt, slots: 3, draws: 6000, seed: 1, rate, management: 0.0 };
+        fresh_set_of(vec![group], &options)
+    }
+
+    #[test]
+    fn the_bar_is_where_a_new_hand_pays_for_its_reroll() {
+        let set = hand_at(Rate::Slot, 0.5);
+        let (cheap, dear) = (set.bar_at(0.2), set.bar_at(2.0));
+        assert!((set.above(cheap) - 0.2).abs() < 1e-9);
+        assert!((set.above(dear) - 2.0).abs() < 1e-9);
+        assert!(cheap > dear);
+        // A cost past a whole hand's worth: below every pick, E[X] - cost.
+        let low = set.picks[0].value;
+        let mean = set.picks.iter().fold(0.0, |a, x| a + x.probability * x.value);
+        let huge = mean - low + 5.0;
+        assert!((set.bar_at(huge) - (mean - huge)).abs() < 1e-9);
+        // At one flat cost, the rerolls are one over the chance a hand clears.
+        let run = set.bar(Costs::flat(&[0.2]));
+        assert!(close(run.bar, cheap));
+        assert!((run.rerolls - 1.0 / set.beat(cheap)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rerolling_to_the_bar_raises_the_slots_rate() {
+        let alt = 0.5;
+        let one = hand_at(Rate::Slot, alt);
+        let reroll = hand_at(Rate::Reroll, alt);
+        assert!(reroll.rate > one.rate);
+        // At the slot's rerolling rate, the bar at `alt` is 0.
+        assert!(reroll.bar_at(alt).abs() < 1e-6);
+        assert!((reroll.above(0.0) - alt).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dearer_rerolls_lower_the_bar() {
+        let set = hand_at(Rate::Reroll, 0.5);
+        let flat = set.bar(Costs::flat(&[0.5]));
+        let rising = set.bar(Costs::flat(&[0.5, 0.5, 1.5, 3.0]));
+        assert!(rising.bar < flat.bar);
+        assert!(rising.rerolls < flat.rerolls);
+        // Dear from the first reroll on is the dear cost's bar.
+        let dear = set.bar(Costs::flat(&[3.0, 3.0]));
+        assert!(close(dear.bar, set.bar_at(3.0)));
+        // A cost list that stays flat matches one cost.
+        let same = set.bar(Costs::flat(&[0.5, 0.5, 0.5]));
+        assert!((same.bar - flat.bar).abs() < 1e-9);
+        assert!((same.rerolls - flat.rerolls).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_run_from_scratch_is_worth_the_bar() {
+        let set = hand_at(Rate::Reroll, 0.5);
+        for costs in [vec![0.5], vec![0.2, 0.5, 1.5, 3.0], vec![3.0]] {
+            let run = set.run(Costs::flat(&costs));
+            assert!((run.value - set.bar(Costs::flat(&costs)).bar).abs() < 1e-6, "{costs:?}");
+            assert!(run.hands >= 1.0 && run.energy >= costs[0] - 1e-12);
+        }
+        // At one flat cost: one hand over the chance a hand clears the bar.
+        let bar = set.bar_at(0.5);
+        let run = set.run(Costs::flat(&[0.5]));
+        assert!((run.hands - 1.0 / set.beat(bar)).abs() < 1e-6);
+        assert!((run.energy - 0.5 * run.hands).abs() < 1e-9);
+        // At the rerolling rate and `alt`, a run is worth 0 over the slot.
+        assert!(run.value.abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_scouted_hand_is_worth_more() {
+        let setting = setting();
+        let hand = |management: f64, rate: Rate| {
+            let group = SetGroup { setting: &setting, weight: 1.0, coworkers: Default::default() };
+            let options =
+                FreshSetOptions { alt: 0.1, slots: 3, draws: 6000, seed: 1, rate, management };
+            fresh_set_of(vec![group], &options)
+        };
+        let boost = CFG.recruiting.recruiter_boost_levels;
+        let plain = hand(0.0, Rate::Slot);
+        assert!(hand(boost, Rate::Slot).gross > plain.gross);
+        // A scout, at the plain hand's rate: worth most on a hand taken as
+        // dealt, less where rerolls are cheap and the bar high.
+        let scouted = hand(boost, Rate::Fixed(plain.rate));
+        let dealt = plain.scout(&scouted, Costs::flat(&[]));
+        let (dear, cheap) = (
+            plain.scout(&scouted, Costs::flat(&[40.0])),
+            plain.scout(&scouted, Costs::flat(&[10.0])),
+        );
+        assert!(dealt > dear && dear > cheap && cheap > 0.0, "{dealt} {dear} {cheap}");
+        assert_eq!(plain.scout(&plain, Costs::flat(&[0.1])), 0.0);
+    }
+
+    #[test]
+    fn a_run_over_days_waits_for_cheap_energy() {
+        // A slot-day near three rerolls' worth, as in the game.
+        let set = hand_at(Rate::Reroll, 20.0);
+        // Two spare rerolls a day, then trainings at 120.
+        let day = [20.0, 20.0, 120.0, 120.0, 120.0, 120.0, 120.0, 120.0];
+        let at_once = set.bar(Costs::flat(&day));
+        let days = Costs { today: &day, day: Some(&day) };
+        let over = set.bar(days);
+        // Waiting a day for tomorrow's spare energy beats the trainings.
+        assert!(over.bar > at_once.bar, "{} {}", over.bar, at_once.bar);
+        assert!(over.rerolls > at_once.rerolls);
+        assert!(over.empty > 0.0 && at_once.empty == 0.0);
+        let run = set.run(days);
+        assert!((run.value - over.bar).abs() < 1e-6, "{} {}", run.value, over.bar);
+        assert!(run.today <= 2.0 + 1e-9 && run.today < run.hands);
+        assert!((run.empty - over.empty).abs() < 1e-9);
+        // With nothing charged for the wait, every reroll is spare energy.
+        let free = hand_at(Rate::Fixed(0.0), 20.0);
+        let bar = free.bar(Costs { today: &day, day: Some(&day) }).bar;
+        assert!((bar - free.bar_at(20.0)).abs() < 1e-6, "{bar} {}", free.bar_at(20.0));
+    }
+
+    #[test]
+    fn a_day_at_one_price_only_charges_the_days_it_spills_into() {
+        let set = hand_at(Rate::Reroll, 40.0);
+        let flat = set.run(Costs::flat(&[40.0]));
+        let day = [40.0; 24];
+        let run = set.run(Costs { today: &day, day: Some(&day) });
+        // Rarely past a day: a little less, from the empty days alone.
+        assert!(
+            run.value <= flat.value + 1e-9 && run.value > flat.value - 5.0,
+            "{} {}",
+            run.value,
+            flat.value
+        );
+        assert!(run.empty > 0.0 && run.empty < 0.1, "{}", run.empty);
+        // Today's rerolls used up: the run starts tomorrow.
+        let late = set.run(Costs { today: &[], day: Some(&day) });
+        assert_eq!(late.today, 0.0);
+        assert!(late.empty >= 1.0 && late.value < run.value);
     }
 }

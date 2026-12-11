@@ -42,14 +42,21 @@ function priceSubject({ subjectId, cards, options }) {
 // row. The session is made at the first keep job of a generation, from the
 // card session's snapshot, and keeps each company's tables and coworker
 // grid for its later passes, which the page sends back to this worker.
-function keepCompany({ employees, alt, energyValue }) {
+// With `into` (a company), the job is instead what each employee is worth
+// kept where they are and moved into that company (a swap's two sides):
+// [{ id, here, there }], each { stay, days } or { reason }.
+function keepCompany({ employees, alt, energyValue, costs, day, into }) {
   try {
     keep ??= EmployeePlanner.keepSession(cardSnapshot);
+    if (into) {
+      const stay = (id, company) => { try { return keep.stayIn(id, company, alt); } catch (error) { return { reason: error.message || String(error) }; } };
+      return { valid: true, employees: employees.map(({ id, company }) => ({ id, here: stay(id, company), there: stay(id, into) })) };
+    }
     return { valid: true, employees: employees.map(({ id, trainingValue }) => {
       const retention = keep.retention(id);
       if (!retention.valid) return { retention };
       for (const _ of keep.prepare(id));
-      return { retention, row: keep.row(id, { alt, trainingValue, energyValue }) };
+      return { retention, row: keep.row(id, { alt, trainingValue, energyValue, costs, day }) };
     }) };
   } catch (error) { return { valid: false, reason: error.message || 'The keep step failed.' }; }
 }

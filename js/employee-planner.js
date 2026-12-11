@@ -64,8 +64,8 @@ const EmployeePlanner = (() => {
     if (!s.trainingQuota) notes.push('Trainer and coworker Luck add nothing through training, because nobody has potential left to train or you have no energy for training.');
     else notes.push('Trainer and coworker Luck use an estimate of what extra trainings are worth, at today\'s training values, with an equal share of each day\'s energy.');
     if (s.toolboxValue || s.trainingQuota) notes.push("Unchanged rosters keep the game's reported Luck and training allowance. A changed roster gets Lucky Charm, Jinx and Trainer effects at once. A Trainer gained from a card works at once in the game; how soon moves and the Luck traits take effect is not yet known.");
-    if (recruiter) notes.push("Recruiter counts one more candidate each time a seat opens in its company: a seat that is empty now, or a coworker's when they retire inside the horizon. A Recruiter who retires first adds nothing. It doesn't count rerolls or the next day's free candidates.");
-    if (s.companies.some(c => !c.recruitmentValues && s.employees.some(e => e.company === c.id && has(e, 'recruiter')))) notes.push('Recruiter adds nothing in a company the planner leaves out.');
+    if (recruiter) notes.push("Each Recruiter at work scouts one hand a day for any of your companies, rolled as if you had 5 more Management levels. It counts on the days a seat opens in one of your planned companies while they work: a seat that is empty now, or an employee's when they retire inside the horizon. One Recruit a day per Recruiter is scouted, in the companies where rarer candidates are worth most; the Recruit still costs its energy. Rerolls are priced at what 10 energy earns on self-work.");
+    if (s.companies.some(c => c.scoutValue == null && s.employees.some(e => e.company === c.id && has(e, 'recruiter')))) notes.push('Recruiter adds nothing in a company the planner leaves out.');
     if (s.employees.some(e => has(e, 'anchor'))) notes.push("This counts Anchor's output penalty but not its protection against quitting.");
     return notes;
   }
@@ -130,7 +130,7 @@ const EmployeePlanner = (() => {
     const baseline = rows(kept), without = rows(left);
     const members = s.employees.filter(x => x.company === company.id);
     return { valid: true, value, own, coworkers: value - own, warnings: [...new Set([...riskWarnings(s, baseline, h), ...riskWarnings(s, without, h)])], coverage: coverage(s),
-      unpriced: [...new Set(members.flatMap(e => e.traits.filter(t => EC.TRAIT[t.code]?.unpriced && !(t.code === 'trainer' && s.trainingQuota) && !(t.code === 'recruiter' && company.recruitmentValues)).map(t => t.code)))] };
+      unpriced: [...new Set(members.flatMap(e => e.traits.filter(t => EC.TRAIT[t.code]?.unpriced && !(t.code === 'trainer' && s.trainingQuota) && !(t.code === 'recruiter' && company.scoutValue != null)).map(t => t.code)))] };
   }
   // Compare the same company's complete career with and without one employee
   // (pricing::Retention).
@@ -150,18 +150,29 @@ const EmployeePlanner = (() => {
   //   retention(id)   retentionSession's price
   //   prepare(id)     a generator: builds what row(id) reads, a step at a time
   //   row(id, feed)   keeping them against a fresh hire in their slot, in PP;
-  //                   feed { alt, trainingValue, energyValue }; its
+  //                   feed { alt, trainingValue, energyValue, costs, day }
+  //                   (costs and day: EmployeeCore.freshSetValue's run
+  //                   costs, today's list and a whole day's); its
   //                   coworkers by name: leave.retires (who retires the
   //                   day before firing them later pays) and harm
   //                   [{ name, trait }] (the traits they hold back)
   // and in a company (by id), with all its employees or all but `without`:
-  //   freshSet(company, { alt, slots, without })  { best, gross, days, rate,
-  //                   average, coworkers, beat(bar) }
+  //   freshSet(company, { alt, slots, rate, without })  { best, gross,
+  //                   days, rate, average, coworkers, beat(bar), bar(costs),
+  //                   run(costs) }
+  //                   (EmployeeCore.freshSetValue's; rate 'slot' or 'reroll')
+  //   scout(company, { alt, costs, without })  what a Recruiter's scouted
+  //                   Recruit adds to filling a slot there, rerolling at
+  //                   `costs` to the bar, in PP
   //   impact(company, newcomer, without)  what a newcomer { nationality,
-  //                   gender, production, wage } does to the coworkers'
-  //                   traits: { value, notes: [{ name, trait }] }
-  //   candidate(company, newcomer, cand, alt)  a typed candidate who is the
-  //                   newcomer (candidateValue's, with `place`)
+  //                   gender, production, luck, wage } does to the coworkers'
+  //                   traits: { value, notes: [{ id, name, trait, value }] },
+  //                   each note the change in that trait's value, in PP
+  //   stayIn(id, company, alt)  what keeping employee `id` is worth in
+  //                   `company`, theirs or one they'd move to: { stay, days }
+  //                   (a keep row's stay, trainings at the model's value)
+  //   candidate(company, newcomer, cand, alt, without)  a typed candidate
+  //                   who is the newcomer (candidateValue's, with `place`)
   function keepSession(snapshot) {
     const { s, h } = decoded(snapshot, h => exclusions(snapshot, h));
     let session;
@@ -179,18 +190,25 @@ const EmployeePlanner = (() => {
       const i = place.get(id);
       while (!session.prepare(i)) yield;
     }
-    function freshSet(company, { alt, slots, without = null } = {}) {
-      const set = session.freshSet(roster(company, without), { alt, slots });
+    function freshSet(company, { alt, slots, rate, without = null } = {}) {
+      const set = session.freshSet(roster(company, without), { alt, slots, rate });
       const out = set.summary();
       out.beat = bar => set.beat(bar);
+      out.bar = costs => set.bar(...EC.rerollCosts(costs));
+      out.run = costs => set.run(...EC.rerollCosts(costs));
       return out;
     }
+    const scout = (company, { alt = 0, costs, without = null } = {}) => session.scout(roster(company, without), alt, ...EC.rerollCosts(costs));
     function impact(company, newcomer, without = null) {
       const { value, notes } = session.impact(roster(company, without), newcomer);
-      return { value, notes: notes.map(n => ({ name: s.employees[n.employee].name, trait: n.trait })) };
+      return { value, notes: notes.map(n => ({ id: s.employees[n.employee].id, name: s.employees[n.employee].name, trait: n.trait, value: n.value })) };
     }
-    function candidate(company, newcomer, cand, alt) {
-      const { value, place: where } = session.candidate(roster(company), newcomer, cand, { alt });
+    function stayIn(id, company, alt = 0) {
+      if (!place.has(id) || !companyPlace.has(company)) throw Error('Employee or company is not in this workforce.');
+      return session.stayIn(place.get(id), companyPlace.get(company), alt);
+    }
+    function candidate(company, newcomer, cand, alt, without = null) {
+      const { value, place: where } = session.candidate(roster(company, without), newcomer, cand, { alt });
       return { ...value, place: where };
     }
     function model(id, options) {
@@ -202,7 +220,7 @@ const EmployeePlanner = (() => {
       const name = i => i == null ? null : s.employees[i].name;
       return { ...r, leave: r.leave ? { ...r.leave, retires: name(r.leave.retires) } : null, harm: r.harm.map(x => ({ name: name(x.employee), trait: x.trait })) };
     }
-    return { model, retention, prepare, row, freshSet, impact, candidate,
+    return { model, retention, prepare, row, freshSet, scout, impact, candidate, stayIn,
       free: () => { session.free(); h.free(); } };
   }
 
@@ -573,6 +591,12 @@ const EmployeePlanner = (() => {
   // a new tenure, and a roster that changes drops the game's reported Luck
   // and training allowance, which held for the old one. Product switches
   // are not applied: the company keeps its good.
+  // The team's scouted Recruits (the module's `scouting`), once per snapshot.
+  const scoutings = new WeakMap();
+  function scoutingOf(snapshot) {
+    if (!scoutings.has(snapshot)) scoutings.set(snapshot, decoded(snapshot, h => api().scouting(h)) ?? null);
+    return scoutings.get(snapshot);
+  }
   function careerOptions(snapshot, subjectId, hand, { seed = 1729, start = 0, count = 64, energyValue = 0, arrangement = null } = {}) {
     const placed = arrangement && new Map(arrangement.map(a => [a.employee, a]));
     const companyOf = e => placed?.get(e.id)?.company ?? e.company;
@@ -599,7 +623,10 @@ const EmployeePlanner = (() => {
       tools = snapshot.tools.filter(t => ids.has(t.holder) || roster.some(e => e.equipped?.id === t.id));
     }
     const subject = roster.find(e => e.id === subjectId);
-    const local = { ...snapshot, days: 1, companies: [company], employees: roster, tools };
+    // The team's scouted Recruits come from every company: the subject's
+    // own company carries the table.
+    const scouting = company.scoutValue != null ? scoutingOf(snapshot) : null;
+    const local = { ...snapshot, days: 1, companies: [company], employees: roster, tools, ...(scouting ? { scouting } : {}) };
     const employee = { ...subject, trainingBaseLuck: subject.luck, elapsed: 0 };
     const horizon = EC.workingDays(subject);
     const career = decoded(local, h => {

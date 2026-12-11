@@ -28,7 +28,7 @@ use crate::check;
 use crate::model::{Card, Code, Context, Energy, Kind, ProductionEvent, RulesEmployee, Situation};
 use crate::planner::{Env, Plan};
 use crate::project::{
-    self, CompanyRecord, DirectProjector, EmployeeRecord, HeldMember, TimedEvent, Tool,
+    self, CompanyRecord, DirectProjector, EmployeeRecord, HeldMember, Scouting, TimedEvent, Tool,
     TrainingRow, TraitRecord, flag::RECRUITER,
 };
 use crate::rules::{self, FieldChange, Memo, Outcome, OutcomeTrait, Pool, Price};
@@ -627,10 +627,10 @@ pub struct Model {
     pp_value: f64,
     /// A toolbox's value, in PP (the projector's is in money).
     toolbox: f64,
-    /// What one set of candidates is worth with 0 to 3 Recruiters at work,
-    /// in PP, when the company's hiring is valued (the projector's company
-    /// carries none: the career counts the seats itself).
-    recruitment: Option<[f64; 4]>,
+    /// The team's scouted Recruits, when the company's hiring is valued
+    /// (empty in a disabled company, where nobody works; the projector's
+    /// company carries none: the career counts the subject's scouts itself).
+    scouting: Option<Rc<Scouting>>,
     pub horizon: f64,
     energy: Energy,
     /// The company's management, for the rarity odds.
@@ -678,11 +678,11 @@ impl Model {
         let company_place = snapshot.first_company(e.record.company);
         let mut company = company_place
             .map_or_else(CompanyRecord::default, |c| snapshot.companies[c].record.clone());
-        // A disabled company hires nobody.
-        let recruitment = company
-            .recruitment
+        // In a disabled company a Recruiter doesn't work, so scouts nothing.
+        let scouting = company
+            .scouting
             .take()
-            .map(|values| if company.disabled { [0.0; 4] } else { values.map(|v| v / pp_value) });
+            .map(|table| if company.disabled { Rc::new(Scouting::default()) } else { table });
         let company_id = company_place.map(|c| snapshot.companies[c].record.id);
         let roster: Vec<usize> = (0..snapshot.employees.len())
             .filter(|&x| Some(snapshot.employees[x].record.company) == company_id)
@@ -716,7 +716,7 @@ impl Model {
         let mut model = Model {
             pp_value,
             toolbox: toolbox_value / pp_value,
-            recruitment,
+            scouting,
             horizon,
             energy,
             management,
@@ -875,53 +875,31 @@ impl Model {
         value
     }
 
-    /// When the company's seats open, in days from the career's start, with
-    /// the subject as in `state`. The subject's own seat is left out: it
-    /// opens as the career ends.
-    fn openings(&self, state: &State) -> impl Iterator<Item = f64> + '_ {
-        let lone_machinist =
-            self.peers.is_empty() && has_trait(&state.record, Trait::TalksToMachines);
-        let coworkers = self.peers.iter().map(|peer| project::working_days(&peer.record));
-        let capacity = self.projector.company().capacity - 1.0;
-        project::seat_openings(capacity, coworkers, None, lone_machinist)
-    }
-    /// The coworkers who hold Recruiter and are still at work on day `at`.
-    fn recruiters_at(&self, at: f64) -> usize {
-        let recruiter = |peer: &&Peer| {
-            peer.record.flags & RECRUITER != 0 && project::working_days(&peer.record) > at
-        };
-        self.peers.iter().filter(recruiter).count()
-    }
     /// When the subject as in `state` retires, in days from the career's
     /// start: past the horizon by the days Health kicks add.
     fn retires(state: &State) -> f64 {
         state.elapsed + project::working_days(&state.record)
     }
-    /// What the company's Recruiters add over the seats that open from day
-    /// `from` and before day `to`, in PP, with the subject as in `state`.
-    /// Steps that follow one another count each seat once. Past the horizon
-    /// (days a Health kick adds) only the subject's own candidate counts:
-    /// the coworkers' Recruiters find theirs whatever the subject takes.
+    /// What the subject's scouts add over the team's other Recruiters from
+    /// day `from` and before day `to`, in PP, with the subject as in
+    /// `state`: nothing without Recruiter. Steps that follow one another
+    /// count each day once. They scout until they retire, past the horizon
+    /// by a Health kick's days.
     fn recruiting(&self, state: &State, from: f64, to: f64) -> f64 {
-        let Some(values) = self.recruitment else { return 0.0 };
-        let own = state.record.flags & RECRUITER != 0;
-        let retires = Self::retires(state);
-        self.openings(state).filter(|&at| from <= at && at < to).fold(0.0, |sum, at| {
-            let others = self.recruiters_at(at);
-            let count = others + usize::from(own && retires > at);
-            let fewer = if at < self.horizon { 0 } else { others };
-            sum + project::recruiter_gain(&values, count, fewer)
-        })
+        if state.record.flags & RECRUITER == 0 {
+            return 0.0;
+        }
+        let Some(scouting) = self.scouting.as_deref() else { return 0.0 };
+        scouting.recruiter_value(state.record.id, from, to, Self::retires(state)) / self.pp_value
     }
     /// What Recruiter adds for the subject from the state's day until they
     /// retire, in PP, as the keep step counts it on day 0. None when the
     /// company's hiring isn't valued.
     fn recruiter_value(&self, state: &State) -> Option<f64> {
-        let values = self.recruitment?;
-        let others = |at: f64| self.recruiters_at(at);
-        let openings = self.openings(state);
-        let (from, until) = (state.elapsed, Self::retires(state));
-        Some(project::recruiter_value(&values, openings, from, until, others))
+        let scouting = self.scouting.as_deref()?;
+        let until = Self::retires(state);
+        let value = scouting.recruiter_value(state.record.id, state.elapsed, f64::INFINITY, until);
+        Some(value / self.pp_value)
     }
     /// What the Recruiter trait the state holds is worth from its day on;
     /// 0 without it.

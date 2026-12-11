@@ -771,7 +771,7 @@ const DashboardTool = (() => {
       sub: `${iconHtml(s.selfWork.itemCode)}${s.selfWork.energy} energy, so the bar isn't full at 00:00 UTC` }) : '';
     const spendRow = a => {
       const value = a.perDay != null ? perDay(a.perDay) : `≈ ${a.pp < 0 ? '−' : '+'}${Math.abs(a.pp).toFixed(1)}<small> PP</small>`;
-      return (a.kind === 'hire' ? row({ icon: '➕', what: `Hire into ${b(a.company)}`, sub: `${iconHtml(a.itemCode)}${escapeHtml(a.detail)}`, value, q: '&tab=hire' })
+      return (a.kind === 'hire' ? row({ icon: '➕', what: `Recruit in ${b(a.company)}`, sub: `${iconHtml(a.itemCode)}${escapeHtml(a.detail)}`, value, q: '&tab=hire' })
         : a.kind === 'train' ? row({ icon: '🎓', what: `Train ${b(a.name)}`, sub: `${at(a)} · ${escapeHtml(a.detail)}`, value, q: `&tab=train&emp=${encodeURIComponent(a.emp)}` })
         : row({ icon: '🔁', what: `Replace ${b(a.name)}`, sub: `${at(a)} · ${escapeHtml(a.detail)}`, value, q: `&tab=keep&emp=${encodeURIComponent(a.emp)}` }));
     };

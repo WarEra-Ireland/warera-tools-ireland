@@ -59,7 +59,7 @@ const EMPLOYEE_TRAIT_TEXT = {
   gambler: { name: 'Gambler', when: '+3 Luck, −15% output' },
   luckyCharm: { name: 'Lucky Charm', when: 'coworkers +3 Luck' },
   jinx: { name: 'Jinx', when: 'coworkers −2 Luck' },
-  recruiter: { name: 'Recruiter', when: '+1 candidate slot', note: 'hiring in a company that is not planned cannot be valued' },
+  recruiter: { name: 'Recruiter', when: 'scouts 1 hand a day', note: 'hiring in a company that is not planned cannot be valued' },
   trainer: { name: 'Trainer', when: 'coworkers +2 trainings a day', note: 'additional coworker training requires a roster and energy budget' },
 };
 

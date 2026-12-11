@@ -209,7 +209,7 @@ impl Roster {
     pub fn new(s: &Snapshot) -> Roster {
         let company_count = s.companies.len();
         let mut idle_traits = TraitSet::EMPTY;
-        if !s.companies.iter().any(|c| c.record.recruitment.is_some()) {
+        if !s.companies.iter().any(|c| c.record.scouting.is_some()) {
             idle_traits = idle_traits.with(Trait::Recruiter);
         }
         if s.training_quota <= 1.0 {
@@ -321,7 +321,6 @@ impl Roster {
         company: usize,
         members: &[LayoutMember],
         gap: Option<Gap>,
-        vacated: Option<f64>,
     ) -> &'p Projected {
         if projector.company != Some(company) {
             projector.calls.call.company = self.companies[company].clone();
@@ -333,7 +332,6 @@ impl Roster {
         call.management = self.management;
         call.toolbox_value = self.toolbox_value;
         call.current_size = self.current_size[company];
-        call.vacated = vacated;
         call.members.clear();
         call.segments.clear();
         for (k, member) in members.iter().enumerate() {
@@ -759,7 +757,7 @@ impl CardSession {
             .filter_map(|&id| crate::traits::TRAITS.get(id as usize))
             .fold(TraitSet::EMPTY, |set, &t| set.with(t));
         let planned_recruitment =
-            roster.planned.iter().any(|&c| roster.companies[c].recruitment.is_some());
+            roster.planned.iter().any(|&c| roster.companies[c].scouting.is_some());
         let projection_end = roster.projection_hours.unwrap_or(roster.timeline_end);
         CardSession {
             roster,
@@ -1257,7 +1255,6 @@ impl Pricer<'_> {
                 group.company,
                 &group.members,
                 gap,
-                None,
             );
             let people = &self.roster().people;
             Rc::new(projection_of(
@@ -1895,12 +1892,7 @@ impl Retention {
                 line,
             })
             .collect();
-        // Without the employee their seat is still theirs, so it opens
-        // when they retire: the company is compared with and without them,
-        // not with a hire in their place.
-        let vacated = (!members.iter().any(|m| m.employee == employee))
-            .then(|| working_days(&roster.people[employee]));
-        let projected = roster.project(&mut self.projector, end, company, &members, None, vacated);
+        let projected = roster.project(&mut self.projector, end, company, &members, None);
         let projection = projection_of(
             projected,
             members.iter().map(|m| {
@@ -1921,6 +1913,26 @@ impl Retention {
         Ok(Rc::new(Timed { projection, daily: projected.daily.clone(), credits }))
     }
 
+    /// The hours a projection of `members` covers: until the last of them
+    /// retires, at most 47 days (the snapshot's horizon when it sets one),
+    /// and the tool timelines' end.
+    fn horizon(&self, members: &[MemberTool]) -> (f64, f64) {
+        let days = members
+            .iter()
+            .map(|member| working_days(&self.roster.people[member.employee]).ceil())
+            .fold(1.0, f64::max)
+            .min(47.0);
+        (self.roster.projection_hours.unwrap_or(days * 24.0), days * 24.0)
+    }
+
+    /// The members of `company`, each with the tool they hold.
+    fn members(&self, company: usize) -> Vec<MemberTool> {
+        (0..self.roster.len())
+            .filter(|&x| self.roster.company_of[x] == Some(company))
+            .map(|x| MemberTool { employee: x, tool: self.roster.equipped[x] })
+            .collect()
+    }
+
     /// `price(id)` for an employee whose company is planned.
     pub fn price(&mut self, employee: usize) -> Result<Kept, Fail> {
         if !self.roster.numbers_known {
@@ -1929,17 +1941,8 @@ impl Retention {
         let Some(company) = self.roster.company_of[employee] else {
             return Err(Fail::NotPlanned);
         };
-        let members: Vec<MemberTool> = (0..self.roster.len())
-            .filter(|&x| self.roster.company_of[x] == Some(company))
-            .map(|x| MemberTool { employee: x, tool: self.roster.equipped[x] })
-            .collect();
-        let days = members
-            .iter()
-            .map(|member| working_days(&self.roster.people[member.employee]).ceil())
-            .fold(1.0, f64::max)
-            .min(47.0);
-        let (end, timeline_end) =
-            (self.roster.projection_hours.unwrap_or(days * 24.0), days * 24.0);
+        let members = self.members(company);
+        let (end, timeline_end) = self.horizon(&members);
         let baseline = match self.baselines.get(&company) {
             Some(b) => b.clone(),
             None => {
@@ -1951,25 +1954,52 @@ impl Retention {
         let rest: Vec<MemberTool> =
             members.iter().copied().filter(|m| m.employee != employee).collect();
         let without = self.project(company, end, timeline_end, employee, &rest)?;
-        let mut by_day: Vec<f64> =
-            baseline.daily.iter().zip(&without.daily).map(|(a, b)| a - b).collect();
-        for &(x, day, v) in &baseline.credits {
-            if x == employee {
-                by_day[day] -= v;
-            }
-        }
-        let (baseline, without) = (&baseline.projection, &without.projection);
-        let row = baseline.rows.iter().find(|r| r.employee == employee);
-        let own = row.map_or(0.0, |r| r.value) - row.map_or(0.0, |r| r.training);
-        let value = baseline.value - without.value - row.map_or(0.0, |r| r.training);
-        let rows = |p: &Projection| -> Vec<MemberHappiness> {
-            p.rows
-                .iter()
-                .map(|r| MemberHappiness { employee: r.employee, min_happiness: r.min_happiness })
-                .collect()
-        };
-        Ok(Kept { value, own, with: rows(baseline), without: rows(without), by_day })
+        Ok(kept(employee, &baseline, &without))
     }
+
+    /// `price(id)` as if employee `employee` worked in `company`, another
+    /// planned company, with its members and their own tool: that company
+    /// with them less without them, their seat there held for them until
+    /// they retire. A move's effects (tenure from 0, Creature of Habit) count.
+    pub fn moved(&mut self, employee: usize, company: usize) -> Result<Kept, Fail> {
+        if !self.roster.numbers_known {
+            return Err(Fail::UnknownNumbers);
+        }
+        let from = self.roster.company_of[employee];
+        if from.is_none() || !self.roster.planned.contains(&company) || from == Some(company) {
+            return Err(Fail::NotPlanned);
+        }
+        let rest = self.members(company);
+        let mut members = rest.clone();
+        members.push(MemberTool { employee, tool: self.roster.equipped[employee] });
+        let (end, timeline_end) = self.horizon(&members);
+        let with = self.project(company, end, timeline_end, employee, &members)?;
+        let without = self.project(company, end, timeline_end, employee, &rest)?;
+        Ok(kept(employee, &with, &without))
+    }
+}
+
+/// Employee `employee`'s retention price from their company's projections
+/// with them (`baseline`) and without them.
+fn kept(employee: usize, baseline: &Timed, without: &Timed) -> Kept {
+    let mut by_day: Vec<f64> =
+        baseline.daily.iter().zip(&without.daily).map(|(a, b)| a - b).collect();
+    for &(x, day, v) in &baseline.credits {
+        if x == employee {
+            by_day[day] -= v;
+        }
+    }
+    let (baseline, without) = (&baseline.projection, &without.projection);
+    let row = baseline.rows.iter().find(|r| r.employee == employee);
+    let own = row.map_or(0.0, |r| r.value) - row.map_or(0.0, |r| r.training);
+    let value = baseline.value - without.value - row.map_or(0.0, |r| r.training);
+    let rows = |p: &Projection| -> Vec<MemberHappiness> {
+        p.rows
+            .iter()
+            .map(|r| MemberHappiness { employee: r.employee, min_happiness: r.min_happiness })
+            .collect()
+    };
+    Kept { value, own, with: rows(baseline), without: rows(without), by_day }
 }
 
 #[cfg(test)]
