@@ -1069,14 +1069,18 @@ impl Workspace {
     /// `instant`: every working member's row at `hour`, into `rows` and
     /// `profit_terms`.
     fn instant(&mut self, view: &View, hour: f64) {
-        let call = view.call;
-        let co = &call.company;
         self.roster.clear();
-        for i in 0..call.members.len() {
+        for i in 0..view.call.members.len() {
             if hour < working_days(view.employee(i)) * 24.0 {
                 self.roster.push(i);
             }
         }
+        self.score_roster(view, hour);
+    }
+
+    fn score_roster(&mut self, view: &View, hour: f64) {
+        let call = view.call;
+        let co = &call.company;
         if !self.scenes_valid || self.scene_roster != self.roster {
             while self.scenes.len() < call.members.len() {
                 self.scenes.push(Scene::default());
@@ -1675,6 +1679,16 @@ impl CallProjector {
         self.workspace.project(&view);
         &self.workspace.result
     }
+    /// The game still applies coworker traits until a retiring employee
+    /// leaves the roster, even when they have no more shifts to project.
+    pub fn observed_rows(&mut self, snapshot: &[EmployeeRecord]) -> &[Row] {
+        self.workspace.scenes_valid = false;
+        self.workspace.roster.clear();
+        self.workspace.roster.extend(0..self.call.members.len());
+        self.workspace.score_roster(&View { call: &self.call, snapshot, held: &[] }, 0.0);
+        &self.workspace.rows
+    }
+
     /// `instant` at `hour` over the call: a row per member working then.
     pub fn rows(&mut self, snapshot: &[EmployeeRecord], held: &[HeldMember], hour: f64) -> &[Row] {
         self.workspace.scenes_valid = false;

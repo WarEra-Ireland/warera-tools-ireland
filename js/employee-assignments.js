@@ -24,9 +24,10 @@ const EmployeeAssignments = (() => {
     ['Anvilbreaker', 'epic'], ['Molten Maul', 'legendary'], ['Starforge Hammer', 'mythic']];
   const toolTier = code => { const n = Number(/^[a-z]+([1-6])$/i.exec(code || '')?.[1]); return EM.toolTypeOfCode(code) && n ? n : null; };
   // A tool's name from its tier ("Forge Hammer"), or `plain` without one;
-  // its label adds the bonus as plain text: "Forge Hammer +15%".
+  // its label adds the bonus as plain text, then what toolNames adds, the
+  // capacity left and a holder: "Forge Hammer +15% · 68.2% left · spare".
   const tierName = (t, plain = 'Hammer') => TOOL_TIERS[t.tier - 1]?.[0] || plain;
-  const toolLabel = t => `${tierName(t)} +${Math.round(Number(t.bonus) || 0)}%`;
+  const toolLabel = t => [`${tierName(t)} +${Math.round(Number(t.bonus) || 0)}%`, t.life, t.owner].filter(Boolean).join(' · ');
   // 'career' values changes until the last planned employee retires.
   const HORIZONS = ['career', '30', '14', '7'];
   // Trainings a day's energy pays for, at 10 energy each: what the bar
@@ -44,6 +45,26 @@ const EmployeeAssignments = (() => {
   const toHours = pct => String(pct ?? '').trim() === '' ? '' : String(Number(pct) * TOOL_HOURS / 100);
   const toPct = hours => String(hours ?? '').trim() === '' ? '' : String(Math.round(Number(hours) / TOOL_HOURS * 1e4) / 100);
   const ITEM_ID = /^[\w-]{1,64}$/;
+  /* Names a snapshot's tools the way the game tells them apart: the tier and
+   * bonus, then the capacity left as the game shows it, a percentage
+   * ("68.2% left"). Where two tools would still read the same, the holder
+   * follows ("held by Aoife", or "spare"). Returns (t, self) => the tool with
+   * `tier`, `hours`, `life` and `owner` for toolLabel and toolHtml; t needs
+   * only its snapshot id, and `self`, the employee the text is about, needs
+   * no holder for their own tool. `later`: the text is about a handoff to
+   * come, by when the tool has less left, so its capacity reads "left now". */
+  function toolNames(snapshot, tiers = new Map()) {
+    const full = t => { const s = snapshot.tools.find(x => x.id === t.id); return { ...s, ...t, tier: t.tier ?? tiers.get(t.id), hours: t.hours ?? s?.hours }; };
+    const life = t => t.hours != null && Number.isFinite(Number(t.hours)) ? `${toPct(Math.max(0, Number(t.hours)))}% left` : null;
+    const key = t => [t.tier, Math.round(Number(t.bonus) || 0), life(t)].join('|');
+    const count = new Map();
+    for (const t of snapshot.tools) { const k = key(full(t)); count.set(k, (count.get(k) || 0) + 1); }
+    return (t, self, later = false) => {
+      const f = full(t), holder = f.holder && snapshot.employees.find(e => e.id === f.holder);
+      const owner = count.get(key(f)) > 1 && !(self && f.holder === self) ? holder ? `held by ${holder.name}` : f.holder ? null : 'spare' : null;
+      return { ...f, life: life(f) && later ? `${life(f)} now` : life(f), owner };
+    };
+  }
   // seenEquipped: by game item ID, each tool's capacity when last seen
   // equipped, which it keeps once unequipped. gone: spares marked as no longer
   // owned, for losses the transaction log does not show.
@@ -376,7 +397,7 @@ const EmployeeAssignments = (() => {
   const toolIcon = t => `<img class="tr-asg-icon" src="images/tool${TOOL_TIERS[t.tier - 1] ? t.tier : 1}.webp" alt="" aria-hidden="true">`;
   // The name in its rarity's colour, as HTML, and with the bonus after it.
   const toolName = t => { const [name, rarity] = TOOL_TIERS[t.tier - 1] || ['Hammer', '']; return `<span class="tr-tool-name"${rarity ? ` data-rarity="${rarity}"` : ''}>${esc(name)}</span>`; };
-  const toolHtml = t => `${toolName(t)} +${esc(num(Number(t.bonus) || 0, 0))}%`;
+  const toolHtml = t => `${toolName(t)} +${esc(num(Number(t.bonus) || 0, 0))}%${[t.life, t.owner].filter(Boolean).map(x => ` · ${esc(x)}`).join('')}`;
 
   /* Break-even margin ratio of a move or swap from product `up`'s company to
    * `down`'s or back. Gain is linear in margins:
@@ -517,7 +538,9 @@ const EmployeeAssignments = (() => {
     const changed = result.arrangement.filter(a => a.company !== emp(a.employee).company || a.tool !== (emp(a.employee).equipped?.id || null));
     const changedIds = new Set(changed.map(a => a.employee));
     const moved = changed.filter(a => a.company !== emp(a.employee).company);
-    const delta = id => row(proposed, id).value - row(baseline, id).value;
+    // A retiring employee can still hold a tool or be listed on a switch,
+    // but has no projected row in either arrangement.
+    const delta = id => (row(proposed, id)?.value ?? 0) - (row(baseline, id)?.value ?? 0);
     const newTool = id => { const a = final.get(id); return a.tool && a.tool !== (emp(id).equipped?.id || null) ? tool(a.tool) : null; };
     const items = planCards(result, snapshot);
     const valueOf = item => item.people.reduce((v, id) => v + delta(id), 0) + item.heldFor.reduce((v, x) => v + delta(x.employee), 0) - (item.cost || 0);
@@ -535,13 +558,14 @@ const EmployeeAssignments = (() => {
    * (toolTiers) names the tools by tier. */
   function planBrief(result, snapshot, { horizon, cancelled = false, companyName = () => null, productName = code => code, tiers = new Map() } = {}, view = planView(result, snapshot)) {
     const { emp, switchTo, co, tool, changed, moved, newTool, items, valueOf } = view;
+    const names = toolNames(snapshot, tiers);
     const brief = p => {
       const name = id => emp(id).name, coText = id => companyName(id) || co(id).name;
       if (p.kind === 'switch') return { kind: 'switch', who: coText(p.company), to: productName(p.to), product: p.to };
       if (p.kind === 'swap') return { kind: 'swap', who: p.employees.map(name).join(' and ') };
       if (p.kind === 'move') return { kind: 'move', who: name(p.employees[0]), to: coText(p.to), product: co(p.to).product };
       const id = p.people[0], t = newTool(id) || emp(id).equipped;
-      return { kind: newTool(id) ? 'give' : 'remove', who: name(id), tool: t ? toolLabel({ ...t, tier: tiers.get(t.id) }) : null };
+      return { kind: newTool(id) ? 'give' : 'remove', who: name(id), tool: t ? toolLabel(names(t, id)) : null };
     };
     return { coverage: result.coverage, warnings: result.warnings, excluded: result.excluded, gain: result.gain, days: snapshot.days, horizon, changes: changed.length + switchTo.size, cancelled,
       steps: items.map(item => ({ value: valueOf(item), parts: (item.parts || [item]).map(brief) })),
@@ -554,6 +578,7 @@ const EmployeeAssignments = (() => {
 
   // Short reason tags for an employee's change.
   function reasons(e, from, to, before, after, productName) {
+    if (!before && !after && EC.workingDays(e) === 0) return [{ text: 'No working days left' }];
     const out = [], moved = from.id !== to.id, raw = c => c.type === 'raw';
     const tag = (tone, text, hint = '') => out.push({ tone, text, hint });
     for (const [code, onRaw] of [['craftsman', false], ['laborer', true]]) {
@@ -612,7 +637,8 @@ const EmployeeAssignments = (() => {
   // cancelled, steps, moves, tools } (steps: each recommended step in brief,
   // [{ value, parts: [{ kind, who, to, product, tool }] }]; tools: the
   // registered tools it gives out), or null when there is none (inputs changed, or it failed).
-  function mount(root, { getTeam, getMarket, productName = code => code, productIcon = code => esc(productName(code)), companyName = () => null, companyLink = () => null, onResult = () => {}, onSettings = () => {} }) {
+  // A finished result also passes the overview cards and line-up changes as a second argument.
+  function mount(root, { getTeam, getMarket, productName = code => code, productIcon = code => esc(productName(code)), companyName = () => null, companyLink = () => null, employeeLink = e => esc(e.name), onResult = () => {}, onSettings = () => {} }) {
     let account = null, settings = defaults(), notices = [], worker = null, helper = null, runId = 0, best = null, running = null, chartData = null;
     let draft = null;
     const key = () => `tr-assignments-v1:${account}`;
@@ -923,9 +949,10 @@ const EmployeeAssignments = (() => {
       const coName = id => companyLink(id) || esc(companyName(id) || co(id).name);
       const place = id => `<span class="tr-asg-place">${productIcon(co(id).product)}${coName(id)}</span>`;
       const tiers = toolTiers(getTeam(), settings), tiered = t => ({ ...t, tier: tiers.get(t.id) });
-      const toolText = t => toolHtml(tiered(t));
+      // `self`: the employee the text is about (toolNames).
+      const names = toolNames(snapshot, tiers), toolText = (t, self, later) => toolHtml(names(t, self, later));
       const toolPic = t => toolIcon(tiered(t));
-      const toolLife = t => `${num(t.hours, 0)} h of use`;
+      const workDays = t => `about ${plural(Math.max(1, Math.round(t.hours / 24)), 'working day')}`;
 
       /* One card per move or swap, with the tool changes that go with it;
        * other tool-only changes follow. The card shows what to do in the game:
@@ -948,7 +975,7 @@ const EmployeeAssignments = (() => {
         const e = emp(id), to = final.get(id).company, t = newTool(id);
         const where = to !== e.company ? `${place(e.company)}<span class="tr-muted">→</span>${place(to)}` : `in ${place(to)}`;
         const keep = held.get(e.equipped?.id), until = keep && ` · keep it for ${esc(emp(keep.employee).name)}`;
-        const tl = t ? `· give ${toolPic(t)}<b>${toolText(t)}</b>` : removes(id) ? `· remove ${toolPic(e.equipped)}<b>${toolText(e.equipped)}</b>${until || ''}` : '';
+        const tl = t ? `· give ${toolPic(t)}<b>${toolText(t, id)}</b>` : removes(id) ? `· remove ${toolPic(e.equipped)}<b>${toolText(e.equipped, id)}</b>${until || ''}` : '';
         return `<span class="tr-asg-line">${where}</span>${tl ? `<span class="tr-asg-line">${tl}</span>` : ''}`;
       };
       // A tool given up now and handed on later: to whom, when, and why.
@@ -957,22 +984,22 @@ const EmployeeAssignments = (() => {
         const e = emp(x.employee), own = e.equipped, held = tool(x.tool), retires = x.to >= EC.workingDays(e) * 24 - 1e-6;
         const handy = e.traits.some(t => t.code === 'handy') ? ' and keeps Handy\'s +40% going' : '';
         const gone = held.hours <= x.from ? ` If ${esc(giver)} keeps it, it wears out on day ${dayOf(held.hours)}, before then.` : '';
-        return `Held back for ${esc(e.name)}, whose ${own ? toolText(own) : 'tool'} runs out on day ${dayOf(x.from)}. The ${toolText(held)} then lasts ${retires ? 'until they retire' : `until day ${dayOf(x.to)}`}${handy}, worth more than its +${esc(num(held.bonus, 0))}% to ${esc(giver)} now.${gone}`;
+        return `Held back for ${esc(e.name)}, whose ${own ? toolText(own, e.id) : 'tool'} runs out on day ${dayOf(x.from)}. The ${toolText(held, held.holder, true)} then lasts ${retires ? 'until they retire' : `until day ${dayOf(x.to)}`}${handy}, worth more than its +${esc(num(held.bonus, 0))}% to ${esc(giver)} now.${gone}`;
       };
       const heldRow = x => {
         const e = emp(x.employee), t = tool(x.tool);
-        return `<span class="tr-asg-who">${esc(e.name)}</span><span class="tr-asg-what"><span class="tr-asg-line">in ${place(e.company)}</span><span class="tr-asg-line">· on day ${dayOf(x.from)}, give ${toolPic(t)}<b>${toolText(t)}</b></span></span>
+        return `<span class="tr-asg-who">${esc(e.name)}</span><span class="tr-asg-what"><span class="tr-asg-line">in ${place(e.company)}</span><span class="tr-asg-line">· on day ${dayOf(x.from)}, give ${toolPic(t)}<b>${toolText(t, t.holder, true)}</b></span></span>
           <span class="tr-asg-own${delta(x.employee) < 0 ? ' is-neg' : ''}">${signed(delta(x.employee))}</span>`;
       };
       const notes = item => {
         const out = item.kind === 'swap' ? ["Use the game's Swap option."] : item.kind === 'switch'
-          ? [`Change ${(n => `${esc(n)}${/s$/i.test(n) ? "'" : "'s"}`)(companyName(item.company) || co(item.company).name)} product on its company page${item.cost ? `, for ₿${esc(num(item.cost, 2))} of concrete` : ''}. The game keeps saved specialisation per good. The Products tab shows the gains at today's and the game's prices.`,
+          ? [`Change ${(n => `${esc(n)}${/s$/i.test(n) ? "'" : "'s"}`)(companyName(item.company) || co(item.company).name)} product on its company page${item.cost ? `, for ₿${esc(num(item.cost, 2))} of concrete` : ''}. The game keeps saved specialisation per good. Compare products shows the gains at today's and the game's prices.`,
             ...(joinedOut(item).length ? [`${item.people.length || item.joined.length > joinedOut(item).length ? 'This step counts the staff who stay. ' : 'This step counts only the concrete, because everyone working here after the plan moves in on another step. '}${esc(joinedOut(item).map(([id, c]) => `${emp(id).name} (step ${stepNo(c)})`).join(', '))} ${joinedOut(item).length === 1 ? 'moves' : 'move'} in, and ${joinedOut(item).length === 1 ? 'that step counts' : 'those steps count'} the gain on ${esc(productName(item.to))}.`] : [])] : [];
         for (const x of item.heldFor) { const giver = item.people.find(id => emp(id).equipped?.id === x.tool); out.push(heldText(x, emp(giver).name)); }
         for (const id of item.people) {
           const name = esc(emp(id).name), t = newTool(id), h = row(proposed, id)?.handoffs?.[0];
-          if (t) out.push(`${name}'s new ${toolText(t)} has ${toolLife(t)} left.`);
-          if (h) out.push(`${name} gets the ${toolText(tool(h.tool))} on day ${Math.floor(h.from / 24) + 1}.`);
+          if (t) out.push(`The ${toolText(t, id)} given to ${name} lasts ${workDays(t)}.`);
+          if (h) out.push(`${name} gets the ${toolText(tool(h.tool), id, true)} on day ${Math.floor(h.from / 24) + 1}.`);
         }
         return out;
       };
@@ -985,7 +1012,7 @@ const EmployeeAssignments = (() => {
         return item.kind === 'switch' ? 'Switch product' : item.kind === 'swap' ? 'Swap' : item.kind === 'move' ? 'Move' : t ? 'Give a tool' : item.heldFor.length ? 'Hold back a tool' : 'Remove a tool';
       };
       const glyphOf = item => { const t = item.kind === 'tool' && (newTool(item.people[0]) || emp(item.people[0]).equipped); return t ? toolPic(t) : icon(item.kind === 'tool' ? 'move' : item.kind); };
-      onResult(planBrief(result, snapshot, { horizon: settings.horizon, cancelled, companyName, productName, tiers }, view));
+
       // A grouped step: which part loses on its own, and why they go together.
       const groupNote = item => {
         const names = p => esc(p.people.map(id => emp(id).name).join(' and '));
@@ -998,7 +1025,7 @@ const EmployeeAssignments = (() => {
       const poss = n => `${esc(n)}${/s$/i.test(n) ? "'" : "'s"}`;
       const toolBit = (id, name) => {
         const e = emp(id), t = newTool(id), keep = held.get(e.equipped?.id), until = keep ? ` · keep it for ${esc(emp(keep.employee).name)}` : '';
-        return t ? `Give ${esc(name)} ${toolPic(t)}<b>${toolText(t)}</b>` : removes(id) ? `Remove ${poss(name)} ${toolPic(e.equipped)}<b>${toolText(e.equipped)}</b>${until}` : '';
+        return t ? `Give ${esc(name)} ${toolPic(t)}<b>${toolText(t, id)}</b>` : removes(id) ? `Remove ${poss(name)} ${toolPic(e.equipped)}<b>${toolText(e.equipped, id)}</b>${until}` : '';
       };
       const swapRow = (p, many) => {
         const [x, y] = p.employees, first = id => emp(id).name.split(' ')[0];
@@ -1010,7 +1037,7 @@ const EmployeeAssignments = (() => {
         return `<div class="tr-asg-swap"><div class="tr-asg-pair"><b>${esc(emp(x).name)}</b><span class="tr-asg-x" aria-label="swaps with">⇄</span><b>${esc(emp(y).name)}</b></div>
           <div class="tr-asg-swap-sub">${place(emp(x).company)}<span aria-hidden="true">⇄</span>${place(emp(y).company)}</div>${last ? `<div class="tr-asg-swap-sub">${last}</div>` : ''}</div>`;
       };
-      const stepHtml = (item, i) => {
+      const cards = items.map((item, i) => {
         // A switch's own value carries the concrete, so its people show theirs too.
         const parts = item.parts || [item], many = item.people.length + item.heldFor.length > 1 || parts.some(p => p.kind === 'switch' && p.cost);
         const value = valueOf(item);
@@ -1023,11 +1050,68 @@ const EmployeeAssignments = (() => {
           : p.people.map(person).join(''))).join('') + item.heldFor.map(heldRow).join('');
         const why = (item.parts ? `<p>${groupNote(item)}</p>` : '') + item.people.map(id => `<div class="tr-asg-tags">${many ? `<b>${esc(emp(id).name)}</b>` : ''}${tags(id)}</div>`).join('')
           + [...new Set(parts.flatMap(notes))].map(n => `<p>${n}</p>`).join('');
-        return `<li class="tr-asg-step" data-emps="${esc([...item.people, ...item.heldFor.map(x => x.employee)].join(' '))}"><span class="tr-asg-n" aria-hidden="true">${i + 1}</span><span class="tr-asg-glyph">${glyph}</span>
+        const html = `<li class="tr-asg-step" data-emps="${esc([...item.people, ...item.heldFor.map(x => x.employee)].join(' '))}"><span class="tr-asg-n" aria-hidden="true">${i + 1}</span><span class="tr-asg-glyph">${glyph}</span>
           <div><div class="tr-asg-step-head"><span>${kind}</span><span class="tr-asg-value${value < 0 ? ' is-neg' : ''}">${signed(value)}<small>${signed(value / days, 2)}/day</small></span></div>
           <div class="tr-asg-rows">${rows}</div>
           <div class="tr-asg-foot">${priceLine(item)}<details class="tr-asg-why"><summary>Why and details</summary><div>${why}</div></details></div></div></li>`;
-      };
+        const ids = [...new Set([...item.people, ...item.heldFor.map(x => x.employee)])];
+        const companies = new Set(parts.filter(p => p.kind === 'switch').map(p => p.company));
+        for (const id of ids) {
+          companies.add(emp(id).company);
+          companies.add(final.get(id).company);
+        }
+        const first = parts[0];
+        const from = first.kind === 'switch' ? first.company : emp(ids[0]).company;
+        const product = first.kind === 'switch' ? first.to : co0(from).product;
+        const title = first.kind === 'switch' ? companyName(from)
+          : (first.employees || first.people).map(id => emp(id).name).join(' ⇄ ');
+        const subtitle = first.kind === 'switch' ? productName(first.from) + ' → ' + productName(first.to)
+          : first.kind === 'swap' ? first.employees.map(id => companyName(emp(id).company)).join(' ⇄ ')
+          : first.kind === 'move' ? companyName(from) + ' → ' + companyName(first.to) : companyName(from);
+        const heading = first.kind === 'switch' ? `Switch ${title} to ${productName(first.to)}`
+          : first.kind === 'swap' ? 'Swap ' + title
+          : first.kind === 'move' ? `Move ${title} to ${companyName(first.to)}`
+          : `${kindOf(first)} · ${title}`;
+        const comparePerson = id => {
+          const e = emp(id), next = final.get(id), before = co0(e.company), after = co(next.company);
+          const changedTool = next.tool !== (e.equipped?.id || null);
+          const side = (label, company, t) => `<div><small>${label}</small>
+            <strong>${productIcon(company.product)} ${coName(company.id)}${company.disabled ? ' <small class="tr-warn">Disabled</small>' : ''}</strong>
+            <span>${t ? toolText(t, id) : 'No tool'}${t?.hours === 0 ? ' · Depleted' : ''}</span></div>`;
+          const compare = before.id !== after.id || changedTool;
+          const reserved = held.get(e.equipped?.id);
+          return `<div class="trq-person">
+            <div class="trq-who"><strong>${employeeLink(e)}</strong> <small>Age ${e.age}</small>
+              ${compare ? '' : `<small>${e.equipped ? 'Keep ' + toolText(e.equipped, id) : 'No tool'}</small>`}</div>
+            ${compare ? `<div class="trq-shift">${side('Current', before, e.equipped)}<span aria-hidden="true">→</span>
+              ${side('Planned', after, next.tool && tool(next.tool))}</div>` : ''}
+            ${reserved ? `<small>Save ${toolText(e.equipped, id)} for ${employeeLink(emp(reserved.employee))}.</small>` : ''}
+            <div class="tr-asg-tags">${tags(id)}</div></div>`;
+        };
+        const detail = () => {
+          const change = p => {
+            const sw = (result.switches || []).find(x => x.company === p.company);
+            const good = (code, label) => `<div>${productIcon(code)}<strong>${esc(productName(code))}</strong><small>${label}</small></div>`;
+            return `<div class="trq-products">${good(p.from, 'Current')}<span>→</span>${good(p.to, 'Planned')}</div>
+              <div class="trq-cost">${coName(p.company)}${sw ? `<span>${sw.concrete} concrete</span>` : ''}
+              ${Number.isFinite(sw?.payback) ? `<span>Payback ${num(sw.payback, 1)} days</span>` : ''}</div>`;
+          };
+          const disabled = item.people.filter(id => emp(id).company !== final.get(id).company && co(final.get(id).company).disabled);
+          return `${value < 0 ? `<div class="trq-loss"><strong>This step loses ₿${num(-value, 2)} on its own.</strong>
+              Review it with the full plan before acting.${disabled.map(id =>
+                ` ${coName(final.get(id).company)} is disabled, so ${esc(emp(id).name)} would stop producing there.`).join('')}</div>` : ''}
+            ${parts.filter(p => p.kind === 'switch').map(change).join('')}
+            ${item.people.map(comparePerson).join('')}
+            ${item.heldFor.length ? `<div class="tr-asg-rows">${item.heldFor.map(heldRow).join('')}</div>` : ''}
+            ${priceLine(item)}<details class="tr-asg-why"><summary>Why and details</summary><div>${why}</div></details>`;
+        };
+        // Identity follows the actual changes, independent of price or list position.
+        const key = JSON.stringify([parts.map(p => [p.kind, p.company, p.from, p.to]), ids.map(id => [id, emp(id).company, emp(id).equipped?.id, final.get(id).company, final.get(id).tool]), item.heldFor]);
+        return { key, title, heading, subtitle, kind, product, value, companies: [...companies],
+          expandLineup: parts.some(p => p.kind === 'swap'), html, detail };
+      });
+      const brief = planBrief(result, snapshot, { horizon: settings.horizon, cancelled, companyName, productName, tiers }, view);
+      onResult(brief, { cards, switchTo, toolText, assigned: new Set(final.keys()), toolChanges: changed.filter(a => a.tool !== (emp(a.employee).equipped?.id || null)).length });
 
       const onCards = new Set([...changedIds, ...items.flatMap(c => c.people), ...[...held.values()].map(x => x.employee)]);
       const coworkers = proposed.employees.filter(r => !onCards.has(r.id)).map(r => ({ r, b: row(baseline, r.id) }))
@@ -1061,7 +1145,7 @@ const EmployeeAssignments = (() => {
         ${tile(`Extra profit · ${settings.horizon === 'career' ? 'over their careers' : `next ${plural(days, 'day')}`}`, good ? signed(result.gain) : 'Keep as is',
           good ? `≈ ${signed(result.gain / days)} a day · game money after wages, at today's prices` : dropped ? `Leaves out ${left}, below the minimum gain` : 'No more profitable arrangement found', good ? ' is-big' : ' is-big is-flat')}
         ${tile('Moves', moved.length, moved.length ? (payback > 1 ? `pays back by day ${payback}` : 'pays off from day 1') : 'none worth it')}
-        ${switchTo.size ? tile('Product switches', switchTo.size, 'gains at both prices on the Products tab') : ''}
+        ${switchTo.size ? tile('Product switches', switchTo.size, 'gains at both prices in Compare products') : ''}
         ${tile('Tools used', `${used}<span class="tr-muted"> / ${manual.length}</span>`, !manual.length ? 'none available' : used < manual.length ? `${manual.length - used} left unused` : 'all in use')}
         ${tile('Horizon', `${days} d`, settings.horizon === 'career' ? (last ? `${esc(last.name)} retires last, after ${EC.workingDays(last)} working days` : 'until retirement') : 'fixed window')}
         ${tile('Planned', `${planned.length}<span class="tr-muted"> / ${snapshot.companies.length}</span>`, `companies${plannedOff ? `, ${plannedOff} disabled` : ''} · ${plural(plannedPeople.length, 'employee')}${pinned ? ` · ${pinned} kept in place` : ''}`)}</div>`;
@@ -1078,7 +1162,7 @@ const EmployeeAssignments = (() => {
       const head = cancelled ? '<p class="tr-warn">Search cancelled. This is the best arrangement it found before you cancelled. Every step is valid, but a finished search may find more.</p>' : '';
       out.innerHTML = `${head}${drawn ? `<section class="tr-asg-box">${drawn.html}</section>` : ''}
         <section class="tr-asg-box" aria-labelledby="plan-steps-heading"><h4 id="plan-steps-heading">${items.length ? `Recommended ${switchTo.size ? 'product switches, ' : ''}moves and tool assignments` + ' <span class="tr-muted">· then reload employees</span>' : 'No changes'}</h4>
-          ${items.length ? `<ol class="tr-asg-steps">${items.map(stepHtml).join('')}</ol>` : `<p class="tr-muted">${dropped ? `No change clears the minimum gain ${over(days)}` : `No profitable change found ${over(days)}`}. Tools can remain unused.</p>`}
+          ${items.length ? `<ol class="tr-asg-steps">${cards.map(card => card.html).join('')}</ol>` : `<p class="tr-muted">${dropped ? `No change clears the minimum gain ${over(days)}` : `No profitable change found ${over(days)}`}. Tools can remain unused.</p>`}
           ${dropped ? `<p class="tr-muted">The plan leaves out ${esc(left)}. A change must gain at least ${signed(bar.floor)}, or ${signed(bar.recentFactor * bar.floor)} for someone moved in the last ${bar.recentHours / 24} days, after a margin for price changes.</p>` : ''}
           ${coworkers.length ? `<details class="tr-more"><summary>${plural(coworkers.length, 'coworker')} ${coworkers.length === 1 ? 'is' : 'are'} affected <em>· ${signed(coworkers.reduce((v, { r, b }) => v + r.value - b.value, 0))}, included above</em></summary>
             <p class="tr-muted">They stay where they are, but who joins or leaves changes their traits, happiness or pay comparisons.</p><ul class="tr-asg-coworkers">${coworkers.map(coworkerHtml).join('')}</ul></details>` : ''}
@@ -1347,6 +1431,6 @@ const EmployeeAssignments = (() => {
     return { reset, request, reprioritize, cancel, get generation() { return generation; },
       dispose() { generation++; stopAll(); batches.clear(); } };
   }
-  return { mount, busyBar, sanitize, fieldErrors, snapshotOf, savedSpecializations, dailyTrainings, careerDays, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planCards, planView, planBrief, toolTiers };
+  return { mount, busyBar, sanitize, fieldErrors, snapshotOf, savedSpecializations, dailyTrainings, careerDays, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planCards, planView, planBrief, toolTiers, toolNames, toolLabel };
 })();
 if (typeof module !== 'undefined') module.exports = EmployeeAssignments;

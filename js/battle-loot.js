@@ -1082,12 +1082,12 @@ const BattleLootTool = (() => {
     // Reads the battles for the player in ?u=: on the first visit, and on
     // a later one when they have gone stale or ?u= names another player.
     // What else the URL carries is taken first.
-    activate(params) {
+    activate(params, { refresh = false } = {}) {
       const changed = applyUrl(params || hashParams());
       const name = (params?.get('u') || new URLSearchParams(location.search).get('u') || '').trim();
       if (!name) { if (!data && !loading) $hint.classList.remove('hidden'); return; }
       const same = asked.toLowerCase() === name.toLowerCase();
-      if (same && (loading || (data && Date.now() - data.at < STALE_MS))) { if (changed && data && !loading) renderResults(); else { fitMap(); if (data) syncUrl(); } return; }
+      if (!refresh && same && (loading || (data && Date.now() - data.at < STALE_MS))) { if (changed && data && !loading) renderResults(); else { fitMap(); if (data) syncUrl(); } return; }
       load(name);
     },
   };

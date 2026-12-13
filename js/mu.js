@@ -401,7 +401,7 @@ const MUTool = (() => {
     const btn = e.target.closest('.seg-btn');
     if (btn) setFilter(btn.dataset.muFilter);
   });
-  $refresh.addEventListener('click', load);
+  $refresh.addEventListener('click', () => { clearToolCache(['mu', 'muLeague', 'user']); load(); });
   $showInactiveOwners.checked = showInactiveOwners;
   for (const box of $types.querySelectorAll('input[data-mu-type]')) {
     box.checked = !hiddenTypes.has(box.dataset.muType);
@@ -422,6 +422,7 @@ const MUTool = (() => {
   });
 
   return {
+    capacityOf, countryOf, typeOf, weeklyDmgOf,
     /**
      * Called by the router every time this view becomes active. Idempotent:
      * the data load is kicked off exactly once. Later activations only

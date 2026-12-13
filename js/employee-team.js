@@ -286,17 +286,17 @@ const EmployeeTeam = (() => {
    */
   async function market({ sample }) {
     const [ppValue, config, gameValues, wageStats] = await Promise.all([
-      trpc('gameStat.getPpMoneyValue', null, { retry: true, fresh: true }),
-      trpc('gameConfig.getGameConfig', {}, { retry: true, fresh: true }),
-      trpc('gameStat.getPpMoneyValueByItem', null, { retry: true, fresh: true }).catch(() => null),
-      trpc('managerOffer.getWageStats', {}, { retry: true, fresh: true }).catch(() => null),
+      trpc('gameStat.getPpMoneyValue', null, { retry: true }),
+      trpc('gameConfig.getGameConfig', {}, { retry: true }),
+      trpc('gameStat.getPpMoneyValueByItem', null, { retry: true }).catch(() => null),
+      trpc('managerOffer.getWageStats', {}, { retry: true }).catch(() => null),
     ]);
     const items = config?.items || {};
     const codes = Object.keys(items).filter(c => items[c]?.productionPoints);
     const traded = codes;
     const pages = await trpcManyValues('transaction.getPaginatedTransactions', traded.map(itemCode => ({
       transactionType: 'trading', itemCode, limit: sample,
-    })), { fresh: true });
+    })));
     return { config, ppValue, gameValues, wageStats, trades: Object.fromEntries(traded.map((code, i) => [code, pages[i]?.items])), at: Date.now() };
   }
 

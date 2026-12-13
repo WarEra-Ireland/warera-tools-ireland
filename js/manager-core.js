@@ -1,4 +1,4 @@
-/* Management points, manager pricing and the Irish buddy pool. */
+/* Management points and manager pricing. */
 const ManagerCore = (() => {
   /*
    *  Management points are the skill's value at a level: gameConfig
@@ -6,7 +6,6 @@ const ManagerCore = (() => {
    *  and strategic-resource bonuses add levels on top, and past the table
    *  the game carries on by its last step (its skill value lookup), so a
    *  manager contract's `managementLevel` of 11 is 12 points and nothing
-   *  here is capped. A profile's management total already counts them.
    *  `levels` is that config object; without it, the game's own table.
    */
   const GAME_LEVELS = Object.fromEntries(Array.from({ length: 11 }, (_, n) => [n, { value: n + 1 }]));
@@ -17,7 +16,6 @@ const ManagerCore = (() => {
     if (level <= 0 || top < 1) return levels[0]?.value ?? 0;
     return levels[top].value + (level - top) * (levels[top].value - levels[top - 1].value);
   }
-  const points = user => Math.max(1, user.skills?.management?.total ?? 1);
   function pointsFromLevel(level, levels) {
     return levelPoints(Number.isFinite(level) ? Math.max(0, Math.round(level)) : 0, levels || GAME_LEVELS);
   }
@@ -64,12 +62,6 @@ const ManagerCore = (() => {
     return { points: pts, rate, hourlyWage, inactive: !!contract?.isInactive, enabled,
       valueDay, costDay, profitDay: valueDay - costDay, breakEvenRate };
   }
-
-  /*
-   *  Ireland's view of a row: a buddy's wage stays in Ireland, so it costs
-   *  Ireland nothing.
-   */
-  const irelandView = (row, isBuddy) => isBuddy ? { ...row, costDay: 0, profitDay: row.valueDay } : row;
 
   /*
    *  managerOffer.getWageStats quotes hourly wages for a manager at the top
@@ -141,8 +133,7 @@ const ManagerCore = (() => {
 
   /*
    *  What to do with a hired manager: 'keep', 'cut' (ask for a lower
-   *  rate), 'replace' (end the contract and post an offer), 'fire', or for
-   *  a buddy who loses you money and can't be cut, 'note'.
+   *  rate), 'replace' (end the contract and post an offer), or 'fire'.
    *
    *  Pay cut: to min(the highest rate under break-even, the top offer).
    *  Above the top the market pays less now; above break-even each point
@@ -158,9 +149,7 @@ const ManagerCore = (() => {
    *  rest). That gap costs today's profit for its length, so the gain must
    *  also pay the gap back within PAYBACK_DAYS.
    *
-   *  Fire: only a non-buddy who loses money and can't be cut to profit,
-   *  which also means no hire pays there. A buddy is never fired or
-   *  replaced (their pay stays in Ireland); placementAdvice may move them.
+   *  Fire only when no allowed rate would make the manager profitable.
    *
    *  `row` is companyValue for the contract. Every change must clear the
    *  churn floor, else 'keep'.
@@ -168,7 +157,7 @@ const ManagerCore = (() => {
   const GAP_HOURS = { hire: 16, slow: 45 };
   const PAYBACK_DAYS = 7;
 
-  function managerAdvice({ row, contract, band, buddy = false, now = Date.now() }) {
+  function managerAdvice({ row, contract, band, now = Date.now() }) {
     if (!row || !contract || !band || !row.enabled) return null;
     const pts = row.points, be = row.breakEvenRate;
     const lockEnds = Date.parse(contract.canEndAt ?? contract.lockedUntil);
@@ -185,7 +174,7 @@ const ManagerCore = (() => {
 
     let replace = null;
     const hire = hireAdvice({ breakEvenRate: be, band });
-    if (!buddy && (hire.verdict === 'hire' || hire.verdict === 'slow')) {
+    if (hire.verdict === 'hire' || hire.verdict === 'slow') {
       const gain = hire.profitMin - row.profitDay;
       const gapHours = GAP_HOURS[hire.verdict];
       const gapCost = Math.max(0, row.profitDay) * gapHours / HOURS;
@@ -194,14 +183,14 @@ const ManagerCore = (() => {
         gapHours, gapCost, availableAt, worth: clears(gain, valueChange) && gapCost <= PAYBACK_DAYS * gain };
     }
 
-    const fire = !buddy && row.profitDay < 0 && !cut && !replace
+    const fire = row.profitDay < 0 && !cut && !replace
       ? { gain: -row.profitDay, availableAt, worth: clears(-row.profitDay, row.valueDay) } : null;
 
     const options = [cut, replace].filter(o => o?.worth);
     const best = options.sort((a, b) => b.gain - a.gain)[0];
     const verdict = best === cut && cut ? 'cut' : best ? 'replace'
-      : fire?.worth ? 'fire' : buddy && row.profitDay < 0 ? 'note' : 'keep';
-    return { verdict, cut, replace, fire, availableAt, irelandGain: buddy ? row.valueDay : null };
+      : fire?.worth ? 'fire' : 'keep';
+    return { verdict, cut, replace, fire, availableAt };
   }
 
   /*
@@ -305,32 +294,6 @@ const ManagerCore = (() => {
   }
 
   /*
-   *  Irish picks: free Irish managers (canManage, from the buddy pool's
-   *  roster) for slots you'd fill from the market, each slot with its
-   *  break-even and the rate you'd post. Profit is linear in points, so
-   *  the most points go to the slot with the widest margin. Only a pick
-   *  that makes money is matched. `players` lists everyone free, most
-   *  points first, with their slot if they got one.
-   */
-  function irishPicks({ roster, slots, exclude = [] }) {
-    const skip = new Set(exclude);
-    const players = roster.filter(p => p.user && canManage(p) && !skip.has(p.id))
-      .sort((a, b) => points(b.user) - points(a.user) || a.user.username.localeCompare(b.user.username))
-      .map(p => ({ id: p.id, user: p.user, points: points(p.user), slot: null, profit: null }));
-    const open = [...slots].filter(s => s.rate != null && s.breakEvenRate > s.rate)
-      .sort((a, b) => (b.breakEvenRate - b.rate) - (a.breakEvenRate - a.rate));
-    const bySlot = new Map();
-    open.forEach((s, i) => {
-      const p = players[i];
-      if (!p) return;
-      p.slot = s.id;
-      p.profit = HOURS * p.points * (s.breakEvenRate - s.rate);
-      bySlot.set(s.id, p);
-    });
-    return { players, bySlot };
-  }
-
-  /*
    *  An open offer (managerOffer.getByCompanyId). `minManagement` is a
    *  level; none means any manager, down to 1 point. Status: 'loses' at
    *  or above break-even, 'unfillable' under the band, 'slow' under the
@@ -347,47 +310,77 @@ const ManagerCore = (() => {
       profitMin: profitAt(breakEvenRate, rate, minPoints), profitMax: profitAt(breakEvenRate, rate, band?.points ?? ordinaryMaxPoints(levels)) };
   }
 
-  /*
-   *  The Irish buddy pool. Any Irish player can have a buddy on each of
-   *  their companies while managing just one company themselves. `owners`
-   *  maps every Irish citizen to their company IDs and `managers` maps a
-   *  company ID to its manager contract (or null). Any Irish manager is a
-   *  buddy, whatever the wage, even on a disabled company. Every other
-   *  enabled company is an open slot; `disabled` counts the disabled ones,
-   *  where a manager would earn nothing. `job` is the Irish company a
-   *  player manages.
-   */
-  function pool({ owners, managers, disabled = new Set() }) {
-    const players = new Map([...owners].map(([id, companies]) =>
-      [id, { id, companies: companies.length, buddies: [], openSlots: companies.length, disabled: 0, job: null }]));
-    for (const [owner, companies] of owners) {
-      const player = players.get(owner);
-      for (const companyId of companies) {
-        const contract = managers.get(companyId);
-        const manager = contract && players.get(contract.user);
-        if (!manager) {
-          if (disabled.has(companyId)) player.disabled++;
-          continue;
-        }
-        manager.job = { company: companyId, employer: owner };
-        player.buddies.push(manager.id);
-      }
-      player.openSlots = player.companies - player.buddies.length - player.disabled;
-    }
-    return players;
+  // Never present a partially priced payroll as the total for all managers.
+  function payrollTotals(rows) {
+    const contracts = rows.filter(r => r.manager);
+    const total = key => contracts.every(r => Number.isFinite(r.value?.[key]))
+      ? contracts.reduce((sum, r) => sum + r.value[key], 0) : null;
+    return { value: total('valueDay'), pay: total('costDay'), profit: total('profitDay') };
   }
 
-  // Manager jobs unlock at level 10, and a player holds one at a time.
-  const canManage = p => p.user.leveling?.level >= 10 && !p.job;
+  // A move can involve several managers, and a manager can have alternatives.
+  function changesByManager(rows, options) {
+    const byCompany = new Map(rows.filter(r => r.manager).map(r => [r.company._id, r.manager.user]));
+    const changes = new Map();
+    for (const option of options) {
+      if (option.kind === 'hire') continue;
+      const ids = option.kind === 'move' ? option.managers : [byCompany.get(option.company._id)];
+      for (const id of ids) {
+        if (!changes.has(id)) changes.set(id, []);
+        changes.get(id).push(option);
+      }
+    }
+    return changes;
+  }
 
-  // Most open slots first, so players who need buddies most are offered
-  // first; then players free to manage, higher Management, username.
-  const rankRoster = (a, b) => b.openSlots - a.openSlots
-    || Number(canManage(b)) - Number(canManage(a))
-    || points(b.user) - points(a.user)
-    || a.user.username.localeCompare(b.user.username);
+  // Each option is measured against today's contracts. Show alternatives
+  // separately when a vacancy could be filled by either a hire or a move.
+  function payrollOptions(rows, band) {
+    const options = [];
+    const priced = rows.filter(r => r.value);
+    for (const { company, manager, value } of priced) {
+      if (!manager) {
+        const hire = hireAdvice({ breakEvenRate: value.breakEvenRate, band });
+        if (hire?.worth) options.push({ kind: 'hire', company, ...hire, gain: hire.profitMin });
+        continue;
+      }
+      const advice = managerAdvice({ row: value, contract: manager, band });
+      if (!advice || advice.verdict === 'keep') continue;
+      const kind = advice.verdict;
+      options.push({ kind, company, ...advice[kind] });
+    }
+    const active = priced.filter(r => !r.value.inactive);
+    const companies = active.map(r => ({ id: r.company._id, breakEvenRate: r.value.breakEvenRate }));
+    const managers = active.filter(r => r.manager).map(r => ({
+      id: r.manager.user, company: r.company._id, points: r.value.points, rate: r.value.rate,
+    }));
+    for (const group of placementAdvice({ managers, companies })) {
+      if (group.worth) options.push({ kind: 'move', ...group });
+    }
+    return options.sort((a, b) => b.gain - a.gain);
+  }
 
-  return { points, pool, canManage, rankRoster, pointsFromLevel, levelFromPoints, companyValue, irelandView, rateBand,
-    hireAdvice, offerCheck, managerAdvice, bestAssignment, placementAdvice, irishPicks, clears, robustGain, SUGGESTED_MIN_POINTS, CHURN, GAP_HOURS, PAYBACK_DAYS };
+  // payrollOptions gives one standalone action per company. Move chains
+  // and swaps are disjoint, so each competes only with standalone actions
+  // at its origins and destinations (including a hire at the last vacancy).
+  function payrollGain(rows, options) {
+    const origin = new Map(rows.filter(r => r.manager).map(r => [r.manager.user, r.company._id]));
+    const single = new Map(options.filter(o => o.kind !== 'move').map(o => [o.company._id, o.gain]));
+    let total = 0;
+    for (const move of options.filter(o => o.kind === 'move')) {
+      const companies = new Set([...move.managers.map(id => origin.get(id)), ...Object.values(move.to)]);
+      let alternative = 0;
+      for (const id of companies) {
+        alternative += single.get(id) ?? 0;
+        single.delete(id);
+      }
+      total += Math.max(move.gain, alternative);
+    }
+    for (const gain of single.values()) total += gain;
+    return total;
+  }
+
+  return { payrollTotals, payrollOptions, payrollGain, changesByManager, pointsFromLevel, levelFromPoints, companyValue, rateBand,
+    hireAdvice, offerCheck, managerAdvice, bestAssignment, placementAdvice, clears, robustGain, SUGGESTED_MIN_POINTS, CHURN, GAP_HOURS, PAYBACK_DAYS };
 })();
 if (typeof module !== 'undefined') module.exports = ManagerCore;

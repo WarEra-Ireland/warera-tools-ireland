@@ -496,10 +496,7 @@ const RosterTool = (() => {
     return out.join(' ');
   }
 
-  // Mirrors the MU tool's own avatarEl() exactly: validate the URL, fall
-  // back to the MU's first initial. Uses the swap-to-sibling-div pattern
-  // (rather than the buddy finder's textContent-swap) since that's how
-  // the MU tool itself — the actual authority on MU avatars — handles it.
+  // Use the same initial fallback as the MU tool.
   function renderMuAvatar(name, avatarUrl) {
     const initial = (name || '?').slice(0, 1).toUpperCase();
     if (avatarUrl && /^https?:\/\//.test(avatarUrl)) {
@@ -605,9 +602,7 @@ const RosterTool = (() => {
       </div>`;
   }
 
-  // Mirrors the buddy finder's renderPlayer avatar pattern exactly:
-  // validate avatarUrl looks like a real http(s) URL, fall back to the
-  // player's first initial in a coloured box if it's missing or 404s.
+  // Show the player’s initial when the avatar is missing or fails to load.
   function renderAvatar(row) {
     const initial = (row.username || '?').slice(0, 1).toUpperCase();
     const src = row.avatarUrl;

@@ -20,9 +20,6 @@
  *  honouring ?bypass=1.
  * ═══════════════════════════════════════════════════════════════════ */
 const WealthMonitorTool = (() => {
-  // Per-user history file written by wealth_log.py for every Irish citizen.
-  const histUrl = uid => `data/wealth/${uid}.json`;
-
   const COMPONENTS = [
     { key: 'companies',  label: 'Companies', color: '#60a5fa' },
     { key: 'items',      label: 'Items',     color: '#fbbf24' },
@@ -65,17 +62,11 @@ const WealthMonitorTool = (() => {
   }
 
   function showStatus(level, html) {
-    $status.className = `bf-inline-status ${level}`;
+    $status.className = `wm-inline-status ${level}`;
     $status.innerHTML = html;
     $status.classList.remove('hidden');
   }
   function hideStatus() { $status.classList.add('hidden'); $status.innerHTML = ''; }
-
-  async function fetchJson(url) {
-    const res = await fetch(`${url}?t=${Math.floor(Date.now() / 30000)}`, { cache: 'no-cache' });
-    if (!res.ok) { if (res.status === 404) return null; throw new Error(`HTTP ${res.status}`); }
-    return res.json();
-  }
 
   async function fetchCurrentWealth(userId) {
     const data = await wm_trpc('user.getUserById', { userId });
@@ -125,7 +116,7 @@ const WealthMonitorTool = (() => {
       steps.setStep(2, 'active', { sub: 'Fetching wealth & history' });
       const live = await fetchCurrentWealth(user._id);
       if (!live) { steps.markActiveAsError('No wealth data'); throw new Error(`Couldn't read wealth for ${user.username}.`); }
-      const hist = await fetchJson(histUrl(user._id)).catch(() => null);
+      const hist = await wealthHistory(user._id).catch(() => null);
       historySnaps = (hist && Array.isArray(hist.snapshots)) ? hist.snapshots : [];
       steps.setStep(2, 'done');
       steps.fadeOut(300);
@@ -604,10 +595,10 @@ const WealthMonitorTool = (() => {
      * Idempotent: re-runs the lookup only when the username changes.
      * @param {URLSearchParams} [params]
      */
-    activate(params) {
+    activate(params, { refresh = false } = {}) {
       const u = (params && params.get && params.get('u'))
              || new URLSearchParams(location.search).get('u');
-      if (u && $username.value.toLowerCase() !== u.toLowerCase()) { $username.value = u; handleSubmit(); }
+      if (u && (refresh || $username.value.toLowerCase() !== u.toLowerCase())) { $username.value = u; handleSubmit(); }
       else if (!u && !$username.value) $username.focus();
     },
   };

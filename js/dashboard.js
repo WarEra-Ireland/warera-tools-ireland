@@ -8,17 +8,15 @@
  *                       verdict ("Best placed" or "Country · +X%")
  *    Top products       the most profitable product, how many companies make
  *                       it, and the top three by margin
- *    Employee Training  the profit there is to gain, energy, today's
- *                       trainings and the next actions with the planner's steps
- *    Managers           how many managers are inactive, with the inactive and
- *                       unknown ones listed
+ *    Employee Training  potential daily profit by source and a link to the plan
+ *    Managers           activity, daily earnings and suggested changes
  *    Wealth Trend       current total, change over the range, area chart
- *    Buddy Finder       buddies, open slots and players free to manage
+ *    Fighting Build     daily damage and cost by spending level
  *    Military Unit      the player's unit, or a prompt to join one
  *
  *  A paused tool's card is hidden. Each card loads through its full tool
  *  (AdvisorTool.loadPlacements, ClockInTool.loadRows,
- *  EmployeeTrainingTool.summary, BuddyFinderTool.loadBuddyPool, ...), so
+ *  EmployeeTrainingTool.summary, ...), so
  *  the numbers agree with it. Cards fill independently and each owns its
  *  error state, so one failure never blanks the page.
  *
@@ -46,11 +44,6 @@ const DashboardTool = (() => {
   // for the previous account never draws into the current one's cards.
   let runId = 0;
 
-  // Identifies this view as the resolved cache's owner, so its teardown
-  // can't clear a cache another view has since claimed (see setTrpcCache).
-  // Module scope: used by both the run path and the hashchange teardown.
-  const CACHE_OWNER = 'dashboard';
-
   /* ── Helpers ─────────────────────────────────────────────────────── */
   const db_trpc = (ep, input) => trpc(ep, input, { retry: true });
 
@@ -68,15 +61,8 @@ const DashboardTool = (() => {
     return v.toFixed(dp).replace(/\.0$/, '');
   };
   const pct = (v) => (v == null || !isFinite(v)) ? '–' : (v >= 0 ? '+' : '') + v.toFixed(1) + '%';
-  async function fetchJsonUrl(url) {
-    const res = await fetch(url, { cache: 'no-cache' });
-    if (!res.ok) { if (res.status === 404) return null; throw new Error(`HTTP ${res.status}`); }
-    return res.json();
-  }
-
   /* ── Visual building blocks (toie style) ─────────────────────────── */
   function pill(label, kind) { return `<span class="dash-pill ${kind}">${escapeHtml(label)}</span>`; }
-  const chip = (label, value) => `<span class="dash-chip"><i>${escapeHtml(label)}</i>${escapeHtml(String(value))}</span>`;
 
   /* ── Card scaffolding ────────────────────────────────────────────── */
   const CARDS = [
@@ -85,7 +71,7 @@ const DashboardTool = (() => {
     { key: 'training',  icon: '🎓', title: 'Employee Training', href: '#training' },
     { key: 'clockin',   icon: '📋', title: 'Managers',      href: '#clockin' },
     { key: 'wealth',    icon: '💰', title: 'Wealth Trend',  href: '#wealth'  },
-    { key: 'buddy',     icon: '🤝', title: 'Buddy Finder',  href: '#buddy-finder' },
+    { key: 'fighting',  icon: '⚔️', title: 'Fighting Build', href: '#fighting-build' },
     { key: 'mu',        icon: '🪖', title: 'Military Unit', href: '#mu'      },
   ];
 
@@ -324,7 +310,7 @@ const DashboardTool = (() => {
     try {
       const w = full?.stats?.wealth;
       if (!w || typeof w !== 'object') { v.setBody('wealth', lead('–', 'No wealth data available.')); return; }
-      const hist = await fetchJsonUrl(`data/wealth/${full._id}.json?t=${Math.floor(Date.now() / 30000)}`).catch(() => null);
+      const hist = await wealthHistory(full._id).catch(() => null);
       // The chart state is shared, so a later run's account keeps it.
       if (!v.live()) return;
       let snaps = (hist && Array.isArray(hist.snapshots)) ? hist.snapshots.filter(s => typeof s.total === 'number') : [];
@@ -346,7 +332,7 @@ const DashboardTool = (() => {
         `<button class="dash-seg-btn" data-val="${r.key}" title="${r.title}">${r.label}</button>`).join('');
       v.setBody('wealth', `
         <div class="dash-seg-row">
-          <div class="dash-seg wrap" data-group="metric">${metricTabs}</div>
+          <div class="dash-seg" data-group="metric">${metricTabs}</div>
         </div>
         <div class="dash-seg-row">
           <div class="dash-seg-field"><span class="dash-seg-label">Range</span>
@@ -513,6 +499,52 @@ const DashboardTool = (() => {
     try { return new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }); } catch { return '?'; }
   }
 
+  function fillFighting(full, v) {
+    const card = body('fighting');
+    let selected = 'selfFunding', latest;
+    const compact = n => fmtK(n, n >= 1e6 ? 2 : 1);
+    const coins = (n, dp) => n == null ? '—' : `${n < 0 ? '−' : ''}₿${Math.abs(n).toFixed(dp)}`;
+    function draw() {
+      const { picks, damage } = latest;
+      const pick = picks.find(p => p.role === selected);
+      const f = pick.candidate?.result.figures;
+      const max = Math.max(1, damage, ...picks.map(p => p.candidate?.result.figures.dailyDamage || 0));
+      const bar = (label, value, color) => `<div class="dash-fight-row">${label}<b>${compact(value)} <small>/ day</small></b></div>
+        <div class="dash-fight-track"><div style="width:${100 * value / max}%;background:var(--${color})"></div></div>`;
+      const gain = f && damage > 0 ? Math.round((f.dailyDamage / damage - 1) * 100) : null;
+      const balance = f?.dailyBalance;
+      card.querySelector('.dash-fight-result').innerHTML = bar('Your build', damage, 'link') + (f
+        ? bar(`${pick.label} · ${pick.candidate.result.pilled ? 'pilled' : 'unpilled'}`, f.dailyDamage, 'accent') +
+          `<div class="dash-fight-stats">
+            <div>Damage gain<b>${gain == null ? '—' : (gain > 0 ? '+' : '') + gain + '%'}</b></div>
+            <div>Balance / day<b class="${balance < 0 ? 'dash-neg' : 'dash-pos'}">${balance > 0 ? '+' : ''}${coins(balance, 2)}</b></div>
+            <div>Gear cost<b>${coins(f.equipmentPurchasePrice, 0)}</b></div>
+          </div>`
+        : `<div class="dash-sub">${escapeHtml(pick.explanation)}</div>`);
+      for (const button of card.querySelectorAll('button')) {
+        const active = selected === button.dataset.role;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', String(active));
+      }
+    }
+    FightingBuildTool.previewBuilds(full, result => {
+      if (!v.live()) return;
+      v.setNote('fighting', result.running ? 'Searching…' : '');
+      if (result.error) { latest = null; return v.setError('fighting', result.error); }
+      if (!latest) {
+        const tabs = result.picks.map(p => `<button class="dash-seg-btn" data-role="${p.role}">${p.label.replace(' spender', '')}</button>`);
+        v.setBody('fighting', `<div class="dash-seg" role="group" aria-label="Spending level">${tabs.join('')}</div>
+          <div class="dash-fight-result"></div>`);
+        card.querySelector('.dash-seg').onclick = e => {
+          const button = e.target.closest('button');
+          if (button) { selected = button.dataset.role; draw(); }
+        };
+      }
+      latest = result;
+      draw();
+    });
+  }
+
   /* ── Card: Military Unit ─────────────────────────────────────────── */
   async function fillMU(full, v) {
     try {
@@ -526,74 +558,90 @@ const DashboardTool = (() => {
       const name = mu?.name || 'your unit';
       const members = Array.isArray(mu?.members) ? mu.members.length : null;
       const link = `<a href="${GAME_BASE}/mu/${escapeHtml(full.mu)}" target="_blank" rel="noopener">${escapeHtml(name)}</a>`;
-      const chips = members != null ? `<div class="dash-chips">${chip('Members', members)}</div>` : '';
-      // Irish or not only when the unit loaded and names its country.
       if (!mu) {
         v.setBody('mu', `${pill('Unit details unavailable', 'muted')}
-          <div class="dash-sub">You're in ${link}, but its details couldn't be loaded, so where it's based is unknown.</div>`);
-      } else if (!mu.country) {
-        v.setBody('mu', `${pill('Base unknown', 'muted')}
-          <div class="dash-sub">Member of ${link}. The game doesn't say which country it's based in.</div>${chips}`);
-      } else if (mu.country === IRELAND_COUNTRY_ID) {
-        v.setBody('mu', `${pill('🇮🇪 Irish unit', 'ok')}
-          <div class="dash-sub">Member of ${link}.</div>${chips}`);
-      } else {
-        v.setBody('mu', `${pill('Not Irish-based', 'warn')}
-          <div class="dash-sub">You're in ${link}, which isn't Irish-based. Consider an Irish unit.</div>${chips}`);
+          <div class="dash-sub">You're in ${link}, but its details couldn't be loaded.</div>`);
+        return;
       }
+      const country = MUTool.countryOf(mu);
+      const base = !country ? pill('Base unknown', 'muted')
+        : country === IRELAND_COUNTRY_ID ? pill('🇮🇪 Irish unit', 'ok') : pill('Not Irish-based', 'warn');
+      const type = { stateArmy: 'State Army', privateMercenary: 'Private Mercenary', paramilitary: 'Paramilitary' };
+      v.setNote('mu', type[MUTool.typeOf(mu)]);
+      const capacity = MUTool.capacityOf(mu);
+      const damage = MUTool.weeklyDmgOf(mu);
+      const rank = mu.rankings?.muWeeklyDamages?.rank;
+      const stats = [
+        ['Members', members == null ? null : capacity ? `${members} / ${capacity}` : members],
+        ['Weekly damage', Number.isFinite(damage) ? fmtK(damage) : null],
+        ['Damage rank', rank > 0 ? `#${rank}` : null],
+      ].filter(([, value]) => value != null);
+      v.setBody('mu', `<div class="dash-mu-unit">${link}${base}</div>
+        ${stats.length ? `<div class="dash-mu-stats">${stats.map(([label, value]) =>
+          `<div>${label}<b>${escapeHtml(String(value))}</b></div>`).join('')}</div>` : ''}`);
     } catch (e) { v.setError('mu', `Couldn't load unit: ${e.message}`); }
   }
 
-  /* ── Card: Buddy system ──────────────────────────────────────────── */
-  // The Irish buddy pool: buddies (Irish managers), open slots, the
-  // player's own manager job, and the players free to manage, most open
-  // slots first, using Buddy Finder's own scan.
-  async function fillBuddy(full, v) {
-    const u = encodeURIComponent(full.username);
-    try {
-      const { mine, roster } = await BuddyFinderTool.loadBuddyPool(full);
-      const n = mine.buddies.length;
-      v.setNote('buddy', `${mine.openSlots} open slot${mine.openSlots === 1 ? '' : 's'}`);
-      const link = b => `<a href="${GAME_BASE}/user/${escapeHtml(b._id)}" target="_blank" rel="noopener">${escapeHtml(b.username)}</a>`;
-      const job = mine.job
-        ? ` You manage a company for ${mine.employer ? link(mine.employer) : 'an Irish player'}.`
-        : ' You are free to manage a company for someone.';
-      const status = n
-        ? `<div class="dash-statline">${pill(`🤝 ${n} ${n === 1 ? 'buddy' : 'buddies'}`, 'ok')}</div>`
-        : `<div class="dash-note">${pill('No buddies', 'muted')}<span>You could use some buddies${mine.openSlots > 1 ? `, one for each of your ${mine.openSlots} ${mine.disabled ? 'active ' : ''}companies` : ''}.${job}</span></div>`;
-      const free = roster.filter(p => p.id !== full._id && ManagerCore.canManage(p)).sort(ManagerCore.rankRoster);
-      const row = (p, i) => `<div class="dash-row">
-          <div class="dash-row-main">
-            <div class="dash-row-title"><span class="dash-rank">${i + 1}</span><a href="${GAME_BASE}/user/${escapeHtml(p.user._id)}" target="_blank" rel="noopener"><strong>${escapeHtml(p.user.username)}</strong></a></div>
-            <span class="dash-top-v">${ManagerCore.points(p.user)}<small> points</small></span>
-          </div>
-          <div class="dash-sub small">${p.openSlots} of ${p.companies} manager job${p.companies === 1 ? '' : 's'} available${p.disabled ? ` · ${p.disabled} disabled` : ''}</div>
-        </div>`;
-      const list = free.length
-        ? `<div class="dash-top"><div class="dash-top-h">Free to manage<span>${free.length} player${free.length === 1 ? '' : 's'}, most jobs available first</span></div><div class="dash-rows">${free.slice(0, 3).map(row).join('')}</div></div>`
-        : '<div class="dash-sub">No Irish players are free to manage right now.</div>';
-      v.setBody('buddy', `${status}${list}`);
-    } catch (e) { v.setError('buddy', `Couldn't load the buddy pool: ${e.message}`); }
+  function managerRing(rows, band, options, changes) {
+    const hires = new Set(options.filter(o => o.kind === 'hire').map(o => o.company._id));
+    const groups = [
+      ['keep', 'Keep', 'accent'], ['hire', 'Hire', 'link'], ['change', 'Change', 'warn'],
+      ['inactive', 'Inactive', 'danger'], ['unknown', 'Unknown', 'muted'],
+    ].map(([key, label, color]) => ({ key, label, color: `var(--${color})`, count: 0 }));
+    function status({ manager, company, value }) {
+      if (manager && changes.has(manager.user)) return 'change';
+      if (manager?.isInactive) return 'inactive';
+      if (!band || !value) return 'unknown';
+      if (!manager) return hires.has(company._id) ? 'hire' : 'keep';
+      return manager.isInactive === false ? 'keep' : 'unknown';
+    }
+    for (const row of rows) {
+      const key = status(row);
+      groups.find(g => g.key === key).count++;
+    }
+    const shown = groups.filter(g => g.count);
+    let end = 0;
+    const stops = shown.map(g => {
+      const start = end;
+      end += g.count;
+      return `${g.color} ${100 * start / rows.length}% ${100 * end / rows.length}%`;
+    });
+    const description = shown.map(g => `${g.label}: ${g.count}`).join(', ');
+    const ring = `<div class="dash-mgr-ring" role="img" aria-label="${description}" title="${description}" style="background:conic-gradient(${stops.join(',')})">
+      <div>${rows.length}<small>${rows.length === 1 ? 'company' : 'companies'}</small></div></div>`;
+    const key = g => `<span><i class="dash-mgr-dot" style="background:${g.color}"></i>${g.label} <b>${g.count}</b></span>`;
+    const legend = `<div class="dash-mgr-keys">${shown.map(key).join('')}</div>`;
+    return { ring, legend };
   }
 
-  /* ── Card: Managers ── inactive managers first. Vacancies belong to the
-   *  Buddy card, so they only get a footer link here. A manager whose
-   *  status couldn't be read stays "unknown", never inactive. */
+  function managerEarnings(rows, band) {
+    const { value, pay, profit } = ManagerCore.payrollTotals(rows);
+    const cash = n => n == null ? '—' : `${n < 0 ? '−' : ''}₿${Math.abs(n).toFixed(3)}`;
+    const options = ManagerCore.payrollOptions(rows, band);
+    const changes = ManagerCore.changesByManager(rows, options);
+    const partial = !band || rows.some(r => !r.value);
+    const gain = partial ? null : ManagerCore.payrollGain(rows, options);
+    const { ring, legend } = managerRing(rows, band, options, changes);
+    const ledger = `${legend}<div class="dash-mgr-ledger">${ring}
+      <div class="dash-mgr-book">
+        <div>Value added <b>${cash(value)}</b></div>
+        <div>Wages <b>${cash(pay)}</b></div>
+        <div>Profit/day <b class="${profit < 0 ? 'dash-neg' : profit > 0 ? 'dash-pos' : ''}">${cash(profit)}</b></div>
+        <div title="Extra daily profit once the best compatible recommendations take effect, assuming new hires meet the minimum points.">Potential gain/day <b class="${gain > 0 ? 'dash-pos' : ''}">${gain > 0 ? '+' : ''}${cash(gain)}</b></div>
+      </div></div>`;
+    return partial ? ledger + '<div class="dash-mgr-foot">Some prices unavailable.</div>' : ledger;
+  }
+
+  // Inactive managers first. Missing activity stays unknown.
   async function fillClockin(full, v) {
     try {
       const rows = await ClockInTool.loadRows(full._id);
+      if (!v.live()) return;
       if (!rows.length) {
         v.setBody('clockin', lead('No companies', 'No active companies found for this account.'));
         return;
       }
-      const u = encodeURIComponent(full.username);
       const contracts = rows.filter(r => r.manager);
-      const vacant = rows.length - contracts.length;
-      v.setNote('clockin', contracts.length ? `${contracts.length} manager${contracts.length === 1 ? '' : 's'}` : '');
-      if (!contracts.length) {
-        v.setBody('clockin', `<div class="dash-lead">No managers</div><div class="dash-sub">None of your ${rows.length} companies has a manager, so there is nothing to watch here. <a href="#buddy-finder?u=${u}">Find a buddy →</a></div>`);
-        return;
-      }
       const now = Date.now();
       const time = v => { const ms = v ? new Date(v).getTime() : NaN; return Number.isFinite(ms) ? ms : null; };
       const ago = v => {
@@ -605,19 +653,12 @@ const DashboardTool = (() => {
       const lastLogin = r => time(r.profile?.dates?.lastConnectionAt) ?? 0;
       const stalest = (a, b) => lastLogin(a) - lastLogin(b);
       const inactive = contracts.filter(r => r.manager.isInactive === true).sort(stalest);
-      const active = contracts.filter(r => r.manager.isInactive === false).sort(stalest);
+      const active = contracts.filter(r => r.manager.isInactive === false);
       const unknown = contracts.filter(r => r.manager.isInactive !== true && r.manager.isInactive !== false);
 
-      const n = contracts.length;
-      const head = inactive.length
-        ? `<div class="dash-mgr-head"><span class="dash-mgr-big dash-neg">${inactive.length}</span><span>of ${n} managers ${inactive.length === 1 ? 'is' : 'are'} inactive</span></div>`
-        : `<div class="dash-mgr-head"><span class="dash-mgr-big">${active.length}/${n}</span><span>managers active${unknown.length ? `, ${unknown.length} unknown` : ''}</span></div>`;
-      const seg = (cls, count) => count ? `<i class="${cls}" style="flex:${count}"></i>` : '';
-      const bar = `<div class="dash-mgr-bar">${seg('bad', inactive.length)}${seg('unk', unknown.length)}${seg('ok', active.length)}</div>
-        <div class="dash-mgr-keys">${[['bad', inactive, 'inactive'], ['unk', unknown, 'unknown'], ['ok', active, 'active']]
-          .filter(([, list]) => list.length).map(([cls, list, label]) => `<span><i class="dash-mgr-dot ${cls}"></i>${list.length} ${label}</span>`).join('')}</div>`;
+      v.setNote('clockin', contracts.length ? `${active.length} of ${contracts.length} active` : 'No managers');
       const row = r => {
-        const kind = r.manager.isInactive === true ? 'bad' : r.manager.isInactive === false ? 'ok' : 'unk';
+        const kind = r.manager.isInactive === true ? 'bad' : 'unk';
         const name = r.profile
           ? `<a href="${GAME_BASE}/user/${encodeURIComponent(r.manager.user)}" target="_blank" rel="noopener">${escapeHtml(r.profile.username || `User ${r.manager.user.slice(-6)}`)}</a>`
           : 'Profile not loaded';
@@ -632,13 +673,16 @@ const DashboardTool = (() => {
       };
       const exceptions = [...inactive, ...unknown];
       const list = exceptions.length ? `<div class="dash-mgr-list">${exceptions.map(row).join('')}</div>` : '';
-      const rest = active.length
-        ? `<details class="dash-more"><summary>Show ${active.length} active manager${active.length === 1 ? '' : 's'}</summary><div class="dash-mgr-list">${active.map(row).join('')}</div></details>`
-        : '';
-      const foot = vacant
-        ? `<div class="dash-mgr-foot">${vacant} ${vacant === 1 ? 'company has' : 'companies have'} no manager. <a href="#buddy-finder?u=${u}">Find a buddy →</a></div>`
-        : '';
-      v.setBody('clockin', head + bar + list + rest + foot);
+      // Show activity immediately while pricing finishes.
+      v.setBody('clockin', list + `<div class="dash-mgr-earnings" aria-live="polite">Pricing changes…</div>`);
+      const earnings = body('clockin').querySelector('.dash-mgr-earnings');
+      try {
+        const band = await ClockInTool.priceRows(rows, { includeOffers: false });
+        if (v.live()) earnings.innerHTML = managerEarnings(rows, band);
+      } catch (error) {
+        if (v.live()) earnings.textContent = 'Manager prices unavailable.';
+        console.warn('[dashboard] manager pricing failed', error);
+      }
     } catch (e) { v.setError('clockin', `Couldn't load managers: ${e.message}`); }
   }
 
@@ -672,19 +716,15 @@ const DashboardTool = (() => {
 
       v.setBody('products', `
         ${warn}
-        <div class="dash-rows dash-products">${ranked.slice(0, 3).map(row).join('')}</div>
-        <p class="dp-muted dash-products-note">Margin per production point at current prices. Rankings change, and switching products affects employee specialisation and trait bonuses.</p>`);
+        <div class="dash-rows dash-products">${ranked.slice(0, 3).map(row).join('')}</div>`);
     } catch (e) { v.setError('products', `Couldn't load products: ${e.message}`); }
   }
 
   /* --- Card: Employee Training ---
    *  Loads through the Training page itself (EmployeeTrainingTool.summary),
    *  so its numbers match the page's Overview and opening it is instant.
-   *  Top to bottom: the profit a day there is to gain, split by where it
-   *  comes from; energy and today's trainings as meters; then Next actions
-   *  in the page's groups (Do now, Spend energy, Assignments, Check), each
-   *  row a link to the tab that acts on it. Card pricing and the assignment
-   *  planner finish in the background; watch() redraws the card as they land. */
+   *  Pricing and the assignment planner finish in the background.
+   *  watch() redraws the card as their results arrive. */
   //  The Training page's watch is held only while the dashboard is open
   //  and the card belongs to the latest run: leaving drops it, coming back
   //  to the same account takes it up again, and a new run starts afresh.
@@ -694,10 +734,10 @@ const DashboardTool = (() => {
   function startTrainingWatch() {
     if (!trainingUnwatch && trainingListener && mounted) trainingUnwatch = EmployeeTrainingTool.watch(trainingListener);
   }
-  async function fillTraining(full, v) {
+  async function fillTraining(full, v, refresh) {
     const mine = s => s.username.toLowerCase() === full.username.toLowerCase();
     try {
-      const s = await EmployeeTrainingTool.summary(full.username);
+      const s = await EmployeeTrainingTool.summary(full.username, refresh);
       if (!v.live() || !mine(s)) return;
       renderTraining(s, v);
       trainingListener = next => { if (v.live() && mine(next)) renderTraining(next, v); };
@@ -705,97 +745,34 @@ const DashboardTool = (() => {
     } catch (e) { v.setError('training', `Couldn't load employees: ${e.message}`); }
   }
 
-  const TRAIN_ROWS = 3;   // rows a group lists before "more"
   function renderTraining(s, v) {
-    // What the card lists, in which order and where each row leads: the summary's own card (EmployeeSummaryCard).
-    const c = EmployeeSummaryCard.of(s, { rows: TRAIN_ROWS });
-    const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
-    if (!c.employees) { v.setNote('training', ''); v.setBody('training', lead('No employees', 'Hire into one of your companies to start training.')); return; }
-    v.setNote('training', plural(c.employees, 'employee'));
+    const c = EmployeeSummaryCard.of(s);
+    if (!c.employees) {
+      v.setBody('training', lead('No employees', 'Hire into one of your companies to start training.'));
+      return;
+    }
 
-    const money = (n, dp = 3) => `${n < 0 ? '−' : '+'}₿${Math.abs(n).toFixed(dp)}`;
-    const dur = ms => escapeHtml(formatDuration(ms));
-    const b = text => `<strong>${escapeHtml(text)}</strong>`;
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+    const money = n => `+₿${n.toFixed(n < 0.01 ? 3 : 2)}`;
+    const { priced, total, sources, waiting, days } = c.gain;
+    const period = days == null ? 'Career average' : `Assignments over ${plural(days, 'day')}, other gains over careers`;
+    const figure = !priced ? lead('Gains unavailable', "Product prices didn't load.")
+      : total ? `<div class="dash-tr-figure"><b>${money(total)}</b> potential per day</div>
+          <p>${period} across ${plural(c.employees, 'employee')}</p>`
+      : waiting ? '' : lead('Nothing to gain right now', plural(c.employees, 'employee'));
 
-    // What there is to gain, and where it comes from.
-    const { sources, total, waiting } = c.gain;
-    const earning = c.gain.earning == null ? '' : `₿${c.gain.earning.toFixed(2)} a day`;
-    const figure = !c.gain.priced ? `<div class="dash-tr-figure flat"><b>Gains unavailable</b></div><p>Product prices didn't load, so nothing here can be valued.</p>`
-      : total ? `<div class="dash-tr-figure" title="Extra profit a day at today's prices, averaged over each employee's remaining career: the planner's assignments, and the trainings, hires and replacements your energy pays for before 00:00 UTC."><b>${money(total, 2)}</b> a day to gain</div>
-          <p>${earning ? `On top of the ${earning} your employees earn now. ` : ''}Averaged over ${c.gain.days != null ? `the planner's ${plural(c.gain.days, 'day')} and ` : ''}their careers.</p>`
-      : `<div class="dash-tr-figure flat"><b>${waiting ? 'Working out what there is to gain' : 'Nothing to gain right now'}</b></div>${earning ? `<p>Your employees earn ${earning}.</p>` : ''}`;
-    const split = sources.length > 1 ? `<div class="dash-tr-split" aria-hidden="true">${sources.map(x => `<i class="${x.key}" style="flex:${(x.value / total).toFixed(4)}"></i>`).join('')}</div>` : '';
-    const keys = sources.length ? `<div class="dash-tr-keys">${sources.map(x =>
-      `<a class="dash-tr-key" href="${x.href}"><i class="${x.key}"></i>${sources.length > 1 ? `${x.label} <b>${money(x.value, 2)}</b>` : `All from ${x.label.toLowerCase()}`}</a>`).join('')}</div>` : '';
-    const status = waiting ? `<div class="dash-tr-status" role="status"><span class="dash-spinner"></span>${waiting}… the figures may change.</div>` : '';
+    sources.sort((a, b) => b.value - a.value);
+    const split = sources.length ? `<div class="dash-tr-split" aria-hidden="true">${sources.map(x =>
+      `<i class="${x.key}" style="flex:${x.value}"></i>`).join('')}</div>` : '';
+    const keys = sources.map(x =>
+      `<a class="dash-tr-key" href="${x.href}"><i class="${x.key}"></i>${x.label}<b>${money(x.value)}</b></a>`).join('');
+    const status = waiting ? `<div class="dash-tr-status" role="status"><span class="dash-spinner"></span>${waiting}…</div>` : '';
+    const plan = c.plan.steps ? `<a class="dash-tr-plan" href="${c.plan.more.href}">
+      <span>${plural(c.plan.steps, 'assignment step')}${c.plan.cancelled ? ' · search cut short' : ''}</span>Review plan →</a>` : '';
 
-    // Energy, and today's trainings.
-    const share = x => x == null ? 0 : x.toFixed(1);
-    const meter = (label, value, bar, note) => `<div class="dash-tr-meter">
-        <div class="dash-tr-meter-h"><span>${label}</span><b>${value}</b></div>
-        <div class="dash-tr-bar" aria-hidden="true">${bar}</div>
-        <div class="dash-tr-meter-s">${note}</div>
-      </div>`;
-    const full = c.energy ? escapeHtml(c.energy.full.replace(/^./, ch => ch.toLowerCase())) : '';
-    const energy = !c.energy ? meter('Energy', '–', '', 'unavailable')
-      : meter('Energy', `${c.energy.value}${c.energy.max ? `<small> / ${c.energy.max}</small>` : ''}`,
-        `<i class="energy" style="width:${share(c.energy.share)}%"></i>`,
-        c.energy.actions > 0 ? `${plural(c.energy.actions, 'action')} · ${full}` : c.energy.tenIn != null ? `10 more in ${dur(c.energy.tenIn)}` : full);
-    const trained = !c.trained ? meter('Trained today', '–', '', 'no trainings left')
-      : meter('Trained today', `${c.trained.done}<small> / ${c.trained.of}</small>`,
-        `<i class="done" style="width:${share(c.trained.share)}%"></i><i class="hand" style="width:${share(c.trained.handsShare)}%"></i>`,
-        `${c.trained.hands ? `${plural(c.trained.hands, 'hand')} waiting · ` : ''}resets in ${dur(c.trained.untilReset)}`);
-
-    // Next actions, in the Training page's groups.
-    const at = a => `<span class="dash-tr-co">${iconHtml(a.itemCode)}${escapeHtml(a.company)}</span>`;
-    const row = ({ icon, what, sub = '', value = '', href }) => `<a class="dash-tr-row" href="${href}">
-        <span class="dash-tr-ic" aria-hidden="true">${icon}</span>
-        <span class="dash-tr-main">${what}${sub ? `<small>${sub}</small>` : ''}</span>${value ? `<span class="dash-tr-v">${value}</span>` : ''}</a>`;
-    const more = ({ n, href }, word, many) => n > 0 ? `<a class="dash-tr-more" href="${href}">${plural(n, `more ${word}`, `more ${many || `${word}s`}`)}</a>` : '';
-    const group = (title, meta, rows, cls = '') => rows ? `<h4 class="dash-tr-h${cls}">${title}${meta ? `<span>${meta}</span>` : ''}</h4>${rows}` : '';
-    const perDay = n => `<span class="${n < 0 ? 'dash-neg' : 'dash-pos'}">${money(n)}</span><small>/day</small>`;
-
-    const nowRow = a => a.kind === 'hand' ? row({ icon: '🃏', what: `Pick a card for ${b(a.name)}`, sub: `${escapeHtml(a.detail)} · ${at(a)}`, href: a.href })
-      : a.kind === 'move' ? row({ icon: '🧭', what: `Move ${b(a.name)} to ${escapeHtml(a.to)}`, sub: `Instead of ${a.detail} them: moving is free · ${at(a)}`, href: a.href })
-      : row({ icon: '✂️', what: `Fire ${b(a.name)}`, sub: `${escapeHtml(a.detail.replace(/^./, ch => ch.toUpperCase()))} · ${at(a)}`, href: a.href });
-    const now = c.now.rows.map(nowRow).join('') + more(c.now.more, 'to do now', 'to do now');
-
-    // Self-work comes after the actions.
-    const spendRow = a => {
-      if (a.kind === 'self') return row({ icon: '🛠️', what: `Self-work ${plural(a.times, 'time')} in ${b(a.company)}`,
-        sub: `${iconHtml(a.itemCode)}${a.energy} energy, so the bar isn't full at 00:00 UTC`, href: a.href });
-      const value = a.perDay != null ? perDay(a.perDay) : `≈ ${a.pp < 0 ? '−' : '+'}${Math.abs(a.pp).toFixed(1)}<small> PP</small>`;
-      return a.kind === 'hire' ? row({ icon: '➕', what: `Recruit in ${b(a.company)}`, sub: `${iconHtml(a.itemCode)}${escapeHtml(a.detail)}`, value, href: a.href })
-        : a.kind === 'train' ? row({ icon: '🎓', what: `Train ${b(a.name)}`, sub: `${at(a)} · ${escapeHtml(a.detail)}`, value, href: a.href })
-        : row({ icon: '🔁', what: `Replace ${b(a.name)}`, sub: `${at(a)} · ${escapeHtml(a.detail)}`, value, href: a.href });
-    };
-    const spend = c.spend.rows.map(spendRow).join('') + more(c.spend.more, 'action');
-    const covers = !c.spend.covers ? '' : c.spend.covers.actions > 0 ? `energy for ${c.spend.covers.actions} of ${c.spend.covers.of}` : 'no energy yet';
-
-    const part = p => p.kind === 'move' ? `Move ${b(p.who)} to ${escapeHtml(p.to)}`
-      : p.kind === 'swap' ? `Swap ${b(p.who)}`
-      : p.kind === 'switch' ? `Switch ${b(p.who)} to ${escapeHtml(p.to)}`
-      : p.kind === 'give' ? `Give ${b(p.who)} a tool` : `Remove ${b(p.who)}'s tool`;
-    const stepIcon = { move: '🧭', swap: '🔀', switch: '🏭', give: '🔧', remove: '🔧' };
-    const stepRow = x => row({ icon: stepIcon[x.parts[0].kind], what: part(x.parts[0]), href: x.href, value: perDay(x.perDay),
-      sub: [...x.parts.slice(1).map(p => `with: ${part(p)}`), ...x.parts.filter(p => p.tool).map(p => escapeHtml(p.tool))].join(' · ') });
-    const plan = c.plan.running ? `<div class="dash-tr-wait"><span class="dash-spinner"></span>The planner is comparing assignments…</div>`
-      : c.plan.rows.map(stepRow).join('') + more(c.plan.more, 'step');
-    const planMeta = c.plan.steps ? `${plural(c.plan.steps, 'step')} · ${money(c.plan.gain, 2)} ${c.plan.horizon === 'career' ? 'over their careers' : `over ${plural(c.plan.days, 'day')}`}${c.plan.cancelled ? ', search cut short' : ''}` : '';
-
-    const checkRow = a => a.kind === 'disabled' ? row({ icon: '⏸', href: a.href,
-        what: a.companies === 1 ? `${b(a.company)} is disabled` : `${b(`${a.companies} companies`)} are disabled`,
-        sub: `${plural(a.idle, 'employee')} idle there: no work, training or pay${a.moving ? ` · the planner moves ${a.moving === a.idle ? (a.idle === 1 ? 'them' : 'all of them') : a.moving} out` : ''}` })
-      : a.kind === 'nohire' ? row({ icon: '🚫', what: `Don't hire into ${b(a.company)}`, sub: `${iconHtml(a.itemCode)}A new hire there would lose money`, href: a.href })
-      : row({ icon: '⚠️', what: a.to ? `Move ${b(a.name)} to ${escapeHtml(a.to)}` : `Check ${b(a.name)}'s company`, sub: `${escapeHtml(a.why)} · ${at(a)}`, href: a.href });
-    const check = c.check.rows.map(checkRow).join('') + more(c.check.more, 'to check', 'to check');
-
-    const list = group('Do now', '', now, ' now') + group('Spend energy', covers, spend) + group('Assignments', planMeta, plan) + group('Check', '', check);
     v.setBody('training', `
       ${c.reload ? `<div class="dash-note"><span>A training choice was recorded on the Training page. <a href="${c.href()}">Reload your employees there</a> for fresh recommendations.</span></div>` : ''}
-      <div class="dash-tr-gain">${figure}${split}${keys}${status}</div>
-      <div class="dash-tr-meters">${energy}${trained}</div>
-      <div class="dash-tr-list">${list || '<p class="dash-tr-none">Nothing to do right now.</p>'}</div>`);
+      <div class="dash-tr-gain">${figure}${split}${keys}${status}${plan}</div>`);
   }
 
   // Companies not in a core region the player's country holds, through the
@@ -850,7 +827,7 @@ const DashboardTool = (() => {
     setStatus(`Rate limited by the game API — retrying ${itemCount} request${itemCount === 1 ? '' : 's'} in ${Math.ceil(waitMs / 1000)}s…`);
   }
 
-  async function run() {
+  async function run(refresh = false) {
     const raw = $username.value.trim();
     if (!raw) { $username.focus(); return; }
 
@@ -862,7 +839,7 @@ const DashboardTool = (() => {
     $load.disabled = true;
     setStatus('');
     setRateLimitHandler(reportRateLimit);
-    setTrpcCache(true, CACHE_OWNER);   // dedupe the country/profile fetches shared across cards
+    if (refresh) clearToolCache();
     cardEls = new Map();
     $grid.classList.remove('cols');
     $grid.innerHTML = `<div class="dash-loading"><span class="dash-spinner"></span> Looking up “${escapeHtml(raw)}”…</div>`;
@@ -888,8 +865,8 @@ const DashboardTool = (() => {
       fillMU(full, v);
       fillMigration(full, v);
       fillProducts(full, v);
-      fillTraining(full, v);
-      fillBuddy(full, v);
+      fillTraining(full, v, refresh);
+      fillFighting(full, v);
     } catch (e) {
       if (!live()) return;
       $grid.innerHTML = '';
@@ -903,16 +880,14 @@ const DashboardTool = (() => {
     }
   }
 
-  // Leaving the dashboard: turn the shared cache off (and clear it) so other
-  // views behave exactly as before, and stop following the Training page.
   window.addEventListener('hashchange', () => {
     const view = location.hash.replace(/^#/, '').split('?')[0] || 'home';
-    if (view !== 'dashboard' && mounted) { setTrpcCache(false, CACHE_OWNER); stopTrainingWatch(); mounted = false; }
+    if (view !== 'dashboard' && mounted) { stopTrainingWatch(); mounted = false; }
   });
 
   /* ── Wire-up ─────────────────────────────────────────────────────── */
-  $load.addEventListener('click', run);
-  $username.addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
+  $load.addEventListener('click', () => run(true));
+  $username.addEventListener('keydown', e => { if (e.key === 'Enter') run(true); });
   if ($resetOrder) $resetOrder.addEventListener('click', () => {
     try { localStorage.removeItem(LAYOUT_KEY); } catch { /* storage off */ }
     withFlip(() => arrange(colsOf().length));

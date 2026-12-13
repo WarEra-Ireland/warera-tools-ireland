@@ -968,7 +968,7 @@ impl Env {
                 continue;
             }
             self.call(c, &members);
-            let rows = self.work.rows(&self.plan.people, &[], 0.0);
+            let rows = self.work.observed_rows(&self.plan.people);
             let disabled = self.plan.companies[c].record.disabled;
             for row in rows {
                 let m = &members[row.member];

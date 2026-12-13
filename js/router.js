@@ -7,8 +7,8 @@
  *    #mu?filter=open      MU tool with the "Has slots" filter applied
  *    #advisor             Migration Advisor (empty)
  *    #advisor?u=Name      Migration Advisor auto-running for "Name"
- *    #clockin             Manager Check-In (empty)
- *    #clockin?u=Name      Manager Check-In auto-running for "Name"
+ *    #clockin             Managers (empty)
+ *    #clockin?u=Name      Managers auto-running for "Name"
  *    #training            Employee Training card guide (no username)
  *    #loot                Loot Advisor (no username)
  *    #battle-loot         Battle Loot Finder (empty)
@@ -36,7 +36,7 @@
  * ═══════════════════════════════════════════════════════════════════ */
 (() => {
   const VALID = new Set([
-    'home', 'community', 'gov', 'mu', 'buddy-finder', 'donation-draw',
+    'home', 'community', 'gov', 'mu', 'donation-draw',
     'advisor', 'clockin', 'softcap', 'products', 'training', 'wealth', 'battle-orders',
     'fighting-build', 'dashboard', 'roster',
   ]);
@@ -50,7 +50,6 @@
     community: null,
     gov: null,
     mu: MUTool,
-    'buddy-finder': BuddyFinderTool,
     advisor: AdvisorTool,
     clockin: ClockInTool,
     softcap: GearSoftcapTool,
@@ -113,6 +112,7 @@
       name = 'home';
     }
     if (!VALID.has(name)) name = DEFAULT_VIEW;
+    setTrpcCache(name === 'dashboard' || name === 'home');
     views.forEach(v => v.classList.toggle('active', v.dataset.view === name));
 
     // Tab bar on the two landing pages, back-link inside tools.
@@ -160,7 +160,7 @@
   // shows the same player. Removing the active player leaves none active.
   const PLAYER_VIEWS = new Set([
     'dashboard', 'home', 'advisor', 'clockin', 'softcap', 'products', 'training',
-    'wealth', 'buddy-finder', 'fighting-build', 'sp-advisor', 'battle-loot',
+    'wealth', 'fighting-build', 'sp-advisor', 'battle-loot',
   ]);
   function withActivePlayer(r) {
     if (!PLAYER_VIEWS.has(r.view) || r.params.get('u')) return;
@@ -172,7 +172,7 @@
   }
 
   // Tools that changed their address: old links move to the new one.
-  const RENAMED = { scrap: 'loot' };
+  const RENAMED = { scrap: 'loot', 'buddy-finder': 'clockin' };
 
   // #home?tool=<tool> was each Irish tool's URL before they had their own;
   // old links move to the tool's own route.
@@ -182,7 +182,8 @@
       const qs = r.params.toString();
       nativeReplaceState(null, '', `${location.pathname}${location.search}#${r.view}${qs ? `?${qs}` : ''}`);
     }
-    const tool = r.view === 'home' ? r.params.get('tool') : null;
+    const requested = r.view === 'home' ? r.params.get('tool') : null;
+    const tool = RENAMED[requested] || requested;
     if (!tool || !ToolkitShell.supports(tool)) return;
     r.view = tool;
     r.params.delete('tool');

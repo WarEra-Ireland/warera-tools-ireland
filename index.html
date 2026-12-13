@@ -38,7 +38,7 @@
 })();
 </script>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 3 2'%3E%3Crect width='1' height='2' fill='%23009A49'/%3E%3Crect x='1' width='1' height='2' fill='white'/%3E%3Crect x='2' width='1' height='2' fill='%23FF7900'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="styles.css?v=20261113e" />
+<link rel="stylesheet" href="styles.css?v=20261213a" />
 <link rel="stylesheet" href="community.css?v=20261103" />
 </head>
 <body>
@@ -467,52 +467,6 @@
   <div id="roster-content"></div>
 </section>
 
-  <!-- ─── Buddy Finder view ─────────────────────────────────────── -->
-  <section class="view" data-view="buddy-finder">
-    <div class="stg-idbar">
-      <div class="stg-idbar-row">
-        <input type="text" id="bf-match-username" aria-label="Your War Era username" placeholder="Your War Era username" autocomplete="off" spellcheck="false" />
-        <button id="bf-match-submit" class="btn-primary">Load</button>
-      </div>
-      <div class="stg-recent hidden" id="bf-recent"></div>
-    </div>
-
-    <div class="bf-intro section-help-card">
-      <h3>The Irish buddy pool</h3>
-      <span id="bf-manager-help"></span>
-      <p>Have an Irish buddy manage each of your companies, and manage one company for someone else in return.</p>
-    </div>
-
-    <div class="bf-card section-help-card">
-      <h3>🔍 Your buddies and the Irish roster</h3>
-      <span id="bf-roster-help"></span>
-      <p class="bf-card-sub">Sort by Management available to find managers, or by manager jobs available to find a company to manage.</p>
-
-      <div id="bf-match-steps" class="steps hidden">
-        <div class="step" data-state="pending" data-step="1">
-          <div class="step-icon"></div>
-          <div class="step-body">
-            <div class="step-title">Resolve username</div>
-            <div class="step-sub"></div>
-          </div>
-          <div class="step-count"></div>
-        </div>
-        <div class="step" data-state="pending" data-step="2">
-          <div class="step-icon"></div>
-          <div class="step-body">
-            <div class="step-title">Scan the Irish roster</div>
-            <div class="step-sub"></div>
-          </div>
-          <div class="step-count"></div>
-        </div>
-      </div>
-
-      <div id="bf-match-status" class="bf-inline-status hidden"></div>
-      <div id="bf-match-results" class="bf-match-results"></div>
-    </div>
-
-  </section>
-
   <!-- ─── Migration Advisor view ────────────────────────────────── -->
   <section class="view" data-view="advisor">
     <div class="stg-idbar">
@@ -598,20 +552,20 @@
     <div id="pp-status" class="status hidden"></div>
     <div id="pp-hint" class="hint">Enter your War Era username above to begin.</div>
 
-    <div class="bf-card hidden" id="pp-income-card">
+    <div class="dp-card hidden" id="pp-income-card">
       <h3 id="pp-income-head">Projected income</h3>
       <div class="dp-assump" id="pp-assump"></div>
       <div class="dp-income" id="pp-income"></div>
     </div>
 
-    <div class="bf-card pp-best hidden" id="pp-best-card"></div>
+    <div class="dp-card pp-best hidden" id="pp-best-card"></div>
 
-    <div class="bf-card hidden" id="pp-products-card">
+    <div class="dp-card hidden" id="pp-products-card">
       <h3>Profit by product</h3>
       <div class="dp-table-wrap"><table class="dp-table" id="pp-products"></table></div>
     </div>
 
-    <div class="bf-card hidden" id="pp-companies-card">
+    <div class="dp-card hidden" id="pp-companies-card">
       <h3>Your companies</h3>
       <p class="pp-switch-note" id="pp-switch-note"></p>
       <div class="dp-table-wrap"><table class="dp-table" id="pp-companies"></table></div>
@@ -623,13 +577,13 @@
   </section>
 
   <!-- ─── Employee Training view ─────────────────────────────────────
-       Tabs over the loaded account's employees: where to spend energy,
-       which card to keep, who to replace, hiring and assignments.
-       The tab and employee live in the hash; see js/employee-training.js. -->
+       Recommendations and directories share the overview. The detailed
+       comparisons open in a dialog and keep their existing deep links. -->
   <section class="view" data-view="training">
-    <div class="wip-banner" role="note">
-      🧪 <strong>Work in progress.</strong> This tool is experimental and still being built. Expect rough edges, and check close calls against the game before you act on them.
-    </div>
+    <details class="tr-experiment" id="tr-experiment">
+      <summary>Experimental</summary>
+      <p>Employee Training is still in development. Check close calls in the game before acting on them.</p>
+    </details>
 
     <div class="stg-idbar">
       <div class="stg-idbar-row">
@@ -669,20 +623,12 @@
     <div id="tr-hint" class="hint">Enter your War Era username above to load your employees and companies.</div>
 
     <div class="tr-shell hidden" id="tr-shell">
-    <nav class="tr-tabs" role="tablist" aria-label="Employee training" id="tr-tabs">
-      <button type="button" role="tab" class="tr-tab" id="tr-tab-overview" data-tab="overview" aria-controls="tr-pane-overview" aria-selected="false" tabindex="-1">Overview<span class="tr-tab-count" data-count></span></button>
-      <button type="button" role="tab" class="tr-tab" id="tr-tab-employees" data-tab="employees" aria-controls="tr-pane-employees" aria-selected="false" tabindex="-1">Employees<span class="tr-tab-count" data-count></span></button>
-      <button type="button" role="tab" class="tr-tab" id="tr-tab-train" data-tab="train" aria-controls="tr-pane-train" aria-selected="false" tabindex="-1">Train<span class="tr-tab-count" data-count></span></button>
-      <button type="button" role="tab" class="tr-tab" id="tr-tab-keep" data-tab="keep" aria-controls="tr-pane-keep" aria-selected="false" tabindex="-1">Keep or replace<span class="tr-tab-count" data-count></span></button>
-      <button type="button" role="tab" class="tr-tab" id="tr-tab-hire" data-tab="hire" aria-controls="tr-pane-hire" aria-selected="false" tabindex="-1">Hire<span class="tr-tab-count" data-count></span></button>
-      <button type="button" role="tab" class="tr-tab" id="tr-tab-assignments" data-tab="assignments" aria-controls="tr-pane-assignments" aria-selected="false" tabindex="-1">Assignments<span class="tr-tab-count" data-count></span></button>
-      <button type="button" role="tab" class="tr-tab" id="tr-tab-products" data-tab="products" aria-controls="tr-pane-products" aria-selected="false" tabindex="-1">Products<span class="tr-tab-count" data-count></span></button>
-      <button type="button" role="tab" class="tr-tab" id="tr-tab-managers" data-tab="managers" aria-controls="tr-pane-managers" aria-selected="false" tabindex="-1">Managers<span class="tr-tab-count" data-count></span></button>
-    </nav>
-    <div class="tr-pane" id="tr-pane-overview" data-pane="overview" role="tabpanel" aria-labelledby="tr-tab-overview" hidden>
-      <div id="tr-team"></div>
+    <div class="tr-pane" id="tr-pane-overview" data-pane="overview">
+      <div id="tr-plan-view"></div>
     </div>
-    <div class="tr-pane" id="tr-pane-employees" data-pane="employees" role="tabpanel" aria-labelledby="tr-tab-employees" hidden>
+    <dialog id="tr-inspector" aria-labelledby="tr-inspector-title">
+      <header><h2 id="tr-inspector-title"></h2><button type="button" data-dismiss aria-label="Close details" autofocus>Close ×</button></header>
+    <div class="tr-pane" id="tr-pane-employees" data-pane="employees" hidden>
       <span class="section-help tr-section-help"><button type="button" class="section-help-trigger" aria-expanded="false" aria-label="What the numbers mean"><span aria-hidden="true">ⓘ</span></button><span class="section-help-content" role="tooltip" hidden><p><strong>Profit/day</strong> is 24 hours of output at current product margins, minus wages. Prices use recent market trades. The buyer pays market tax on top of the price, so a sale keeps its full price. The game uses a slower price average, so its profit figures can differ.</p><p> Stats show hired and trained points, then the change from traits (Production from traits costs no extra wages). <strong>Next training</strong> is the average best card of their next hand, in PP over their working life. Happiness changes output by 1% a point away from 50, and below 30 an employee may quit.</p></span></span>
       <div id="tr-roster"></div>
     </div>
@@ -691,26 +637,27 @@
     <div class="tr-work-main">
     <div class="tr-pick" id="tr-pick" hidden></div>
     <div class="tr-emp-head" id="tr-emp-head"></div>
-    <div class="tr-pane" id="tr-pane-train" data-pane="train" role="tabpanel" aria-labelledby="tr-tab-train" hidden>
+    <div class="tr-pane" id="tr-pane-train" data-pane="train" hidden>
       <div id="tr-calc-body" aria-live="polite"></div>
     </div>
-    <div class="tr-pane" id="tr-pane-keep" data-pane="keep" role="tabpanel" aria-labelledby="tr-tab-keep" hidden>
+    <div class="tr-pane" id="tr-pane-keep" data-pane="keep" hidden>
       <div id="tr-fire-body"></div>
     </div>
     </div>
     </div>
-    <div class="tr-pane" id="tr-pane-hire" data-pane="hire" role="tabpanel" aria-labelledby="tr-tab-hire" hidden>
+    <div class="tr-pane" id="tr-pane-hire" data-pane="hire" hidden>
       <div id="tr-recruit-body"></div>
     </div>
-    <div class="tr-pane" id="tr-pane-assignments" data-pane="assignments" role="tabpanel" aria-labelledby="tr-tab-assignments" hidden>
+    <div class="tr-pane" id="tr-pane-assignments" data-pane="assignments" hidden>
       <div id="tr-assignments-body" data-worker="js/employee-planner-worker.js?v=20261112b"></div>
     </div>
-    <div class="tr-pane" id="tr-pane-products" data-pane="products" role="tabpanel" aria-labelledby="tr-tab-products" hidden>
+    <div class="tr-pane" id="tr-pane-products" data-pane="products" hidden>
       <div id="tr-products-body"></div>
     </div>
-    <div class="tr-pane" id="tr-pane-managers" data-pane="managers" role="tabpanel" aria-labelledby="tr-tab-managers" hidden>
+    <div class="tr-pane" id="tr-pane-managers" data-pane="managers" hidden>
       <div id="tr-managers-body"></div>
     </div>
+    </dialog>
     </div>
   </section>
 
@@ -1006,7 +953,7 @@
     <div id="bl-out" class="bl-out"></div>
   </section>
 
-  <!-- ─── Manager Check-In view ────────────────────────── -->
+  <!-- ─── Managers view ────────────────────────── -->
   <section class="view" data-view="clockin">
     <div class="stg-idbar">
       <div class="stg-idbar-row">
@@ -1054,41 +1001,39 @@
     <div id="clockin-status" class="status hidden"></div>
     <div id="clockin-hint" class="hint">Enter your War Era username above to begin.</div>
 
-    <div id="clockin-summary" class="clockin-summary-bar" style="display:none">
-      <div class="clockin-sum-stat">
-        <span class="k">Manager contracts</span>
-        <span class="v" id="clockin-sum-workers">0</span>
+    <div id="clockin-plan" hidden>
+      <div id="clockin-totals"></div>
+      <div class="clockin-tabs">
+        <button type="button" aria-controls="clockin-changes" aria-pressed="true">Recommended changes</button>
+        <button type="button" aria-controls="clockin-companies" aria-pressed="false">Companies</button>
       </div>
-      <div class="clockin-spacer"></div>
-      <div class="clockin-filter-group">
-        <label class="clockin-filter-toggle">
-          <input type="checkbox" id="clockin-filter-idle" />
-          <span>Only inactive</span>
-        </label>
-        <div class="clockin-sort-group" role="radiogroup" aria-label="Sort managers">
-          <input type="radio" name="clockin-sortby" id="clockin-sort-recent" checked />
-          <label for="clockin-sort-recent">Recent login</label>
-          <input type="radio" name="clockin-sortby" id="clockin-sort-idle" />
-          <label for="clockin-sort-idle">Oldest login</label>
+      <div id="clockin-changes"></div>
+    </div>
+    <div id="clockin-companies">
+      <div id="clockin-summary" class="clockin-summary-bar" style="display:none">
+        <div class="clockin-sum-stat">
+          <div class="clockin-heading"><span class="k">Manager contracts</span><span id="clockin-activity-help"></span></div>
+          <span class="v" id="clockin-sum-workers">0</span>
+        </div>
+        <div class="clockin-spacer"></div>
+        <div class="clockin-filter-group">
+          <label class="clockin-filter-toggle">
+            <input type="checkbox" id="clockin-filter-idle" />
+            <span>Only inactive</span>
+          </label>
+          <div class="clockin-sort-group" role="radiogroup" aria-label="Sort managers">
+            <input type="radio" name="clockin-sortby" id="clockin-sort-recent" checked />
+            <label for="clockin-sort-recent">Recent login</label>
+            <input type="radio" name="clockin-sortby" id="clockin-sort-idle" />
+            <label for="clockin-sort-idle">Oldest login</label>
+          </div>
         </div>
       </div>
+
+      <div id="clockin-workers" class="clockin-worker-list"></div>
+
+      <div id="clockin-projection" class="clockin-projection" style="display:none"></div>
     </div>
-
-    <div id="clockin-workers" class="clockin-worker-list"></div>
-
-    <div id="clockin-projection" class="clockin-projection" style="display:none"></div>
-
-    <details class="howto">
-      <summary>How this works</summary>
-      <div class="howto-body">
-        <p>Each company shows its current manager, activity status, hourly wage and production bonus. Companies without a manager appear as vacancies. Disabled companies are excluded.</p>
-        <p>Active and Inactive come directly from the game's manager record. An inactive manager's bonus does not apply. The Only inactive filter shows managers the game marks inactive.</p>
-        <p>Last login and Last manager care are the latest timestamps on the manager's profile. Care is a player action, not a company-specific attendance record. Missing profile data appears as Unknown. Sort by recent or oldest login to find managers who have been away.</p>
-        <p>Manager payroll multiplies the current hourly wages by 3, 6 or 24 hours across the listed contracts. Inactive managers are left out: the game pays them nothing until they log in again. It assumes the contracts and rates stay the same. Unpaid hours appear on the relevant company card.</p>
-        <p>The API provides current status and latest activity timestamps, not a history of manager check-ins. Automatic hourly pay is not evidence that a manager logged in, so this tool does not infer attendance from payments.</p>
-        <p>Data comes from <code>company.getCompanies</code>, <code>company.getById</code>, <code>manager.getByCompanyId</code> and <code>user.getUserLite</code>. Nothing is stored. Existing <code>#clockin?u=toie</code> bookmarks still load this view.</p>
-      </div>
-    </details>
   </section>
 
   <!-- ─── Wealth Tracker view (powered by WealthMonitorTool) ────────── -->
@@ -1121,16 +1066,16 @@
       </div>
     </div>
 
-    <div id="wm-status" class="bf-inline-status hidden"></div>
+    <div id="wm-status" class="wm-inline-status hidden"></div>
 
     <!-- Stats box — populated on lookup, hidden until then -->
-    <div class="bf-card hidden" id="wm-stats-card">
+    <div class="dp-card hidden" id="wm-stats-card">
       <div class="wm-summary" id="wm-summary"></div>
       <div class="wm-bd" id="wm-breakdown"></div>
     </div>
 
     <!-- Chart box — shown only once the player is monitored -->
-    <div class="bf-card hidden" id="wm-chart-card">
+    <div class="dp-card hidden" id="wm-chart-card">
       <h4>Wealth over time</h4>
       <div class="wm-controls">
         <div class="wm-control">
@@ -1250,7 +1195,6 @@
 <script src="js/section-help.js?v=20261030"></script>
 <script src="js/mu.js?v=20261030"></script>
 <script src="js/manager-core.js?v=20261108"></script>
-<script src="js/buddy-finder.js?v=20261108"></script>
 <script src="js/advisor.js?v=20261116"></script>
 <script src="js/clockin.js?v=20261108"></script>
 <script src="js/wealth.js?v=20261108"></script>
@@ -1261,7 +1205,7 @@
 <script src="js/employee-core.js?v=20261112"></script>
 <script src="js/employee-planner.js?v=20261112d"></script>
 <script src="js/employee-career.js?v=20261108"></script>
-<script src="js/employee-assignments.js?v=20261116"></script>
+<script src="js/employee-assignments.js?v=20261213a"></script>
 <script src="js/economy-inputs.js?v=20261124"></script>
 <script src="js/economy-snapshot.js?v=20261124"></script>
 <script src="js/employee-team.js?v=20261123"></script>
@@ -1269,7 +1213,8 @@
 <script src="js/employee-summary-card.js?v=20261123"></script>
 <script src="js/employee-products.js?v=20261108"></script>
 <script src="js/employee-trait-icons.js?v=20261103a"></script>
-<script src="js/employee-training.js?v=20261112i"></script>
+<script src="js/employee-plan-view.js?v=20261213a"></script>
+<script src="js/employee-training.js?v=20261213a"></script>
 <script src="js/dashboard.js?v=20261113a"></script>
 <script src="js/donation-draw.js?v=20261108"></script>
 <script src="js/battle-orders.js?v=20261108"></script>

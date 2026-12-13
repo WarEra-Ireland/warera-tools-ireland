@@ -24,13 +24,13 @@ const LootMarket = (() => {
   // Each item's last sales, a page at a time: every item's next page goes
   // in one batch, and a page that failed is asked for again in the next.
   // An item left unread fails the load: its rolls would pass for unsold.
-  async function loadSales(items) {
+  async function loadSales(items, fresh) {
     const rows = items.map(() => []), cursors = items.map(() => null), pages = items.map(() => 0);
     let open = items.map((_, i) => i);
     for (let round = 0; round < SALE_PAGES + SALE_RETRIES && open.length; round++) {
       const got = await trpcManyValues('transaction.getPaginatedTransactions', open.map(i => ({
         transactionType: 'itemMarket', itemCode: items[i].code, limit: PAGE, ...(cursors[i] ? { cursor: cursors[i] } : {}),
-      })), { fresh: true });
+      })), { fresh });
       open = open.filter((i, k) => {
         const data = got[k];
         if (!data) return true;
@@ -52,7 +52,7 @@ const LootMarket = (() => {
   async function load({ fresh = false, step = () => {} } = {}) {
     step(1, 'active', { sub: 'The scrap, steel and case order books, and the gear a craft can make' });
     const [config, books] = await Promise.all([
-      trpc('gameConfig.getGameConfig', {}, { retry: true }),
+      trpc('gameConfig.getGameConfig', {}, { retry: true, fresh }),
       trpcManyValues('tradingOrder.getTopOrders', ['scraps', 'steel', ...CASES.map(c => c.code)].map(itemCode => ({ itemCode })), { fresh }),
     ]);
     const gear = LC.gearOf(config);
@@ -62,7 +62,7 @@ const LootMarket = (() => {
 
     const items = gear.flatMap(g => g.items);
     step(2, 'active', { sub: `The last ${SALE_PAGES * PAGE} sales of each item` });
-    const rows = await loadSales(items);
+    const rows = await loadSales(items, fresh);
     const grids = {};
     const now = Date.now();
     items.forEach((item, i) => { grids[item.code] = LC.priceGrid(item, LC.salesOf(item, rows[i]), { now }); });

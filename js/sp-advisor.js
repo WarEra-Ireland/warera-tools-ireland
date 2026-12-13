@@ -311,10 +311,10 @@ const SkillPointAdvisorTool = (() => {
   return {
     // Re-runs only when ?u= differs from what's loaded; ?build=war|economy
     // picks the build.
-    activate(params) {
+    activate(params, { refresh = false } = {}) {
       const u = params?.get('u') || new URLSearchParams(location.search).get('u');
       const mode = ['war', 'economy'].includes(params?.get('build')) ? params.get('build') : undefined;
-      if (u && $username.value !== u) {
+      if (u && (refresh || $username.value !== u)) {
         $username.value = u;
         run({ mode });
       } else if (state && mode && mode !== state.mode) {

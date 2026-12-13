@@ -11,7 +11,7 @@
  *  refs are captured once. They stay valid when the nodes are reparented,
  *  so this shell MOVES each tool's <section class="view"> into its mount
  *  and drives it through the tool's existing activate({u}). Nothing in
- *  mu/buddy-finder/advisor/clockin.js changes; borrowed views are handed
+ *  mu/advisor/clockin.js changes; borrowed views are handed
  *  back the moment the user leaves home.
  *
  *  Features:
@@ -30,14 +30,13 @@
  *       a panel, grouped by category.
  * ═══════════════════════════════════════════════════════════════════ */
 const ToolkitShell = (() => {
-  const TOOLS              = ['advisor', 'clockin', 'training', 'buddy-finder', 'products', 'wealth', 'mu', 'softcap', 'sp-advisor', 'loot', 'fighting-build', 'battle-loot', 'roster'];
-  const USERNAME_DRIVEN    = new Set(['buddy-finder', 'advisor', 'clockin', 'training', 'products', 'wealth', 'softcap', 'sp-advisor', 'fighting-build', 'battle-loot']);
+  const TOOLS              = ['advisor', 'clockin', 'training', 'products', 'wealth', 'mu', 'softcap', 'sp-advisor', 'loot', 'fighting-build', 'battle-loot', 'roster'];
+  const USERNAME_DRIVEN    = new Set(['advisor', 'clockin', 'training', 'products', 'wealth', 'softcap', 'sp-advisor', 'fighting-build', 'battle-loot']);
 
   const MODULES = {
     roster:         () => RosterTool,
     training:       () => EmployeeTrainingTool,
     mu:             () => MUTool,
-    'buddy-finder': () => BuddyFinderTool,
     advisor:        () => AdvisorTool,
     clockin:        () => ClockInTool,
     products:       () => ProductPickerTool,
@@ -55,10 +54,9 @@ const ToolkitShell = (() => {
   const TOOL_INFO = {
     roster:         { icon: '🛰️', title: 'Battle Intel Ireland', desc: `A live citizen roster for war planning: build, pills, health, hunger and who's online.` },
     advisor:        { icon: '🏭', title: 'Migration Advisor', desc: `Find your companies outside Ireland and what moving them home is worth.` },
-    clockin:        { icon: '📋', title: 'Manager Check-In',  desc: `Check your company managers, their activity, last login and hourly pay.` },
+    clockin:        { icon: '📋', title: 'Managers',         desc: `Compare manager profit, pay and activity, and see which changes could earn more each day.` },
     training:       { icon: '🎓', title: 'Employee Training', desc: `Plan your employees: which training card to keep, who to hire or replace, and where each one should work.` },
     wealth:         { icon: '💰', title: 'Wealth Tracker',    desc: `Track any Irish player's wealth over time.` },
-    'buddy-finder': { icon: '🤝', title: 'Buddy Finder',      desc: `See your open buddy slots and which Irish players can fill them.` },
     products:       { icon: '🎯', title: 'Top products',    desc: `Compare product margins from the latest market trades. Treat these figures as a snapshot, not a recommendation to switch your workforce.` },
     mu:             { icon: '🪖', title: 'Irish Military Units', desc: `Military Units of Irish nationality, owned by Irish citizens, with a majority-Irish roster.` },
     softcap:        { icon: '🛡️', title: 'Gear Softcap Advisor', desc: `Find the cheapest chest, pants and boots that give the same armor and dodge.` },
@@ -298,14 +296,14 @@ const ToolkitShell = (() => {
   // doesn't activate twice.
   const MODEL_TOOLS = new Set(['training', 'products', 'sp-advisor', 'fighting-build']);
   let activation = 0;
-  function driveActive() {
+  function driveActive(refresh = false) {
     const tool = state.active;
     const mod = MODULES[tool] && MODULES[tool]();
     if (!mod || typeof mod.activate !== 'function') return;
     const params = new URLSearchParams(state.params);
     if (USERNAME_DRIVEN.has(tool) && state.username) params.set('u', state.username);
     const activate = () => {
-      try { mod.activate(params); }
+      try { mod.activate(params, { refresh }); }
       catch (e) { console.error(`[home] activate ${tool} failed`, e); }
     };
     const token = ++activation;
@@ -327,7 +325,7 @@ const ToolkitShell = (() => {
   // `key` picks the category's colour in styles.css.
   const CATEGORIES = [
     { key: 'production', icon: '🏭', name: 'Production', tools: ['advisor', 'clockin', 'training'] },
-    { key: 'profits',    icon: '💰', name: 'Profits',    tools: ['products', 'sp-advisor', 'loot', 'buddy-finder', 'wealth'] },
+    { key: 'profits',    icon: '💰', name: 'Profits',    tools: ['products', 'sp-advisor', 'loot', 'wealth'] },
     { key: 'combat',     icon: '⚔️', name: 'Combat',     tools: ['mu', 'softcap', 'fighting-build', 'battle-loot', 'roster'] },
   ];
   $nav.innerHTML = CATEGORIES.map(c => `<div class="stg-nav-group" data-cat="${c.key}">
@@ -388,7 +386,7 @@ const ToolkitShell = (() => {
     writeHash('home', params);
   }
 
-  function loadUsername() {
+  function loadUsername(refresh = false) {
     const u = $username.value.trim();
     if (!u) { $username.focus(); return; }
     state.username = u;
@@ -396,6 +394,7 @@ const ToolkitShell = (() => {
     // Saving on Load is what let typos land in the list. The recent list
     // is committed only when a tool successfully resolves (name watcher).
     const tool = state.pendingTool || (USERNAME_DRIVEN.has(state.active) ? state.active : null);
+    if (refresh) clearToolCache(tool === 'wealth' ? ['search', 'user', 'wealthHistory'] : null);
     state.pendingTool = null;
     if (tool) {
       // The open tool keeps its other settings (tab, sort) for the new name,
@@ -403,7 +402,10 @@ const ToolkitShell = (() => {
       const linked = location.hash.slice(1).split('?')[0] === tool;
       const params = tool === state.active || linked ? hashParams() : new URLSearchParams();
       params.set('u', u);
-      if (!go(tool, params)) driveActive();   // same URL: run it again
+      if (refresh && state.active === tool) {
+        state.params = params;
+        driveActive(true);
+      } else if (!go(tool, params)) driveActive(refresh);
     } else if (!state.active) go('home', new URLSearchParams({ u }));
   }
 
@@ -423,8 +425,8 @@ const ToolkitShell = (() => {
   $navToggle.addEventListener('click', () => setNavOpen(!$side.classList.contains('open')));
   document.addEventListener('keydown', e => { if (e.key === 'Escape') setNavOpen(false); });
   document.addEventListener('click', e => { if (!$side.contains(e.target)) setNavOpen(false); });
-  $load.addEventListener('click', loadUsername);
-  $username.addEventListener('keydown', e => { if (e.key === 'Enter') loadUsername(); });
+  $load.addEventListener('click', () => loadUsername(true));
+  $username.addEventListener('keydown', e => { if (e.key === 'Enter') loadUsername(true); });
   RecentPlayers.mount($recent, u => { $username.value = u; loadUsername(); });
   // Landing cards open their tool; one that needs a name, with none loaded
   // yet, is remembered and the name field focused.
@@ -442,17 +444,11 @@ const ToolkitShell = (() => {
   const $brand = document.querySelector('.brand');
   if ($brand) $brand.addEventListener('click', () => resetHome());
 
-  // Identifies this view as the resolved cache's owner, so its teardown
-  // can't clear a cache another view has since claimed (see setTrpcCache).
-  const CACHE_OWNER = 'toolkit';
-
-  // Leaving the Irish tools: turn off the shared cache (clears it), hand the
-  // borrowed views back, and reset so the next entry re-warms cleanly.
+  // Hand the borrowed views back when leaving the toolkit.
   window.addEventListener('hashchange', () => {
     const view = location.hash.replace(/^#/, '').split('?')[0] || 'home';
     if (view !== 'home' && !TOOLS.includes(view) && state.mounted) {
       unwatchNames();
-      setTrpcCache(false, CACHE_OWNER);
       restoreAll();
       state.mounted = false;
       state.active = null;
@@ -470,7 +466,6 @@ const ToolkitShell = (() => {
     activate(params) {
       state.mounted = true;
       watchNames();
-      setTrpcCache(true, CACHE_OWNER);
       prefetch();
       renderPreview();
 

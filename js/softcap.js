@@ -769,10 +769,10 @@ const GearSoftcapTool = (() => {
      * loaded, otherwise focuses the empty field.
      * @param {URLSearchParams} [params]
      */
-    activate(params) {
+    activate(params, { refresh = false } = {}) {
       const u = (params && params.get('u'))
              || new URLSearchParams(location.search).get('u');
-      if (u && $username.value !== u) {
+      if (u && (refresh || $username.value !== u)) {
         $username.value = u;
         run();
       } else if (!$username.value) {

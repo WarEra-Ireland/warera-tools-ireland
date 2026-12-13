@@ -639,7 +639,13 @@ const FightingBuildTool = (() => {
     r.running = false;
     r.searchedMs = (r.searchedMs || 0) + (performance.now() - r.driveStarted);
     await show(r);
-    if (run === r) renderResults();
+    if (run !== r) return;
+    renderResults();
+    if (r.preview && r.preview === preview && r.result && !r.result.infeasible.length) {
+      preview.worker?.terminate();
+      preview.worker = null;
+      preview.update({ damage: manualCandidate().result.figures.dailyDamage, running: false, picks: r.result.picks });
+    }
   }
 
   // Without a worker: a few rounds per slice until the time is up or Stop,
@@ -693,11 +699,11 @@ const FightingBuildTool = (() => {
 
   // Search ids come from crypto.randomUUID, which needs a secure page.
   const insecure = () => insecurePageMessage('The build search');
-  async function startSearch() {
+  async function startSearch(sharedPreview = null) {
     if (!market) return;
     if (insecure()) { setStatus(insecure(), true); return; }
     endRun();
-    const r = run = { id: replay ? null : crypto.randomUUID(), snapshot: currentSnapshot(), result: null,
+    const r = run = { id: replay ? null : crypto.randomUUID(), snapshot: currentSnapshot(), result: null, preview: sharedPreview,
       running: false, stop: false, initializing: true };
     r.searches = [];
     renderSetupSummary();
@@ -2717,11 +2723,11 @@ const FightingBuildTool = (() => {
   }, 30_000);
   document.addEventListener('click', (e) => { if (e.target.closest?.('[data-fb-debuff-refresh]')) loadDebuff(); });
 
-  const modelledSkills = () => SKILL_ORDER.filter(k => market.config.skills[k]);
+  const modelledSkills = (source = market) => SKILL_ORDER.filter(k => source.config.skills[k]);
   // Every modelled skill locked at the player's current level.
-  const currentLocks = () => {
-    const current = FightingCore.effectiveSkills(market, market.profile.currentSkills || {});
-    return Object.fromEntries(modelledSkills().map(k => [k, current[k].level]));
+  const currentLocks = (source = market) => {
+    const current = FightingCore.effectiveSkills(source, source.profile.currentSkills || {});
+    return Object.fromEntries(modelledSkills(source).map(k => [k, current[k].level]));
   };
 
   function renderPanels() {
@@ -3056,7 +3062,7 @@ const FightingBuildTool = (() => {
     }
     if (t.id === 'fb-longer') return drive(LONGER_MS);
     if (t.id === 'fb-replay-save') return downloadInputs();
-    if (t.closest?.('#fb-age')) { $username.value = market.profile.username; return handleSubmit(); }
+    if (t.closest?.('#fb-age')) { clearToolCache(); $username.value = market.profile.username; return handleSubmit(); }
     if (t.closest?.('#fb-chart-full')) return openFullChart();
     const view = t.closest?.('[data-fb-view]');
     if (view) { ({ bands, all: chartAll = false } = VIEWS[+view.dataset.fbView]); renderCharts(); return renderBrowse(); }
@@ -3206,7 +3212,44 @@ const FightingBuildTool = (() => {
   }
 
   let loadToken = 0;
-  async function handleSubmit() {
+  function playerDraft(source) {
+    const stored = readManualStore()[source.profile.userId];
+    return stored ? FightingCompare.cleanStrategy(source, stored) : FightingCompare.profileDraft(source);
+  }
+
+  // One unsaved search for the dashboard. Share the in-flight market load
+  // with the full tool, without replacing a saved search or its settings.
+  let preview = null;
+  async function previewBuilds(player, update) {
+    preview?.worker?.terminate();
+    const job = preview = { player, update, at: Date.now(), generation: toolCacheGeneration,
+      load: EmployeeModel.ready.then(() => FightingSnapshot.load(player)) };
+    try {
+      const source = await job.load;
+      if (preview !== job) return;
+      const snapshot = FightingSnapshot.withSettings(source, { skillLocks: currentLocks(source) });
+      const draft = playerDraft(source);
+      const own = FightingCore.evaluateStrategy(ownPhaseGear(FightingCompare.withManualGear(snapshot, draft)), draft);
+      const worker = job.worker = new Worker(WORKER_URL);
+      worker.onerror = () => {
+        worker.terminate();
+        if (job === preview) update({ error: 'Search unavailable. Try opening the full tool.' });
+      };
+      worker.onmessage = ({ data: { result, running } }) => {
+        if (!running) { worker.terminate(); job.worker = null; }
+        if (job !== preview) return;
+        if (result.infeasible.length) return update({ error: result.infeasible.join(' ') });
+        update({ damage: own.figures.dailyDamage, running,
+          picks: FightingSearch.pickRoles(result.frontier, snapshot.settings) });
+      };
+      worker.postMessage({ snapshot, seed: SEED, until: Date.now() + INITIAL_MS });
+    } catch (error) {
+      job.worker?.terminate();
+      if (preview === job) { preview = null; update({ error: error.message }); }
+    }
+  }
+
+  async function handleSubmit({ fromDashboard = false } = {}) {
     const raw = $username.value.trim();
     if (!raw) { setStatus('Please enter an in-game username.', true); $username.focus(); return; }
     if (insecure()) { setStatus(insecure(), true); return; }
@@ -3224,18 +3267,22 @@ const FightingBuildTool = (() => {
     steps.reset();
     try {
       steps.setStep(1, 'active', { sub: `Searching for "${raw}"` });
-      const player = await resolveUsername(raw);
+      const shared = fromDashboard && preview?.player.username.toLowerCase() === raw.toLowerCase()
+        && preview.generation === toolCacheGeneration && Date.now() - preview.at < MARKET_TTL_MS ? preview : null;
+      const player = shared?.player ?? await resolveUsername(raw);
       if (mine !== loadToken) return;
       if (!player) { steps.markActiveAsError('No user found'); throw new Error(`No War Era user found with username "${raw}".`); }
       enforceIrishOnly(player.country ?? player.countryId, player.username);
       steps.setStep(1, 'done', { count: `→ ${player.username}` });
       try { window.history.replaceState(null, '', `#fighting-build?u=${encodeURIComponent(player.username)}`); } catch {}
 
-      const loaded = await FightingSnapshot.load(player, { step: (n, state, info) => { if (mine === loadToken) steps.setStep(n, state, info); } });
+      const step = (n, state, info) => { if (mine === loadToken) steps.setStep(n, state, info); };
+      const loaded = await (shared?.load ?? FightingSnapshot.load(player, { step }));
       if (mine !== loadToken) return;
+      // Finish the preview at its latest round before using the full worker pool.
+      shared?.worker?.postMessage({ stop: true });
       market = loaded;
-      const stored = readManualStore()[market.profile.userId];
-      manual = stored ? FightingCompare.cleanStrategy(market, stored) : FightingCompare.profileDraft(market);
+      manual = playerDraft(market);
       edit = toEdit(manual);
       setStatus('');
       // A fresh load starts with the skills as they are; unlock any to let the search move points.
@@ -3243,7 +3290,7 @@ const FightingBuildTool = (() => {
       selectedId = null;
       steps.fadeOut(300);
       renderShell();
-      startSearch();
+      startSearch(shared);
       takeShared();
       RecentPlayers.remember(player.username);
     } catch (e) {
@@ -3261,7 +3308,8 @@ const FightingBuildTool = (() => {
 
   let restoredOnce = false;
   return {
-    async activate(params) {
+    previewBuilds,
+    async activate(params, { refresh = false } = {}) {
       const u = (params && params.get && params.get('u')) || '';
       const b = params?.get?.('b');
       if (b) {
@@ -3270,13 +3318,14 @@ const FightingBuildTool = (() => {
       }
       if (run) renderDataAge();
       if (market && document.getElementById('fb-debuff')) loadDebuff();
+      if (refresh) restoredOnce = true;
       if (!restoredOnce) {
         restoredOnce = true;
         const mine = loadToken;
         if (await restoreSearch(u, mine)) return takeShared();
         if (mine !== loadToken) return;
       }
-      if (u && $username.value.toLowerCase() !== u.toLowerCase()) { $username.value = u; handleSubmit(); }
+      if (u && (refresh || $username.value.toLowerCase() !== u.toLowerCase())) { $username.value = u; handleSubmit({ fromDashboard: true }); }
       else if (!u && !$username.value) $username.focus();
       takeShared();
     },

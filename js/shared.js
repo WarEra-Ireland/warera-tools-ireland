@@ -469,23 +469,30 @@ function _retryAfterMs(headers) {
 //   }
 // }
 
-/* ── Session request cache ──────────────────────────────────────────
- *  In-flight dedup is always on: concurrent identical requests share one
- *  promise (pure win, no staleness). The resolved cache, serving a past
- *  value for idempotent endpoints with a TTL, is OFF by default so the
- *  live tools behave exactly as before (Refresh stays fresh). The toolkit
- *  shell switches it on via setTrpcCache(true) to harmonise calls across
- *  tools and let its background prefetch warm data before a username is
- *  typed, then switches it off (clearing it) on leave. Volatile endpoints
- *  are never resolved-cached.
- */
-const TRPC_CACHE_TTL_MS = 90_000;
-const TRPC_VOLATILE = new Set([
-  'transaction.getPaginatedTransactions',
-  'manager.getByCompanyId',
-]);
+/* The dashboard and hosted tools share successful reads for this tab.
+ * Only public market samples qualify for transaction caching. A player's
+ * own history and the game's live clock always go back to the server. */
+const MARKET_TTL_MS = 60_000;
+function toolCacheTTL(endpoint, input) {
+  switch (endpoint) {
+    case 'gameConfig.getGameConfig': return 3_600_000;
+    case 'gameConfig.getDates': return 0;
+    case 'transaction.getPaginatedTransactions':
+      return !input?.userId && input?.itemCode && ['trading', 'itemMarket'].includes(input.transactionType)
+        ? MARKET_TTL_MS : 0;
+    case 'managerOffer.getWageStats': return MARKET_TTL_MS;
+    case 'wealthHistory': return 300_000;
+  }
+  switch (endpoint.split('.')[0]) {
+    case 'country': case 'region': return 900_000;
+    case 'user': case 'search': case 'inventory': case 'company': case 'work': return 120_000;
+    case 'mu': case 'muLeague': return 300_000;
+    case 'tradingOrder': case 'itemTrading': case 'gameStat': return MARKET_TTL_MS;
+    default: return 90_000;
+  }
+}
 let _trpcCacheOn = false;
-let _trpcCacheOwner = null;
+let toolCacheGeneration = 0;
 const _trpcInflight = new Map();
 const _trpcResolved = new Map();
 
@@ -512,17 +519,20 @@ function _trpcKey(endpoint, input, batch = false) {
   return `${batch ? 'batch' : 'single'}|${endpoint}|${JSON.stringify(input ?? {})}`;
 }
 
-function _cacheSet(key, value) {
+function _cacheSet(endpoint, input, value) {
+  const ttl = toolCacheTTL(endpoint, input);
+  if (!_trpcCacheOn || !ttl) return;
+  const key = _trpcKey(endpoint, input);
   // Delete first so insertion order tracks most-recent write, making the
   // overflow eviction below drop genuinely old entries rather than
   // frequently-refreshed ones that merely got there early.
   _trpcResolved.delete(key);
-  _trpcResolved.set(key, { value, ts: Date.now() });
+  _trpcResolved.set(key, { value, expires: Date.now() + ttl });
   if (_trpcResolved.size <= TRPC_CACHE_MAX_ENTRIES) return;
 
   const now = Date.now();
   for (const [k, entry] of _trpcResolved) {
-    if (now - entry.ts >= TRPC_CACHE_TTL_MS) _trpcResolved.delete(k);
+    if (now >= entry.expires) _trpcResolved.delete(k);
   }
   while (_trpcResolved.size > TRPC_CACHE_MAX_ENTRIES) {
     const oldest = _trpcResolved.keys().next().value;
@@ -540,11 +550,11 @@ function _cacheSet(key, value) {
  * @returns {*|symbol} The cached value, or TRPC_CACHE_MISS.
  */
 function _trpcCachedItem(endpoint, input, fresh = false) {
-  if (fresh || !_trpcResolvable(endpoint)) return TRPC_CACHE_MISS;
+  if (fresh || !_trpcCacheOn) return TRPC_CACHE_MISS;
   const key = _trpcKey(endpoint, input);
   const entry = _trpcResolved.get(key);
   if (!entry) return TRPC_CACHE_MISS;
-  if (Date.now() - entry.ts >= TRPC_CACHE_TTL_MS) {
+  if (Date.now() >= entry.expires) {
     _trpcResolved.delete(key);        // evict on read; nothing else sweeps
     return TRPC_CACHE_MISS;
   }
@@ -558,57 +568,75 @@ function _trpcCachedItem(endpoint, input, fresh = false) {
  *  serving a wrong absence.
  */
 function _cacheBatchItems(endpoint, inputs, settled) {
-  if (!_trpcResolvable(endpoint)) return;
   for (let i = 0; i < settled.length; i++) {
     if (settled[i]?.status === 'fulfilled') {
-      _cacheSet(_trpcKey(endpoint, inputs[i]), settled[i].value);
+      _cacheSet(endpoint, inputs[i], settled[i].value);
     }
   }
 }
 
-/**
- * Enable or disable the optional 90-second resolved-value cache.
- *
- * In-flight deduplication is independent of this switch and remains active.
- * Disabling the cache immediately clears all resolved values; it does not
- * cancel requests that are already running. Volatile endpoints listed in
- * TRPC_VOLATILE are never resolved-cached, even while caching is enabled.
- *
- * The cache is a single global owned by one view at a time, and every owner
- * releases it on the way out. Pass an `owner` token so a release only lands
- * if that view still holds it: several views tear down on the same
- * hashchange as the next one mounts, and without this the correctness of the
- * whole scheme rests on the order the listeners happen to be registered in,
- * i.e. on script order in index.html. Reorder two <script> tags and the
- * incoming view's freshly warmed cache gets wiped by the outgoing view's
- * teardown, silently and with no error. An owner-less release is
- * unconditional, preserving the original behaviour for any caller that
- * doesn't care.
- *
- * @param {boolean} on Whether resolved responses may be reused.
- * @param {?string} [owner=null] Token identifying the view; required to make a release conditional.
- * @returns {void}
- */
-function setTrpcCache(on, owner = null) {
-  if (on) {
-    _trpcCacheOwner = owner;
-    _trpcCacheOn = true;
-    return;
+// A refresh starts a new generation. Older reads can still finish for
+// their callers, but cannot overwrite fresh values or remove newer requests.
+function clearToolCache(groups = null) {
+  toolCacheGeneration++;
+  for (const cache of [_trpcResolved, _trpcInflight]) {
+    if (!groups) { cache.clear(); continue; }
+    for (const key of cache.keys()) {
+      const endpoint = key.split('|', 2)[1];
+      if (groups.includes(endpoint.split('.')[0])) cache.delete(key);
+    }
   }
-  // A release from a view that no longer holds the cache is stale - ignore it
-  // rather than clearing out whoever took over.
-  if (owner != null && _trpcCacheOwner !== owner) return;
-  _trpcCacheOwner = null;
-  _trpcCacheOn = false;
-  _trpcResolved.clear();
 }
 
-/** @returns {?string} The owner token currently holding the cache, if any. */
-function getTrpcCacheOwner() { return _trpcCacheOwner; }
+function setTrpcCache(on) {
+  if (_trpcCacheOn && !on) clearToolCache();
+  _trpcCacheOn = on;
+}
 
-/** @returns {boolean} Whether this endpoint may use the resolved cache. */
-function _trpcResolvable(endpoint) {
-  return _trpcCacheOn && !TRPC_VOLATILE.has(endpoint);
+// A pick can also change coworkers and company output. Keep unrelated
+// prices, regions and profiles, and let the live checks refill these keys.
+function invalidateTraining(companyId, userId) {
+  toolCacheGeneration++;
+  const affected = [
+    ['employee.getCompanyEmployees', { companyId }],
+    ['employee.getCompanyEstimate', { companyId }],
+    ['employee.getManagerPointValue', { companyId }],
+    ['company.getById', { companyId }],
+    ['work.getStatsByCompany', { companyId }],
+    ['work.getStatsByCompany', { companyId, days: 2 }],
+    ['user.getUserById', { userId }],
+  ];
+  for (const [endpoint, input] of affected) {
+    _trpcResolved.delete(_trpcKey(endpoint, input));
+    _trpcInflight.delete(_trpcKey(endpoint, input));
+  }
+  for (const key of _trpcInflight.keys()) {
+    if (affected.some(([endpoint, input]) => key.startsWith(`batch|${endpoint}|`) && key.includes(JSON.stringify(input)))) {
+      _trpcInflight.delete(key);
+    }
+  }
+}
+
+function sharedRead(key, load, store) {
+  if (_trpcInflight.has(key)) return _trpcInflight.get(key);
+  const request = load().then(value => {
+    if (_trpcInflight.get(key) === request) store(value);
+    return value;
+  }).finally(() => { if (_trpcInflight.get(key) === request) _trpcInflight.delete(key); });
+  _trpcInflight.set(key, request);
+  return request;
+}
+
+function wealthHistory(userId) {
+  const hit = _trpcCachedItem('wealthHistory', userId);
+  if (hit !== TRPC_CACHE_MISS) return Promise.resolve(hit);
+  const key = _trpcKey('wealthHistory', userId);
+  return sharedRead(key, async () => {
+    const url = `data/wealth/${encodeURIComponent(userId)}.json?t=${Math.floor(Date.now() / 30000)}`;
+    const res = await fetch(url, { cache: 'no-cache' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }, data => _cacheSet('wealthHistory', userId, data));
 }
 
 /**
@@ -671,26 +699,16 @@ function trpc(endpoint, inputOrInputs = {}, {
 
   const key = _trpcKey(endpoint, inputOrInputs, batch);
 
-  // Serve a fresh-enough resolved value when caching is on for this endpoint.
-  if (_trpcResolvable(endpoint) && !fresh) {
-    const hit = _trpcResolved.get(key);
-    if (hit && Date.now() - hit.ts < TRPC_CACHE_TTL_MS) return Promise.resolve(hit.value);
+  if (!batch) {
+    const hit = _trpcCachedItem(endpoint, inputOrInputs, fresh);
+    if (hit !== TRPC_CACHE_MISS) return Promise.resolve(hit);
   }
-  // Share an identical request already in flight.
-  if (_trpcInflight.has(key)) return _trpcInflight.get(key);
-
-  const p = _trpcExec(endpoint, inputOrInputs, { batch, retry, timeoutMs }, 1)
-    .then(value => {
-      // A batch caches per item rather than as one all-or-nothing blob, so a
-      // single bad item no longer discards the other 99, and the successes
-      // are reusable by any overlapping list or scalar lookup later.
+  return sharedRead(key,
+    () => _trpcExec(endpoint, inputOrInputs, { batch, retry, timeoutMs }, 1),
+    value => {
       if (batch) _cacheBatchItems(endpoint, inputOrInputs, value);
-      else if (_trpcResolvable(endpoint)) _cacheSet(key, value);
-      return value;
-    })
-    .finally(() => { _trpcInflight.delete(key); });
-  _trpcInflight.set(key, p);
-  return p;
+      else _cacheSet(endpoint, inputOrInputs, value);
+    });
 }
 
 /*

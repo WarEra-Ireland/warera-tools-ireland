@@ -49,9 +49,8 @@ js/
   shared.js       Loaded first. Data layer + helpers. Tools depend on this.
   toolkit.js      Home/landing shell + tab navigation
   advisor.js      Company Migration Advisor
-  clockin.js      Manager Check-In Monitor
+  clockin.js      Managers
   softcap.js      Gear Softcap Advisor
-  buddy-finder.js Buddy Finder (public)
   product-picker.js Top products (best product per company, v0.27)
   employee-core.js  Training card value model, no DOM (also runs in Node)
   employee-model.js Loads the employee model (WASM) on the page and in the planner worker
@@ -96,8 +95,7 @@ Routing is hash-based and deep-linkable. Parameters sit inside the hash after a 
 #mu?filter=open       MU tool with the "Has slots" filter applied
 #advisor              Migration Advisor, empty
 #advisor?u=toie       Migration Advisor pre-loaded for a user
-#clockin?u=toie       Clock-In Monitor pre-loaded for a user
-#buddy-finder?u=toie  Buddy Finder pre-loaded for a user
+#clockin?u=toie       Managers pre-loaded for a user
 ```
 
 `router.js` parses the hash into `{ view, params }`, toggles the right section active, shows or hides the tab bar and back link, and calls the tool's `activate(params)`.
@@ -152,11 +150,20 @@ Mixed-endpoint batching isn't supported; a `Promise.all` over several different 
 
 This depends on the Worker's `Access-Control-Expose-Headers` — the rate-limit headers reach the browser but stay invisible to `fetch()` unless they're listed there. Drop that and the tools still retry, just blind, on a fixed fallback wait.
 
-**Caching.** Two independent mechanisms sit behind `trpc`. *In-flight dedupe* is always on and shares one promise between identical concurrent calls. The *resolved cache* is opt-in via `setTrpcCache(true)`, holds values for 90s, and skips endpoints in `TRPC_VOLATILE` (`transaction.getPaginatedTransactions`, `manager.getByCompanyId`).
+**Caching.** The dashboard and Irish tools share an in-memory cache in the current tab. The router keeps it active when you switch between them. Leaving both clears it. Load requests a fresh read even for the same player. Refresh controls can also bypass individual cached values with `fresh: true`. Recording a training choice invalidates the affected company's data and the player's profile. The live checks for the result always request fresh data.
 
-The resolved cache is **per item, not per request**. A batched result is stored under the key each input would have had as a scalar call, so the two share freely in both directions: a 100-user batch fills the cache for a later single lookup, and an overlapping list only fetches the difference. Order and chunk boundaries don't matter, and a failed item no longer stops its neighbours being cached — only fulfilled items are stored, so a 404 is never cached and stuck for 90s. Entries are evicted on read when stale and capped at `TRPC_CACHE_MAX_ENTRIES`, since nothing else sweeps them.
+| Data | Reuse for |
+| --- | --- |
+| Game configuration | 1 hour |
+| Countries and regions | 15 minutes |
+| Military units and wealth history | 5 minutes |
+| Profiles, companies and production stats | 2 minutes |
+| Employees, managers and other lookups | 90 seconds |
+| Market prices, public sales samples and wage statistics | 1 minute |
 
-Note the cache is off by default and only two places switch it on: dashboard during a run, and the toolkit shell while you're on `#home` (which covers tools hosted inside it). Each passes an owner token — `setTrpcCache(true, 'toolkit')` — and a release only lands if that view still holds the cache. Several views tear down on the same `hashchange` that mounts the next one, so without this the scheme's correctness rests on the order the listeners were registered, i.e. on `<script>` order in `index.html`; reorder two tags and the incoming view's freshly warmed cache is wiped by the outgoing view's teardown, silently. A tool opened standalone runs with in-flight dedupe only. That makes `fresh: true` a no-op wherever the cache is off — it's a correctness marker for calls that must never serve a warmed value (donation-draw resolves money), not something that changes behaviour today.
+Personal transactions and the live game clock skip the cache. These lifetimes apply when reading data. They do not reset an open tool's results or edits on a timer.
+
+Identical concurrent calls share one promise. Successful batch items share keys with scalar calls, so `trpcMany` only requests missing or expired inputs. Failed items are retried on the next lookup. The cache holds up to `TRPC_CACHE_MAX_ENTRIES` items.
 
 **`enforceIrishOnly(country, username)`** throws unless the user is an Irish citizen or the `bypass=1` URL flag is set. Personal tools call this right after resolving a username, before any expensive loading. A `null` country passes through (the resolution path reports its own error).
 
@@ -172,7 +179,7 @@ The panel also reports rate-limit waits on its own. `reset()` claims the global 
 
 ### Username resolution
 
-Several tools need to turn a typed username into a user ID. The game's `search.searchAnything` is fuzzy and relevance-ranked, so the first result is not guaranteed to be an exact match. The shared pattern, used in advisor, clock-in, and buddy-finder, is:
+Several tools need to turn a typed username into a user ID. The game's `search.searchAnything` is fuzzy and relevance-ranked, so the first result is not guaranteed to be an exact match. The shared pattern, used in Advisor and Managers, is:
 
 1. Search for the text.
 2. Fetch lite profiles for the top results.
@@ -205,11 +212,13 @@ Abroad cards compare "employee output from location" (core bonus minus the tax's
 
 `AdvisorTool.loadPlacements(userId)` is also what the dashboard's Migration card calls.
 
-### Manager Check-In Monitor (`clockin.js`)
+### Managers (`clockin.js`)
 
-Lists each active company and its current manager using `manager.getByCompanyId`, with vacancies shown explicitly. Active/Inactive comes from the manager's `isInactive` flag. Cards show hourly pay, the production bonus, unpaid hours, and the profile's latest login and manager care timestamps. Missing profile data is shown as Unknown; failed company or manager lookups stop the run rather than imply vacancies.
+Ranks hires, pay cuts, replacements, contract endings and moves by estimated daily profit gain. Each is compared with the current contracts, so overlapping alternatives should be considered separately. Pricing uses recent trade margins, the production added per Management point and the market wage band. Citizenship has no effect on these recommendations.
 
-The inactive filter uses the game's status. Sorting uses last login, with unknown timestamps last. Payroll is the sum of current hourly wages across all listed contracts multiplied by 3, 6 or 24 hours, assuming contracts and rates stay unchanged. It includes inactive managers and excludes unknown wages with a notice.
+The Companies tab lists each active company and its current manager using `manager.getByCompanyId`, with vacancies shown explicitly. Active/Inactive comes from the manager's `isInactive` flag. Cards show hourly pay, the production bonus, unpaid hours, and the profile's latest login and manager care timestamps. Missing profile data is shown as Unknown; failed company or manager lookups stop the run rather than imply vacancies.
+
+The inactive filter uses the game's status. Sorting uses last login, with unknown timestamps last. Payroll is the sum of current hourly wages across all listed contracts multiplied by 3, 6 or 24 hours, assuming contracts and rates stay unchanged. It excludes inactive managers and flags unknown wages.
 
 This replaces the removed player-worker roster and wage timeline. Hourly payments do not indicate attendance, and the API exposes no manager check-in history. The existing `#clockin?u=toie` route, Irish citizenship restriction and bypass parameter remain supported.
 
@@ -257,16 +266,6 @@ Nothing is hardcoded. The soft caps, the skill level tables and every equipment 
 The skill dropdown recalculates the bands as if the player had that skill level. Assuming skills can't be respecced, bands entirely below the skill contribution are filtered out of both the target list and the band table.
 
 One limitation, stated in the tool's how-to: `totalAfterSoftCap` is the only value the API exposes and the only one the game client consumes, but combat is resolved server-side. If the server rolled against an unrounded value, the bottom of a band would be marginally worse than the top.
-
-### Buddy Finder (`buddy-finder.js`)
-
-A self-service tool for the Irish buddy pool.
-
-Buddies are not reciprocal pairs. Any Irish player can have a buddy managing each of their companies, while managing just one company themselves. A buddy is any Irish manager, whatever the wage. Every other company is an open slot, including one with a foreign manager.
-
-Each search scans the whole pool: every Irish citizen's profile, their companies (`company.getCompanies`) and each company's manager (`manager.getByCompanyId`). Batched, that is under 20 requests for 130 citizens and 1,150 companies. A batch counts once against the game's rate limit. The API has no lookup from a player to the company they manage, so the scan is also what shows whether a player already manages an Irish company. It cannot see Irish players managing foreign companies. A failed profile, company list or contract stops the search rather than miscounting slots. `manager-core.js` holds the pool and ranking logic.
-
-Results are a sortable table of every active Irish player. Management available is a player's Management when they can take a manager job: level 10 or above and not managing an Irish company. Manager jobs available is how many of their companies have no Irish manager. The table starts with the most jobs available, breaking ties by players free to manage, then higher Management, then username. The dashboard's Buddy Finder card shows the player's buddies, open slots and the top players free to manage.
 
 ### Ireland Donation Draw (`donation-draw.js`)
 
@@ -334,7 +333,7 @@ itemTrading.getPrices
 
 There are two separate mechanisms. Don't confuse them.
 
-**Irish-only gate.** Personal tools (advisor, clock-in, buddy-finder) call `enforceIrishOnly` to block non-Irish users. Append `?bypass=1` to the hash for admin or debugging. The MU tool doesn't gate; it filters MUs down to Irish ones instead.
+**Irish-only gate.** Personal tools (Advisor and Managers) call `enforceIrishOnly` to block non-Irish users. Append `?bypass=1` to the hash for admin or debugging. The MU tool doesn't gate; it filters MUs down to Irish ones instead.
 
 **Password-encrypted tools.** Battle Orders (`#battle-orders`, MoD) ships its entire tool (CSS, HTML, JS) as an AES-encrypted blob in the source. The page is useless without the password, so the sensitive logic never reaches an unauthorised browser in readable form. (Caveat: the plaintext payload source, `bo-payload.js`, is also committed, so this only holds if the repo is private; see `.gitignore`.)
 
@@ -351,11 +350,11 @@ The gate code itself (`battle-orders.js`) is plain and public. Only the payload 
 
 ## Styling conventions
 
-`styles.css` defines the dark theme through CSS custom properties in `:root` (`--bg`, `--panel`, `--accent`, `--warn`, `--danger`, `--link`, `--muted`, `--text`, `--border`, and a few more). Use these variables. Don't hardcode colours. Add a new variable only when the existing palette genuinely can't express what you need (the one precedent is `--bf-orange` for the "mismatched" badge, where green, yellow, and red were already taken).
+`styles.css` defines the dark theme through CSS custom properties in `:root` (`--bg`, `--panel`, `--accent`, `--warn`, `--danger`, `--link`, `--muted`, `--text`, `--border`, and a few more). Use these variables. Don't hardcode colours. Add a new variable only when the existing palette genuinely can't express what you need.
 
 Other rules:
 
-- **Scope every tool's classes with a prefix** (`clockin-`, `bf-`, and so on) so styles can't collide across tools sharing one stylesheet.
+- **Scope every tool's classes with a prefix** (`clockin-`, `dp-`, and so on) so styles can't collide across tools sharing one stylesheet.
 - **Reuse shared components** where they exist: `.steps` for loading, `.status` for the status line, `details.howto` for the "how this works" disclosure, `.icon-box` for item icons.
 - **Mobile breakpoints** are at 720px, 640px, 600px, and 380px. Keep each tool's responsive overrides together so the file stays scannable.
 
