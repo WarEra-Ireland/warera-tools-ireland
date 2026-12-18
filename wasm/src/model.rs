@@ -17,6 +17,7 @@ use crate::traits::Trait;
 use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
+use std::hash::Hasher;
 use std::rc::Rc;
 
 /// A finite number, or None.
@@ -95,6 +96,11 @@ pub struct ProductionEvent {
     pub hours_left: f64,
 }
 
+/// A tool held over a stretch, as the projection hands tools out: from and
+/// to, in hours from now, and its bonus in %, `[from, to, bonus]`.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ToolStretch(pub f64, pub f64, pub f64);
+
 /// An employee as the rules read it. Decoded with `DEFAULT_EMPLOYEE` for
 /// what is unknown (see the module doc); an event without a known delta and
 /// hours is left out. A working life needn't be whole days: trait values
@@ -137,6 +143,11 @@ pub struct RulesEmployee {
     pub climber_raise: Option<f64>,
     #[serde(rename = "productionEvents")]
     pub events: Rc<[ProductionEvent]>,
+    /// The tools' part of the bonus as timed changes against today's (a
+    /// tool running out, another handed on), apart from `events`: a price
+    /// values its subject at the bonus reported, with the record's events.
+    #[serde(skip_serializing_if = "is_empty_list")]
+    pub tool_events: Rc<[ProductionEvent]>,
     /// None when the traits aren't known (a coworker's, say).
     pub traits: Option<Rc<[Held]>>,
     pub nationality: Option<Rc<str>>,
@@ -171,6 +182,9 @@ fn is_zero(x: &f64) -> bool {
 fn is_false(x: &bool) -> bool {
     !*x
 }
+fn is_empty_list<T>(x: &Rc<[T]>) -> bool {
+    x.is_empty()
+}
 
 impl Default for RulesEmployee {
     /// `DEFAULT_EMPLOYEE`.
@@ -195,6 +209,7 @@ impl Default for RulesEmployee {
             negotiation_expectation: None,
             climber_raise: None,
             events: Rc::new([]),
+            tool_events: Rc::new([]),
             traits: None,
             nationality: None,
             health_kick_years: 0.0,
@@ -229,6 +244,7 @@ struct EmployeeInput {
     negotiation_expectation: Option<f64>,
     climber_raise: Option<f64>,
     production_events: Option<Vec<EventInput>>,
+    tool_events: Option<Vec<EventInput>>,
     traits: Option<Vec<Held>>,
     nationality: Option<String>,
     health_kick_years: Option<f64>,
@@ -271,6 +287,17 @@ impl From<EmployeeInput> for RulesEmployee {
             climber_raise: known(input.climber_raise).filter(|&raise| raise != 0.0),
             events: input
                 .production_events
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|event| {
+                    Some(ProductionEvent {
+                        delta: known(event.delta)?,
+                        hours_left: known(event.hours)?,
+                    })
+                })
+                .collect(),
+            tool_events: input
+                .tool_events
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|event| {
@@ -394,6 +421,11 @@ pub struct Context {
     /// the company's hiring isn't known, and Recruiter then has no value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recruiter_value: Option<f64>,
+    /// What Recruiter adds for them on the day a Health kick adds to their
+    /// working life, in PP: the seats left over that day. None as for
+    /// `recruiter_value`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recruiter_kick: Option<f64>,
     pub situation: Rc<Situation>,
 }
 
@@ -409,6 +441,7 @@ impl Default for Context {
             energy: Energy::Number(0.0),
             future_training: true,
             recruiter_value: None,
+            recruiter_kick: None,
             situation: Rc::new(Situation::default()),
         }
     }
@@ -425,6 +458,7 @@ struct ContextInput {
     energy_value: Option<Energy>,
     future_training: Option<bool>,
     recruiter_value: Option<f64>,
+    recruiter_kick: Option<f64>,
     situation: Option<Situation>,
 }
 
@@ -440,6 +474,7 @@ impl From<ContextInput> for Context {
             energy: input.energy_value.unwrap_or(d.energy),
             future_training: input.future_training != Some(false),
             recruiter_value: known(input.recruiter_value),
+            recruiter_kick: known(input.recruiter_kick),
             situation: input.situation.map_or(d.situation, Rc::new),
         }
     }
@@ -521,8 +556,9 @@ pub struct Situation {
     pub coworker_models: Option<Rc<[Coworker]>>,
     pub coworker_ids: Rc<[Rc<str>]>,
     /// The Study buddy points coworkers without a model have received, by
-    /// ID (a career's coworkers); missing is none.
-    #[serde(skip)]
+    /// ID, as `[id, points]` pairs (a career's coworkers, or a model read
+    /// without its coworkers); missing is none.
+    #[serde(skip_serializing_if = "is_empty_list")]
     pub study_buddy_received: Rc<[(Rc<str>, f64)]>,
     pub better_paid: f64,
     pub coworker_happiness: Option<f64>,
@@ -536,6 +572,14 @@ pub struct Situation {
     pub tenure_days: f64,
     pub employed_days: f64,
     pub has_tool: bool,
+    /// The hours the held tool has left; None while it lasts the working
+    /// life (or none is held).
+    pub tool_hours: Option<f64>,
+    /// The tools held over the working life as the team hands them out
+    /// (a spare when one runs out, a retiring coworker's): when known, it
+    /// stands for `has_tool` and `tool_hours` beyond today.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_line: Option<Rc<[ToolStretch]>>,
     pub small_storage: bool,
     pub storage_full: bool,
     #[serde(serialize_with = "text_or_empty")]
@@ -584,6 +628,8 @@ impl Default for Situation {
             tenure_days: 0.0,
             employed_days: 0.0,
             has_tool: false,
+            tool_hours: None,
+            tool_line: None,
             small_storage: false,
             storage_full: false,
             nationality: None,
@@ -607,6 +653,7 @@ struct SituationInput {
     peers: Option<Vec<Peer>>,
     coworker_models: Option<Vec<Coworker>>,
     coworker_ids: Option<Vec<String>>,
+    study_buddy_received: Option<Vec<(String, f64)>>,
     better_paid: Option<f64>,
     coworker_happiness: Option<f64>,
     place: Option<String>,
@@ -616,6 +663,8 @@ struct SituationInput {
     tenure_days: Option<f64>,
     employed_days: Option<f64>,
     has_tool: Option<Truthy>,
+    tool_hours: Option<f64>,
+    tool_line: Option<Vec<ToolStretch>>,
     small_storage: Option<Truthy>,
     storage_full: Option<Truthy>,
     nationality: Option<String>,
@@ -650,7 +699,14 @@ impl From<SituationInput> for Situation {
                 .into_iter()
                 .map(Into::into)
                 .collect(),
-            study_buddy_received: d.study_buddy_received,
+            study_buddy_received: input.study_buddy_received.map_or(
+                d.study_buddy_received,
+                |list| {
+                    list.into_iter()
+                        .filter_map(|(id, points)| Some((Rc::from(id), known(Some(points))?)))
+                        .collect()
+                },
+            ),
             better_paid: number(input.better_paid, d.better_paid),
             coworker_happiness: known(input.coworker_happiness),
             place: string(input.place, d.place),
@@ -660,6 +716,8 @@ impl From<SituationInput> for Situation {
             tenure_days: number(input.tenure_days, d.tenure_days),
             employed_days: number(input.employed_days, d.employed_days),
             has_tool: flag(input.has_tool, d.has_tool),
+            tool_hours: known(input.tool_hours),
+            tool_line: input.tool_line.map(Into::into),
             small_storage: flag(input.small_storage, d.small_storage),
             storage_full: flag(input.storage_full, d.storage_full),
             nationality: string(input.nationality, d.nationality),
@@ -740,6 +798,9 @@ pub struct Peer {
     /// The employee priced, among a coworker's peers.
     #[serde(rename = "self")]
     pub is_self: bool,
+    /// Whether they are a woman, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub female: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -751,6 +812,7 @@ struct PeerInput {
     situation: Option<Rc<Situation>>,
     #[serde(default, rename = "self")]
     is_self: Truthy,
+    female: Option<Truthy>,
 }
 
 impl TryFrom<PeerInput> for Peer {
@@ -767,6 +829,7 @@ impl TryFrom<PeerInput> for Peer {
             model: input.model,
             situation: input.situation,
             is_self: input.is_self.0,
+            female: input.female.map(|t| t.0),
         })
     }
 }
@@ -780,6 +843,21 @@ pub struct Coworker {
     pub employee: Rc<RulesEmployee>,
     #[serde(rename = "ctx")]
     pub context: Rc<Context>,
+    /// What each held trait is worth in the coworker's own context, by its
+    /// place in the traits, once worked out.
+    #[serde(skip)]
+    pub held_values: HeldValues,
+}
+
+/// Values worked out once and kept: no part of what a coworker is, so two
+/// coworkers compare equal whatever each has kept.
+#[derive(Clone, Default)]
+pub struct HeldValues(pub std::cell::RefCell<Vec<Option<f64>>>);
+
+impl PartialEq for HeldValues {
+    fn eq(&self, _: &HeldValues) -> bool {
+        true
+    }
 }
 
 #[derive(Deserialize)]
@@ -789,7 +867,11 @@ struct CoworkerInput {
 }
 impl From<CoworkerInput> for Coworker {
     fn from(input: CoworkerInput) -> Coworker {
-        Coworker { employee: Rc::new(input.e), context: Rc::new(input.ctx.unwrap_or_default()) }
+        Coworker {
+            employee: Rc::new(input.e),
+            context: Rc::new(input.ctx.unwrap_or_default()),
+            held_values: HeldValues::default(),
+        }
     }
 }
 
@@ -965,6 +1047,34 @@ impl TryFrom<CardInput> for Card {
 }
 
 impl Card {
+    /// A number equal cards share (cards that differ mostly don't), to look
+    /// a card up among many.
+    pub fn bucket(&self) -> u64 {
+        let mut h = crate::hash::FastHasher::default();
+        h.write_u8(self.kind as u8);
+        for s in [self.stat, self.into] {
+            h.write_u8(s.map_or(0, |s| s as u8 + 1));
+        }
+        // 0 and -0 compare equal.
+        for x in [self.delta, self.drop, self.gain] {
+            h.write_u64(if x == 0.0 { 0 } else { x.to_bits() });
+        }
+        for c in self.code.iter().chain(self.codes.iter().flat_map(|c| c.iter())).chain(&self.to) {
+            match c {
+                Code::Known(t) => h.write_u8(*t as u8 + 1),
+                Code::Unknown(s) => {
+                    h.write_u8(0);
+                    h.write_usize(s.len());
+                    h.write(s.as_bytes());
+                }
+            }
+        }
+        for s in self.arg.iter().chain(&self.coworker) {
+            h.write_usize(s.len());
+            h.write(s.as_bytes());
+        }
+        h.finish()
+    }
     pub const fn new(kind: Kind) -> Card {
         Card {
             kind,

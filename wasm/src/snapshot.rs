@@ -243,37 +243,42 @@ struct SnapshotInput {
     scouting: Option<ScoutingTable>,
 }
 
-/// `scouting(snapshot)` and a snapshot's `scouting`: `{ days, recruiters }`,
-/// `days[d]` what a scout adds to each seat that opens on day d (money,
-/// most first), `recruiters` each Recruiter at work as `[id, working days
-/// left, what a scout adds to the seat they leave]`.
+/// `scouting(snapshot)` and a snapshot's `scouting`: `{ days, recruiters,
+/// leavers }`, `days[d]` what a scout adds to each seat that opens on day d
+/// (money, most first), `recruiters` each Recruiter at work as `[id,
+/// working days left, what a scout adds to the seat they leave]`, and
+/// `leavers` everyone whose retirement opens a seat, alike.
 #[derive(Deserialize, Serialize)]
 pub struct ScoutingTable {
     days: Vec<Vec<f64>>,
     recruiters: Vec<(String, f64, f64)>,
+    #[serde(default)]
+    leavers: Vec<(String, f64, f64)>,
 }
 
 impl ScoutingTable {
     pub fn of(scouting: &Scouting) -> ScoutingTable {
-        ScoutingTable {
-            days: scouting.days.clone(),
-            recruiters: scouting
-                .recruiters
-                .iter()
+        let named = |list: &[(u32, f64, f64)]| {
+            list.iter()
                 .map(|&(id, days, gain)| {
                     (string(id).map_or_else(String::new, |s| s.to_string()), days, gain)
                 })
-                .collect(),
+                .collect()
+        };
+        ScoutingTable {
+            days: scouting.days.clone(),
+            recruiters: named(&scouting.recruiters),
+            leavers: named(&scouting.leavers),
         }
     }
     fn decode(self) -> Scouting {
+        let interned = |list: &[(String, f64, f64)]| {
+            list.iter().map(|(id, days, gain)| (intern(id), *days, *gain)).collect()
+        };
         Scouting {
             days: self.days,
-            recruiters: self
-                .recruiters
-                .iter()
-                .map(|(id, days, gain)| (intern(id), *days, *gain))
-                .collect(),
+            recruiters: interned(&self.recruiters),
+            leavers: interned(&self.leavers),
         }
     }
 }
@@ -529,6 +534,7 @@ fn scouting_of(companies: &[Company], employees: &[Employee]) -> Scouting {
     let hiring = |c: &Company| c.scout_value.is_some() && !c.excluded && !c.record.disabled;
     let mut openings: Vec<(f64, f64)> = Vec::new();
     let mut recruiters: Vec<(u32, f64, f64)> = Vec::new();
+    let mut leavers: Vec<(u32, f64, f64)> = Vec::new();
     for c in companies.iter().filter(|c| hiring(c)) {
         let members: Vec<&EmployeeRecord> =
             employees.iter().map(|e| &e.record).filter(|r| r.company == c.record.id).collect();
@@ -543,8 +549,9 @@ fn scouting_of(companies: &[Company], employees: &[Employee]) -> Scouting {
                 .filter(|r| r.flags & RECRUITER != 0)
                 .map(|r| (r.id, working_days(r), gain.max(0.0))),
         );
+        leavers.extend(members.iter().map(|r| (r.id, working_days(r), gain.max(0.0))));
     }
-    Scouting::new(openings.into_iter(), recruiters)
+    Scouting::new(openings.into_iter(), recruiters, leavers)
 }
 
 impl From<SnapshotInput> for Snapshot {
@@ -684,6 +691,7 @@ impl From<EmployeeInput> for Employee {
             flags: 0,
             reported_team_luck: 0.0,
             reported_own_luck: 0.0,
+            reported_trainer: false,
             happiness_events: events(e.happiness_events),
             production_events: events(e.production_events),
             training_values,
@@ -691,6 +699,7 @@ impl From<EmployeeInput> for Employee {
         record.update_flags();
         record.reported_team_luck = record.team_luck();
         record.reported_own_luck = record.reported_own_trait_luck();
+        record.reported_trainer = record.flags & project::flag::TRAINER != 0;
         let finite_bit = |v: Option<f64>, bit: u8| if is_finite(v) { 1 << bit } else { 0 };
         let equipped = e.equipped.as_ref().map_or(0, |x| intern_optional(x.id.as_deref()));
         let check = EmployeeCheck {

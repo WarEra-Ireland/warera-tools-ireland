@@ -532,9 +532,10 @@ const EmployeePlanner = (() => {
       const ctx = { ...context, ppValue: snapshot.ppValue || 1, situation: { ...context.situation,
         gender: subject.gender, product: companies.find(c => c.id === subject.company).product } };
       // The subject's record carries timed happiness events; the rules read
-      // today's happiness, unknown unless the options give it. The module
-      // fills in the defaults.
-      const e = { ...employee, ...subject, happiness: employee.happiness ?? null,
+      // today's happiness, unknown unless the options give it. The record's
+      // trainings left are before the next draw, which the options' employee
+      // has spent already when no hand waits. The module fills in the defaults.
+      const e = { ...employee, ...subject, happiness: employee.happiness ?? null, potentialLeft: employee.potentialLeft ?? subject.potentialLeft,
         wageExpectation: employee.wageExpectation ?? api().wageExpectation(subject.wage, EC.paidProduction(subject), snapshot.ppValue || 1) };
       const forecastEmployee = { ...e, luck: employee.luck ?? e.luck };
       const toolOf = x => tools.get(Object.hasOwn(assigned, x.id) ? assigned[x.id] : x.equipped?.id) || null;
@@ -562,14 +563,14 @@ const EmployeePlanner = (() => {
       // `leftOut`, on such a quote only: the trait of Two new habits its
       // value doesn't count.
       const quoteOf = q => {
-        if (q.kind === 'reroll' || q.kind === 'secondWind') return { value: q.value, stay: q.stay, outcomes: [], plan: explain(q.plan), forecast: true, note: QUOTE_NOTES[q.kind] };
+        if (q.kind === 'reroll' || q.kind === 'secondWind') return { value: q.value, stay: q.stay, cost: q.cost, outcomes: [], plan: explain(q.plan), forecast: true, note: QUOTE_NOTES[q.kind] };
         if (q.kind === 'wildCard') return { value: q.value, stay: q.stay, outcomes: [], plan: explain(q.plan), coverage: 'trait-plus-stat', note: QUOTE_NOTES.wildCard };
         if (q.kind === 'unpriced') {
           const u = q.unpriced, row = u ? EC.TRAIT[u] : undefined;
           return { value: null, stay: null, outcomes: [], note: u && !row ? 'Trait not known to this tool.'
             : row?.unpriced || (row?.partner ? 'Linked employee is unknown; this trait is not a Habit outcome.' : 'Card is not available.'), plan: explain(q.plan) };
         }
-        return { value: q.value, stay: q.stay, outcomes: q.outcomes.map(o => ({ p: o.p, arg: o.arg, value: o.value, stay: o.stay, plan: explain(o.plan) })),
+        return { value: q.value, stay: q.stay, cost: q.cost, outcomes: q.outcomes.map(o => ({ p: o.p, arg: o.arg, value: o.value, stay: o.stay, cost: o.cost, plan: explain(o.plan) })),
           plan: explain(q.plan), coverage: q.coverage, note: q.note === 'assumptions' ? (notes ??= coverage(s, null, true).join(' ')) : OUTCOME_NOTES[q.note] ?? null,
           ...(q.unpriced ? { leftOut: q.unpriced } : {}) };
       };
@@ -590,16 +591,56 @@ const EmployeePlanner = (() => {
   // With `arrangement` (the planner's: [{ employee, company, tool }]), the
   // career runs where it puts the subject, among the coworkers and with the
   // tools it gives them, as if the moves were made now: whoever moves starts
-  // a new tenure, and a roster that changes drops the game's reported Luck
-  // and training allowance, which held for the old one. Product switches
+  // a new tenure, a roster that changes drops the game's reported Luck and
+  // training allowance, which held for the old one (the career works them
+  // out on the new roster), and the seats that open are the planned
+  // companies'. Product switches
   // are not applied: the company keeps its good.
-  // The team's scouted Recruits (the module's `scouting`), once per snapshot.
+  // The team's scouted Recruits (the module's `scouting`) with everyone
+  // where `companyOf` puts them, once per snapshot and set of moves.
   const scoutings = new WeakMap();
-  function scoutingOf(snapshot) {
-    if (!scoutings.has(snapshot)) scoutings.set(snapshot, decoded(snapshot, h => api().scouting(h)) ?? null);
-    return scoutings.get(snapshot);
+  function scoutingOf(snapshot, companyOf) {
+    if (!scoutings.has(snapshot)) scoutings.set(snapshot, new Map());
+    const byMoves = scoutings.get(snapshot);
+    const moved = snapshot.employees.filter(e => companyOf(e) !== e.company);
+    const key = JSON.stringify(moved.map(e => [e.id, companyOf(e)]));
+    if (!byMoves.has(key)) {
+      const planned = moved.length ? { ...snapshot, employees: snapshot.employees.map(e => moved.includes(e) ? { ...e, company: companyOf(e) } : e) } : snapshot;
+      byMoves.set(key, decoded(planned, h => api().scouting(h)) ?? null);
+    }
+    return byMoves.get(key);
   }
-  function careerOptions(snapshot, subjectId, hand, { seed = 1729, start = 0, count = 64, energyValue = 0, arrangement = null } = {}) {
+  // With `plans` ([{ arrangement, slots: [{ slot, draw }] }]), each plan's
+  // careers run in its own arrangement with only its slots of `hand`, and
+  // all of them in one batch on the same random numbers (the module's
+  // CareerSet): `arms` then lists every plan's arms in order, taking
+  // nothing first, each { plan (its index), slot (null for taking
+  // nothing), card }. A slot's `draw` keeps its first draw to those ranges
+  // of the draw ([lo, hi, ...]; null for any), so a card whose outcomes
+  // take different plans is played on each plan's outcomes alone.
+  function careerOptions(snapshot, subjectId, hand, { seed = 1729, start = 0, count = 64, energyValue = 0, arrangement = null, plans = null } = {}) {
+    if (plans) {
+      if (!plans.length) throw Error('A plan is required.');
+      const built = [];
+      try {
+        for (const p of plans) {
+          const kept = new Map(p.slots.map(x => [x.slot, x.draw ?? null]));
+          built.push(oneCareer(snapshot, subjectId, hand.map((c, slot) => kept.has(slot) ? c : null), energyValue, p.arrangement ?? null,
+            hand.map((c, slot) => kept.get(slot) ?? null)));
+        }
+      } catch (error) { for (const b of built) b.career.free(); throw error; }
+      const set = new (api().CareerSet)();
+      for (const b of built) set.add(b.career);
+      const arms = built.flatMap((b, plan) => b.arms.map(a => ({ ...a, plan })));
+      const played = new Set(arms.map(a => a.slot));
+      const career = { batch: (...a) => set.batch(...a), metrics: () => set.metrics(), free: () => { set.free(); for (const b of built) b.career.free(); } };
+      return { employee: built[0].employee, arms, skipped: hand.flatMap((c, slot) => c && !played.has(slot) ? [slot] : []), seed, start, count,
+        rules: built[0].rules, horizon: Math.max(...built.map(b => b.horizon)), career };
+    }
+    const one = oneCareer(snapshot, subjectId, hand, energyValue, arrangement, null);
+    return { employee: one.employee, arms: one.arms, skipped: Array.from(one.career.skipped()), seed, start, count, rules: one.rules, horizon: one.horizon, career: one.career };
+  }
+  function oneCareer(snapshot, subjectId, hand, energyValue, arrangement, draws) {
     const placed = arrangement && new Map(arrangement.map(a => [a.employee, a]));
     const companyOf = e => placed?.get(e.id)?.company ?? e.company;
     const found = snapshot.employees.find(e => e.id === subjectId);
@@ -609,9 +650,9 @@ const EmployeePlanner = (() => {
     if (!(pp > 0)) throw Error('Market production-point value is required.');
     // Only the subject's company is projected, so only its data must be complete.
     let roster = snapshot.employees.filter(e => companyOf(e) === company.id);
-    let tools;
+    let tools, changed = false;
     if (placed) {
-      const changed = roster.some(e => e.company !== company.id) || roster.length !== snapshot.employees.filter(e => e.company === company.id).length;
+      changed = roster.some(e => e.company !== company.id) || roster.length !== snapshot.employees.filter(e => e.company === company.id).length;
       roster = roster.map(e => {
         const at = placed.get(e.id);
         const tool = at ? snapshot.tools.find(t => t.id === at.tool) : e.equipped;
@@ -625,19 +666,24 @@ const EmployeePlanner = (() => {
       tools = snapshot.tools.filter(t => ids.has(t.holder) || roster.some(e => e.equipped?.id === t.id));
     }
     const subject = roster.find(e => e.id === subjectId);
-    // The team's scouted Recruits come from every company: the subject's
-    // own company carries the table.
-    const scouting = company.scoutValue != null ? scoutingOf(snapshot) : null;
+    // The team's scouted Recruits come from every company, as planned: the
+    // subject's own company carries the table.
+    const scouting = company.scoutValue != null ? scoutingOf(snapshot, companyOf) : null;
     const local = { ...snapshot, days: 1, companies: [company], employees: roster, tools, ...(scouting ? { scouting } : {}) };
     const employee = { ...subject, trainingBaseLuck: subject.luck, elapsed: 0 };
     const horizon = EC.workingDays(subject);
+    // The tools the company's members hold over time: one that runs out is
+    // followed by one the team frees, as the plan hands them out.
+    const members = new Set(roster.map(e => e.id));
+    const lines = decoded(snapshot, h => api().toolLines(h, [...initial(snapshot), ...(arrangement || [])])).filter(l => members.has(l.employee));
     const career = decoded(local, h => {
       const errors = check(local, h);
       if (errors.length) throw Error(errors[0]);
       for (const [i, reason] of uncertainties(local, h)) throw Error(`${local.employees[i].name} ${reason}.`);
       if (!Number.isFinite(horizon)) throw Error('Working days left are required.');
       // The record's happiness is its events; the career's rules don't read today's.
-      return new (api().Career)(h, roster.indexOf(subject), { employee: { ...employee, happiness: null }, energyValue, hand: hand.map(c => c || null) });
+      return new (api().Career)(h, roster.indexOf(subject), { employee: { ...employee, happiness: null }, energyValue, hand: hand.map(c => c || null),
+        ...(draws ? { draws } : {}), planned: changed, tools: lines });
     });
     const arms = [{ slot: null, card: null }, ...Array.from(career.slots(), slot => ({ slot, card: hand[slot] }))];
     const first = e => { if (e !== employee) throw Error('Career rules read the first state only.'); };
@@ -660,10 +706,21 @@ const EmployeePlanner = (() => {
       },
       metrics: () => career.metrics(),
     };
-    return { employee, arms, skipped: Array.from(career.skipped()), seed, start, count, rules, horizon, career };
+    return { employee, arms, rules, horizon, career };
   }
 
-  const EP = { careerOptions, evaluate, withExclusions, switchContext, recommend, recommendWith, outputOnlySearch, priceSets, retool, singleSwitches, evaluateRetooled, cardSession, retentionSession, keepSession, CARD_PLAN_CAP };
+  // The careers' arrangement for a plan of the card pricer (its `changes`
+  // and `equipment`): everyone where the plan puts them, with the tools it
+  // gives the people it lists, `assigned` (the pricer's) or their own for
+  // the rest.
+  function planArrangement(snapshot, plan, assigned = {}) {
+    const to = new Map(plan.changes || []);
+    const equipment = plan.equipment || {};
+    return snapshot.employees.map(e => ({ employee: e.id, company: to.get(e.id) ?? e.company,
+      tool: Object.hasOwn(equipment, e.id) ? equipment[e.id] : Object.hasOwn(assigned, e.id) ? assigned[e.id] : e.equipped?.id ?? null }));
+  }
+
+  const EP = { careerOptions, planArrangement, evaluate, withExclusions, switchContext, recommend, recommendWith, outputOnlySearch, priceSets, retool, singleSwitches, evaluateRetooled, cardSession, retentionSession, keepSession, CARD_PLAN_CAP };
   // The module's tables, read once it is ready.
   for (const k of ['CHURN', 'SPECIALIZATION', 'CHANGE_ITEM_COST', 'SPIKE_RATIO']) Object.defineProperty(EP, k, { enumerable: true, get: () => MODEL[k] });
   return EP;

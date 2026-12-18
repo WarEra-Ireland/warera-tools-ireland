@@ -189,8 +189,8 @@
   // A dealt hand priced as the site's Train tab prices it (EmployeeSummary's
   // handRows, the pricer's values with the plan's moves and tools, the
   // career simulation, handPick), on the team of the last summary, once it
-  // is done. `employee`: their id; `offers`, `drawnAt`, `potential` and
-  // `potentialMax` as the game's window has them, so a hand dealt after the
+  // is done. `employee`: their id; `offers`, `drawnAt`, `potential`,
+  // `potentialMax` and `boosted` as the game's window has them, so a hand dealt after the
   // read is priced with the potential its draw spent. In brief: each card's
   // value (PP over the career, money, money a day over the working days
   // left), the card to take and why.
@@ -208,10 +208,8 @@
     }
     if (!(pp > 0)) return { error: "Prices didn't load, so nothing can be valued." };
     // The hand on the record as the window shows it: one dealt after the read changes the team.
-    const num = v => Number.isFinite(v) ? v : undefined;
-    const fresh = { ...found.emp, pendingTraining: { ...found.emp.pendingTraining, offers: data.offers, drawnAt: data.drawnAt ?? found.emp.pendingTraining?.drawnAt ?? null },
-      potential: num(data.potential) ?? found.emp.potential, potentialMax: num(data.potentialMax) ?? found.emp.potentialMax };
-    if (JSON.stringify(data.offers) !== JSON.stringify(found.emp.pendingTraining?.offers) || fresh.potential !== found.emp.potential || fresh.potentialMax !== found.emp.potentialMax) {
+    const fresh = EmployeeSummary.liveHand(found.emp, data);
+    if (fresh !== found.emp) {
       h.team = { ...h.team, companies: h.team.companies.map(entry => entry !== found.entry ? entry
         : { ...entry, employees: entry.employees.map(emp => emp === found.emp ? fresh : emp) }) };
     }
@@ -238,27 +236,46 @@
       const began = performance.now();
       let options = null;
       try {
-        const inputs = actions.careerInputs();
+        // Each card on the plan its price counts (EmployeeSummary.handCareer).
+        const inputs = actions.handCareer(rows, emp._id);
         options = EmployeePlanner.careerOptions(inputs.snapshot, emp._id, hand.slots.map(slot => EmployeeSummary.slotCard(slot, hand.rarity, who)),
-          { seed: EmployeeSummary.CAREER_SEED, start: 0, count: EmployeeSummary.CAREER_AUTO, energyValue: inputs.energyValue, arrangement: inputs.arrangement });
+          { seed: EmployeeSummary.CAREER_SEED, start: 0, count: EmployeeSummary.CAREER_AUTO, energyValue: inputs.energyValue, arrangement: inputs.arrangement, plans: inputs.plans });
         const outcome = await EmployeeCareer.run(options, {});
-        if (!outcome.cancelled) career = { stats: EmployeeModel.api.careerMerge(undefined, outcome.result), arms: options.arms.map(a => a.slot), running: false };
+        if (!outcome.cancelled) {
+          career = { stats: EmployeeModel.api.careerMerge(undefined, outcome.result), arms: options.arms.map(a => a.slot), armPlans: options.arms.map(a => a.plan ?? 0), running: false,
+            arrangement: inputs.arrangement, cardParts: inputs.cardParts, planKeys: inputs.planKeys, arrangements: inputs.arrangements };
+        }
       } catch (error) {
         console.warn('[summary] the career simulation failed', error);
       } finally { options?.career.free(); }
       simMs = performance.now() - began;
     }
     const pick = EmployeeSummary.handPick(rows, () => career);
+    // The moves a card's figure counts, by name ([[who, where]]), or null
+    // when its outcomes take different ones (a Wild card's traits).
+    const planMoves = x => {
+      if (x.outcomes?.length > 1 && new Set(x.outcomes.map(o => o.plan?.key)).size > 1) return null;
+      const moved = (x.outcomes?.length ? x.outcomes[0].plan : x.plan)?.changes || [];
+      return moved.flatMap(([id, to]) => {
+        const who = actions.findEmployee(id), where = h.team.companies.find(e => e.company._id === to)?.company;
+        return who && where && who.entry.company._id !== to ? [[who.emp.name, actions.companyName(where)]] : [];
+      });
+    };
     const days = rows.days > 0 ? rows.days : null;
-    const card = x => ({ slot: x.slot, card: x.c.card, title: EmployeeSummary.cardTitle(x.c), value: x.value,
-      money: x.value == null ? null : x.value * pp, perDay: x.value == null || !days ? null : x.value * pp / days,
-      random: (x.outcomes?.length || 0) > 1 || (x.spread?.length || 0) > 1, leftOut: x.leftOut ? EmployeeSummary.traitName(x.leftOut) : null,
-      note: x.value == null ? x.note || null : null, idle: !!x.idle });
-    const to = pick.best ? EmployeeSummary.contractMove(pick.best, emp._id, h.team) : null;
+    // Each card's figure is the careers' once they are in, as on the Train tab.
+    const card = x => {
+      const f = pick.figures?.get(x), value = f ? f.value : null;
+      return { slot: x.slot, card: x.c.card, title: EmployeeSummary.cardTitle(x.c), value,
+        money: value == null ? null : value * pp, perDay: value == null || !days ? null : value * pp / days, careers: !!f?.careers, newPlan: !!f?.newPlan, onPlan: !!f?.onPlan, moves: f?.onPlan ? planMoves(x) : null,
+        // Played in the plan's arrangement: its moves count where the pricer fell back.
+        planned: !!(f?.careers && f.arrangement),
+        random: (x.outcomes?.length || 0) > 1 || (x.spread?.length || 0) > 1, leftOut: x.leftOut ? EmployeeSummary.traitName(x.leftOut) : null,
+        note: x.value == null ? x.note || null : null, idle: !!x.idle };
+    };
+    const to = pick.best ? EmployeeSummary.contractMove(pick.best, emp._id, h.team, pick.figures.get(pick.best)) : null;
     return {
       name: emp.name, rarity: hand.rarity, days, pricing: batch.status, reason: batch.status === 'done' ? null : batch.reason || null,
-      cards: rows.map(card), best: pick.best ? pick.best.slot : null, none: !!pick.none,
-      sim: pick.sim ? { best: pick.sim.best.slot, over: pick.priced.slot, pp: pick.sim.d.mean, money: pick.sim.d.mean * pp, moved: pick.moved } : null,
+      cards: rows.map(card), best: pick.best ? pick.best.slot : null, closes: (pick.closes || []).map(x => x.slot), none: !!pick.none, unseen: !!pick.unseen,
       gamble: pick.gamble ? { worse: pick.gamble.worse, next: pick.next.slot } : null,
       unpriced: pick.best ? pick.unpriced.map(EmployeeSummary.traitName) : [],
       contract: pick.best?.c.card === 'longContract' ? { to: to ? actions.companyName(to) : null, days: EmployeeModel.CFG.cards.longContractDays } : null,

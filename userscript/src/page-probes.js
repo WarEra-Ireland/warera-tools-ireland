@@ -159,8 +159,8 @@ const PageProbes = (() => {
     /**
      * The Train window in a dialog, the script's own marks (`mark`, their
      * attribute) left out: { cards ([{ index, at, offer, state }]), hand
-     * ({ employee, offers, drawnAt, potential, potentialMax }, or null when
-     * it could not be read) }.
+     * ({ employee, offers, drawnAt, potential, potentialMax, boosted (null
+     * when the hand doesn't say) }, or null when it could not be read) }.
      */
     train(els, dialog, mark) {
       const cards = new Map();
@@ -180,7 +180,7 @@ const PageProbes = (() => {
         const h = p.hand;
         return h && typeof h === 'object' && typeof h.employeeId === 'string' && Array.isArray(h.offers)
           ? { employee: h.employeeId, offers: plain(h.offers), drawnAt: typeof h.drawnAt === 'string' ? h.drawnAt : null,
-              potential: num(h.potential), potentialMax: num(h.potentialMax) }
+              potential: num(h.potential), potentialMax: num(h.potentialMax), boosted: typeof h.boosted === 'boolean' ? h.boosted : null }
           : null;
       });
       return { cards: [...cards.values()], hand };

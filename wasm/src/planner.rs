@@ -848,6 +848,32 @@ impl Env {
         groups
     }
 
+    /// Each employee's tool timeline under an assignment (`arrange`'s
+    /// handoffs), by place in the snapshot: None outside the planned
+    /// companies.
+    pub fn tool_lines(&mut self, assignment: &[Placement]) -> Vec<Option<Vec<Segment>>> {
+        let mut out = vec![None; self.plan.people.len()];
+        for group in self.arrange(assignment) {
+            for m in &group.members {
+                let line = m.line.as_deref().unwrap_or_default();
+                out[m.employee] = Some(
+                    line.iter()
+                        .map(|x| {
+                            let t = &self.plan.tools[x.tool];
+                            Segment {
+                                tool_type: t.tool_type,
+                                bonus: t.bonus,
+                                from: x.from,
+                                to: x.to,
+                            }
+                        })
+                        .collect(),
+                );
+            }
+        }
+        out
+    }
+
     /// The hour-0 rows of a projection, from the call that made it.
     fn rows_of(&mut self, r: &Projection, later: &[LaterSpans]) -> Vec<TotalsRow> {
         self.call(r.company, &r.members);

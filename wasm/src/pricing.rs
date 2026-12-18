@@ -8,8 +8,12 @@
 //! variants of the subject (records made from the subject's
 //! `EmployeeRecord`, changed by the card's outcomes in the module) projected
 //! into that gap with `project::CallProjector`, no JS round trip per variant.
-//! Prices the pool asks for (Reroll's outlook) come from `quote` itself
-//! (`rules::Price::Given`, failing with its `Fail`).
+//! Prices the pool asks for (Reroll's outlook; the later hands a Second
+//! Wind adds, Cram takes away or Double down deals; and the later pool's
+//! path cards, against which a Luck card or a trait's later hands are
+//! valued: priced where the subject stays, `Menu`, `Pricer::later_card`)
+//! come from `quote` itself (`rules::Price::Given`, failing with its
+//! `Fail`; `rules::Stays`).
 //!
 //! What is kept, and under what key: the session's most recently used
 //! projections, by the company's layout and the subject's variant (the
@@ -32,13 +36,14 @@ use crate::cards::Stat;
 use crate::cfg::CFG;
 use crate::check;
 use crate::handoffs::{self, Need, Seated, ToolSpan};
-use crate::model::{Card, Code, Context, Kind, RulesEmployee};
+use crate::hash::FastMap;
+use crate::model::{Card, Code, Context, Kind, RulesEmployee, ToolStretch};
 use crate::planner;
 use crate::project::{
     CallProjector, CompanyRecord, EmployeeRecord, HeldMember, IndexRange, Member, Projected,
-    Segment, Tool, TraitRecord, Who, intern, working_days,
+    Segment, Tool, TraitRecord, Who, day_count, intern, working_days,
 };
-use crate::rules::{self, ALL_POLARITIES, Memo, OutcomeTrait, Price};
+use crate::rules::{self, ALL_POLARITIES, Memo, Outcome, OutcomeTrait, Price};
 use crate::snapshot::{Snapshot, Truthy};
 use crate::sort::sort_places;
 use crate::traits::{Polarity, Trait, TraitSet};
@@ -311,9 +316,51 @@ impl Roster {
         handoffs::handoffs(end, &members, |t| self.tools[t].tool, spares, need).lines
     }
 
+    /// Each employee's tools over the timeline with every tool where it is
+    /// now, as a price's stay hands them out across the planned companies:
+    /// `[from, to, bonus]`; None outside the planned companies.
+    pub fn tool_lines(&self) -> Vec<Option<Vec<ToolStretch>>> {
+        let groups: Vec<CompanyGroup> = self
+            .planned
+            .iter()
+            .map(|&company| CompanyGroup {
+                company,
+                members: (0..self.len())
+                    .filter(|&x| self.company_of[x] == Some(company))
+                    .map(|x| MemberTool { employee: x, tool: self.equipped[x] })
+                    .collect(),
+            })
+            .collect();
+        let held: HashSet<usize> =
+            groups.iter().flat_map(|g| g.members.iter().filter_map(|m| m.tool)).collect();
+        let spares = (0..self.tools.len()).filter(|t| {
+            !held.contains(t)
+                && match self.tools[*t].holder {
+                    Holder::Free => true,
+                    Holder::Employee(i) => {
+                        self.company_of[i].is_some_and(|c| self.planned.contains(&c))
+                    }
+                    Holder::Missing => false,
+                }
+        });
+        let lines = self.handoffs(self.timeline_end, &groups, spares);
+        let mut out = vec![None; self.len()];
+        for (group, lines) in groups.iter().zip(lines) {
+            for (member, line) in group.members.iter().zip(lines) {
+                out[member.employee] = Some(
+                    line.iter()
+                        .map(|x| ToolStretch(x.from, x.to, self.tools[x.tool].tool.bonus))
+                        .collect(),
+                );
+            }
+        }
+        out
+    }
+
     /// Builds the projection's call for one company and projects it: members
-    /// in order, each the snapshot's employee or (at the `gap`) the held
-    /// variant, with its tool from hour 0 and its timeline.
+    /// in order, each the snapshot's employee or (at the `gap`, and at
+    /// `peer`: a coworker a Study buddy gave a point) a held record, with its
+    /// tool from hour 0 and its timeline.
     fn project<'p>(
         &self,
         projector: &'p mut CompanyProjector,
@@ -321,6 +368,7 @@ impl Roster {
         company: usize,
         members: &[LayoutMember],
         gap: Option<Gap>,
+        peer: Option<Gap>,
     ) -> &'p Projected {
         if projector.company != Some(company) {
             projector.calls.call.company = self.companies[company].clone();
@@ -348,6 +396,8 @@ impl Roster {
             call.members.push(Member {
                 who: if gap.is_some_and(|gap| gap.member == k) {
                     Who::Held(0)
+                } else if peer.is_some_and(|peer| peer.member == k) {
+                    Who::Held(usize::from(gap.is_some()))
                 } else {
                     Who::Snapshot(member.employee)
                 },
@@ -356,13 +406,20 @@ impl Roster {
                 line: Some(IndexRange { start, count: member.line.len() }),
             });
         }
-        let subject;
-        let held: &[HeldMember] = match gap {
-            Some(gap) => {
-                subject = [HeldMember { employee: gap.record, saved: 0.0, tool: None }];
-                &subject
+        fn held<'g>(x: Gap<'g>) -> HeldMember<'g> {
+            HeldMember { employee: x.record, saved: 0.0, tool: None, line: None, line_start: 0.0 }
+        }
+        let (both, one);
+        let held: &[HeldMember] = match (gap, peer) {
+            (Some(a), Some(b)) => {
+                both = [held(a), held(b)];
+                &both
             }
-            None => &[],
+            (Some(a), None) | (None, Some(a)) => {
+                one = [held(a)];
+                &one
+            }
+            (None, None) => &[],
         };
         projector.calls.run(&self.people, held)
     }
@@ -380,6 +437,11 @@ struct LayoutMember {
 pub struct Projection {
     pub value: f64,
     rows: Vec<ProjectionRow>,
+    /// The value by day.
+    daily: Vec<f64>,
+    /// The value made on each day: `daily` less the training values in it
+    /// (each training's value over the days after it, on its day).
+    worked: Vec<f64>,
 }
 #[derive(Clone, Copy)]
 struct ProjectionRow {
@@ -416,7 +478,11 @@ fn projection_of(
             min_happiness: totals.min_happiness,
         })
         .collect();
-    Projection { value: projected.value, rows }
+    let mut worked = projected.daily.clone();
+    for &(_, day, v) in &projected.credits {
+        worked[day] -= v;
+    }
+    Projection { value: projected.value, rows, daily: projected.daily.clone(), worked }
 }
 
 fn has_trait(e: &EmployeeRecord, t: Trait) -> bool {
@@ -490,12 +556,44 @@ struct PlanProjection {
     layout: Rc<Layout>,
     fixed: Rc<FixedGroups>,
     subject: Rc<Projection>,
+    /// A Study buddy's coworker's company where it isn't the subject's: its
+    /// group and its projection with their point.
+    peer: Option<(usize, Rc<Projection>)>,
 }
 
 impl PlanProjection {
+    /// The plan's value by day, its companies' summed.
+    fn daily(&self) -> Vec<f64> {
+        let mut days = self.subject.daily.clone();
+        for i in 0..self.fixed.projections.len() {
+            if i == self.fixed.subject_group {
+                continue;
+            }
+            for (d, v) in days.iter_mut().zip(&self.group(i).daily) {
+                *d += v;
+            }
+        }
+        days
+    }
+    /// The value the subject's company makes on each day
+    /// (`Projection::worked`). Two variants on one plan differ only there,
+    /// and in a Study buddy's coworker's company: the others are the plan's.
+    fn worked(&self) -> Cow<'_, [f64]> {
+        let Some((at, peer)) = &self.peer else { return Cow::Borrowed(&self.subject.worked) };
+        let fixed = self.fixed.projections[*at].as_deref();
+        let mut worked = self.subject.worked.clone();
+        for (day, w) in worked.iter_mut().enumerate() {
+            *w += peer.worked.get(day).copied().unwrap_or(0.0)
+                - fixed.and_then(|f| f.worked.get(day)).copied().unwrap_or(0.0);
+        }
+        Cow::Owned(worked)
+    }
     /// Group `i`'s projection.
     fn group(&self, i: usize) -> &Projection {
-        self.fixed.projections[i].as_deref().unwrap_or(&self.subject)
+        match &self.peer {
+            Some((at, peer)) if *at == i => peer,
+            _ => self.fixed.projections[i].as_deref().unwrap_or(&self.subject),
+        }
     }
     /// Every row, by company.
     fn rows(&self) -> impl Iterator<Item = &ProjectionRow> {
@@ -543,6 +641,24 @@ pub enum Coverage {
     RestrictedPair,
 }
 
+/// The plans a quote looks at for the subject.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Menu {
+    /// Every plan: a card dealt now.
+    Full,
+    /// The short menu (`screened`): a pool card in the feed or in Reroll's
+    /// outlook.
+    Short,
+    /// None but where the subject is: a card of the later hands a Second
+    /// Wind adds, which the careers take where the subject stays. Only its
+    /// `stay` is worked out, and its value is that.
+    Stay,
+    /// As `Stay`, for the employee a Cram leaves: a card of the hand that
+    /// Cram takes away (`lost_card`), its later hands and path those of one
+    /// training fewer (none where the Cram leaves none).
+    Lost,
+}
+
 /// What an outcome quote leaves out, for the facade's note.
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -568,6 +684,21 @@ pub struct Quote {
     pub coverage: Coverage,
     pub note: Option<QuoteNote>,
     pub unpriced: Option<Code>,
+    /// The stay's value made on each day (`PlanProjection::worked`), what
+    /// the card does to later hands left out: `Pricer::counted_from` counts it
+    /// from a later day. None where the quote isn't worked out by day.
+    pub daily: Option<Rc<[f64]>>,
+    /// The part of the stay a bad trait the card gives adds through the
+    /// later hands, its Rehab dealt in them (`rules::dealt_traits`): a card
+    /// dealt late in the career (`Pricer::later_card`) has none after it.
+    pub rehab: f64,
+    /// What the quote's plan costs the team when the subject takes
+    /// nothing, in PP: the baseline's best plan less that plan, without the
+    /// card, as the value counts them (0 on the stay plan; by chance over
+    /// the outcomes). The value is the card on its plan against no card
+    /// there, less this. NaN on a Wild card's short menu, which takes no
+    /// plan per outcome.
+    pub cost: f64,
 }
 
 impl Serialize for Quote {
@@ -581,12 +712,13 @@ impl Serialize for Quote {
         m.serialize_entry("coverage", &self.coverage)?;
         m.serialize_entry("note", &self.note)?;
         m.serialize_entry("unpriced", &self.unpriced.as_ref().map(Code::as_str))?;
+        m.serialize_entry("cost", &self.cost)?;
         m.end()
     }
 }
 
 /// One outcome of a card, priced on its best plan: `{ p, arg, value, stay,
-/// plan }`.
+/// plan, cost }`.
 #[derive(Clone, Serialize)]
 pub struct OutcomeQuote {
     #[serde(rename = "p")]
@@ -595,10 +727,13 @@ pub struct OutcomeQuote {
     pub value: f64,
     pub stay: f64,
     pub plan: usize,
+    /// What the outcome's plan costs the team (`Quote::cost`).
+    pub cost: f64,
 }
 
-/// `traitShift`: gaining a trait, on its best plan and staying.
-#[derive(Clone, Copy)]
+/// `traitShift`: gaining a trait, on its best plan and staying, and the
+/// stay made by day (`PlanProjection::worked`).
+#[derive(Clone)]
 struct Shift {
     value: f64,
     stay: f64,
@@ -612,14 +747,34 @@ struct State {
     /// By the base variant's key (`Pricer::variant_key`), made on the first
     /// price with it.
     rankings: RefCell<HashMap<u32, Rc<Ranking>>>,
-    /// By (options, card, whether priced for the pool), numbered by the
-    /// session. The options fix the base variant, so the ranking a quote is
-    /// measured from.
-    quotes: RefCell<HashMap<(u32, u32, bool), Rc<Quote>>>,
-    /// By (options, trait).
+    /// By (options, card, menu), numbered by the session. The options fix
+    /// the base variant, so the ranking a quote is measured from.
+    quotes: RefCell<HashMap<(u32, u32, Menu), Rc<Quote>>>,
+    /// By (options, trait): a Wild Card's trait alone (`Pricer::trait_shift`).
     shifts: RefCell<HashMap<(u32, u8), Shift>>,
+    /// By options: the later pool's path cards at their quotes where the
+    /// subject stays (`Pricer::stays`).
+    stays: RefCell<HashMap<u32, Rc<rules::Stays>>>,
+    /// By options: a Double down in a later hand dealt with a training
+    /// after it (`Pricer::later_double_down`).
+    later_double_downs: RefCell<HashMap<u32, f64>>,
+    /// By a price's number with trainings added to its path
+    /// (`Pricer::with_added`): that path, and the one once a Cram has
+    /// taken a training of it.
+    added_paths: RefCell<HashMap<u32, AddedPaths>>,
     layouts: RefCell<Vec<Option<Rc<Layout>>>>,
+    /// The subject's tools in the stay plan (`CardSession::with_stay_tools`),
+    /// None outside the planned companies.
+    stay_tools: OnceCell<Option<Rc<[ToolStretch]>>>,
 }
+
+/// A path with trainings added to it, and its Cram's (`Pricer::with_added`).
+type AddedPaths = (Option<Rc<PricePath>>, Option<Rc<PricePath>>);
+
+/// The bit of a price's number that says its path holds trainings added to
+/// it (`Pricer::with_added`), so its quotes are kept apart from those of
+/// its options alone.
+const ADDED: u32 = 1 << 31;
 
 /// The session's projection cache, keys and workspace.
 struct Caches {
@@ -632,8 +787,15 @@ struct Caches {
     variant_keys: HashMap<Vec<u64>, u32>,
     /// The cards priced, numbered by their place here.
     cards: Vec<Card>,
-    /// The rules' inputs priced with (`PriceOptions`), numbered likewise.
-    options: Vec<Rc<PriceOptions>>,
+    /// The numbers of `cards` by `Card::bucket`, in order.
+    card_buckets: FastMap<u64, Vec<u32>>,
+    /// The rules' inputs priced with (`PriceOptions`), numbered likewise,
+    /// each with the rules' memos for its employee and forecast employee
+    /// (pure in those and the context, so kept across prices).
+    options: Vec<(Rc<PriceOptions>, Rc<Memo>, Rc<Memo>)>,
+    /// The prices with trainings added to their path, by their options'
+    /// number and the trainings added (`Pricer::with_added`).
+    added_keys: HashMap<Vec<u64>, u32>,
     projector: CompanyProjector,
 }
 /// The number of a list of words: the next free one if it is new.
@@ -641,17 +803,6 @@ fn key_number(map: &mut HashMap<Vec<u64>, u32>, words: Vec<u64>) -> u32 {
     let n = map.len() as u32;
     *map.entry(words).or_insert(n)
 }
-/// The number of `x` in `list` (compared by value), added if it is new.
-fn number_of<T: PartialEq>(list: &mut Vec<T>, x: &T, make: impl FnOnce() -> T) -> u32 {
-    match list.iter().position(|y| y == x) {
-        Some(i) => i as u32,
-        None => {
-            list.push(make());
-            (list.len() - 1) as u32
-        }
-    }
-}
-
 /// What a price's rules read besides the cards: `e`, the forecasts' `e`
 /// and the context. Quotes and trait shifts are kept per value of these.
 #[derive(PartialEq)]
@@ -688,7 +839,7 @@ pub struct Inputs {
     tools: Vec<Option<usize>>,
     /// Projections the price may run; unknown is 80,000.
     budget: Option<f64>,
-    /// Whether the cards are priced for the pool (`quote`'s `pool`).
+    /// Whether the cards are priced on the short menu (`Menu::Short`).
     #[serde(default)]
     feed: Truthy,
     /// `e`, the subject over the options (decoded with the defaults), for
@@ -774,7 +925,9 @@ impl CardSession {
                 group_keys: HashMap::new(),
                 variant_keys: HashMap::new(),
                 cards: Vec::new(),
+                card_buckets: FastMap::default(),
                 options: Vec::new(),
+                added_keys: HashMap::new(),
                 projector: CompanyProjector::default(),
             }),
         }
@@ -957,7 +1110,11 @@ impl CardSession {
             rankings: RefCell::default(),
             quotes: RefCell::default(),
             shifts: RefCell::default(),
+            stays: RefCell::default(),
+            later_double_downs: RefCell::default(),
+            added_paths: RefCell::default(),
             layouts: RefCell::new(vec![None; n]),
+            stay_tools: OnceCell::new(),
         }
     }
 
@@ -982,6 +1139,79 @@ impl CardSession {
         record
     }
 
+    /// A plan's companies, each with its members and the tool each starts
+    /// with, and their tool timelines (`handoffs`), the spares being the
+    /// tools the plan leaves out.
+    fn plan_lines(&self, plan: &Plan) -> (Vec<CompanyGroup>, Vec<Vec<Vec<ToolSpan>>>) {
+        let roster = &self.roster;
+        let company_of = |x: usize| {
+            plan.changes
+                .iter()
+                .find(|m| m.employee == x)
+                .map(|m| m.company)
+                .or(roster.company_of[x])
+        };
+        let tool_in = |x: usize| self.positions[x].and_then(|k| plan.equipment[k]);
+        let groups: Vec<CompanyGroup> = roster
+            .planned
+            .iter()
+            .map(|&company| {
+                let members: Vec<MemberTool> = (0..roster.len())
+                    .filter(|&x| company_of(x) == Some(company))
+                    .map(|x| MemberTool { employee: x, tool: tool_in(x) })
+                    .collect();
+                CompanyGroup { company, members }
+            })
+            .collect();
+        let held: HashSet<usize> = plan.equipment.iter().flatten().copied().collect();
+        let spares = (0..roster.tools.len()).filter(|t| {
+            !held.contains(t)
+                && match roster.tools[*t].holder {
+                    Holder::Free => true,
+                    Holder::Employee(i) => {
+                        roster.company_of[i].is_some_and(|c| roster.planned.contains(&c))
+                    }
+                    Holder::Missing => false,
+                }
+        });
+        let lines = roster.handoffs(roster.timeline_end, &groups, spares);
+        (groups, lines)
+    }
+
+    /// The rules' inputs with the subject's tools as the price's stay hands
+    /// them out (the tools it is given, a spare when one runs out, a
+    /// retiring coworker's), which Handy and Improviser read. The subject's
+    /// bonus is the one reported, with the record's own events: the tools'
+    /// part of it over the working life is left out here.
+    fn with_stay_tools(
+        &self,
+        state: &State,
+        mut employee: RulesEmployee,
+        mut forecast_employee: RulesEmployee,
+        mut context: Context,
+    ) -> (RulesEmployee, RulesEmployee, Context) {
+        employee.tool_events = Rc::new([]);
+        forecast_employee.tool_events = Rc::new([]);
+        let line = state.stay_tools.get_or_init(|| {
+            let (groups, lines) = self.plan_lines(&state.plans[0]);
+            groups.iter().zip(lines).find_map(|(group, lines)| {
+                let at = group.members.iter().position(|m| m.employee == state.subject)?;
+                Some(
+                    lines[at]
+                        .iter()
+                        .map(|x| ToolStretch(x.from, x.to, self.roster.tools[x.tool].tool.bonus))
+                        .collect(),
+                )
+            })
+        });
+        if let Some(line) = line {
+            let mut situation = (*context.situation).clone();
+            situation.tool_line = Some(line.clone());
+            context.situation = Rc::new(situation);
+        }
+        (employee, forecast_employee, context)
+    }
+
     pub fn price(&mut self, inputs: Inputs) -> Result<Priced, Fail> {
         if !self.roster.numbers_known {
             return Err(Fail::UnknownNumbers);
@@ -1000,21 +1230,32 @@ impl CardSession {
             }
         };
         let state = self.states[state_number as usize].clone();
+        let (employee, forecast_employee, context) =
+            self.with_stay_tools(&state, employee, forecast_employee, context);
         let toolbox = self.roster.toolbox_value != 0.0;
         let pp_value = context.pp_value.unwrap_or(1.0);
         let record = self.priced_record(subject, &employee);
         let options = PriceOptions { employee, forecast_employee, context };
-        let (options_number, options) = {
+        let (options_number, options, memo, forecast_memo) = {
             let mut caches = self.caches.borrow_mut();
             let list = &mut caches.options;
-            let n = match list.iter().position(|x| **x == options) {
+            let n = match list.iter().position(|x| *x.0 == options) {
                 Some(n) => n,
                 None => {
-                    list.push(Rc::new(options));
+                    // The rules' work is pure: the forecasts share it when
+                    // their employee is the same.
+                    let memo: Rc<Memo> = Rc::default();
+                    let forecast_memo = if options.employee == options.forecast_employee {
+                        memo.clone()
+                    } else {
+                        Rc::default()
+                    };
+                    list.push((Rc::new(options), memo, forecast_memo));
                     list.len() - 1
                 }
             };
-            (n as u32, list[n].clone())
+            let (options, memo, forecast_memo) = list[n].clone();
+            (n as u32, options, memo, forecast_memo)
         };
         let pricer = Pricer {
             session: self,
@@ -1023,14 +1264,18 @@ impl CardSession {
             employee: &options.employee,
             forecast_employee: &options.forecast_employee,
             context: &options.context,
-            memo: Memo::default(),
-            forecast_memo: Memo::default(),
+            memo,
+            forecast_memo,
             pp_value,
             budget: budget.filter(|b| b.is_finite()).unwrap_or(80_000.0),
             feed: feed.0,
             options: options_number,
             used: Cell::new(0.0),
             variants: RefCell::default(),
+            path: OnceCell::new(),
+            cram_path: OnceCell::new(),
+            cram_stays: OnceCell::new(),
+            later_cram_cost: OnceCell::new(),
         };
         let base = pricer.base_variant(record);
         let priced = pricer.run(&base, &cards)?;
@@ -1038,10 +1283,20 @@ impl CardSession {
     }
 }
 
-/// A variant of the subject: the projection's record and its key.
+/// A variant of the subject: the projection's record and its key, and a
+/// coworker a Study buddy gave a point (`peer`).
 struct Variant {
     record: EmployeeRecord,
     key: u32,
+    peer: Option<Peer>,
+}
+
+/// A coworker's record once a Study buddy gave them its point, and their
+/// place in the roster.
+#[derive(Clone)]
+struct Peer {
+    employee: usize,
+    record: Rc<EmployeeRecord>,
 }
 
 struct Pricer<'a> {
@@ -1051,16 +1306,41 @@ struct Pricer<'a> {
     employee: &'a RulesEmployee,
     forecast_employee: &'a RulesEmployee,
     context: &'a Context,
-    memo: Memo,
-    forecast_memo: Memo,
+    memo: Rc<Memo>,
+    forecast_memo: Rc<Memo>,
     pp_value: f64,
     budget: f64,
     feed: bool,
-    /// The number of the price's `PriceOptions` in the session.
+    /// The number its quotes are kept by: its `PriceOptions`' in the
+    /// session, or, with `ADDED`, those and the trainings added to its path
+    /// (`with_added`).
     options: u32,
     used: Cell<f64>,
     /// A layout's projection of the subject's company, by (plan, variant key).
     variants: RefCell<HashMap<(usize, u32), Rc<Projection>>>,
+    /// The subject once the trainings left are taken (`path`).
+    path: OnceCell<Option<Rc<PricePath>>>,
+    /// The same once a Cram has taken one of them (`cram_path`).
+    cram_path: OnceCell<Option<Rc<PricePath>>>,
+    /// The later pool's path cards for the employee a Cram leaves
+    /// (`cram_stays`).
+    cram_stays: OnceCell<Rc<rules::Stays>>,
+    /// The training a Cram takes away in such a hand (`later_cram_cost`).
+    later_cram_cost: OnceCell<f64>,
+}
+
+/// The subject once the trainings left are taken: the rules' employee and
+/// the variant, with the share of the trainings taken by each day.
+struct PricePath {
+    employee: RulesEmployee,
+    base: Variant,
+    shares: Vec<f64>,
+    step: rules::PathStep,
+    count: f64,
+    /// The chance each training left takes a card (`rules::later_hands`),
+    /// where a trait compares Production (`rules::production_compared`), and
+    /// where the subject's path stops short of one (`rules::path_stop`).
+    stops: Option<rules::PathStops>,
 }
 
 /// What a price's quotes are measured from, both for this price's numbers:
@@ -1080,9 +1360,17 @@ impl Pricer<'_> {
     /// projection reads (the rest is the subject's own). Traits that change
     /// no projection here (`Roster::idle_traits`) are left out, and Luck
     /// without toolboxes (see `CardSession::new`).
-    fn variant_key(&self, record: &EmployeeRecord) -> u32 {
+    fn variant_key(&self, record: &EmployeeRecord, peer: Option<&Peer>) -> u32 {
         let idle = self.roster().idle_traits;
         let mut words = vec![record.id as u64];
+        if let Some(p) = peer {
+            let r = &p.record;
+            words.push(NONE - 2);
+            words.push(p.employee as u64);
+            words.extend(
+                [r.production, r.responsibility, r.luck, r.wage, r.climber_raise].map(f64::to_bits),
+            );
+        }
         for t in &record.traits {
             if t.id.is_some_and(|t| idle.has(t)) {
                 continue;
@@ -1110,8 +1398,27 @@ impl Pricer<'_> {
     }
 
     fn base_variant(&self, record: EmployeeRecord) -> Variant {
-        let key = self.variant_key(&record);
-        Variant { record, key }
+        let key = self.variant_key(&record, None);
+        Variant { record, key, peer: None }
+    }
+
+    /// The roster place of Study buddy `c`'s coworker, when they are on it.
+    fn peer_of(&self, c: &Card) -> Option<usize> {
+        let id = intern(c.coworker.as_deref()?);
+        let people = &self.roster().people;
+        (0..people.len()).find(|&x| people[x].id == id)
+    }
+
+    /// `variant` with the coworker of Study buddy `c` given its point, as
+    /// the careers give it (`career::gain_record`); unchanged when the
+    /// coworker isn't on the roster.
+    fn with_peer(&self, variant: Variant, c: &Card) -> Variant {
+        let (Some(stat), Some(employee)) = (c.stat, self.peer_of(c)) else { return variant };
+        let mut record = self.roster().people[employee].clone();
+        crate::career::gain_record(&mut record, stat, c.delta);
+        let peer = Peer { employee, record: Rc::new(record) };
+        let key = self.variant_key(&variant.record, Some(&peer));
+        Variant { key, peer: Some(peer), ..variant }
     }
 
     /// `o.employee`: the subject after an outcome.
@@ -1144,8 +1451,8 @@ impl Pricer<'_> {
                 _ => {}
             }
         }
-        let key = self.variant_key(&record);
-        Variant { record, key }
+        let key = self.variant_key(&record, base.peer.as_ref());
+        Variant { record, key, peer: base.peer.clone() }
     }
 
     /// The plan's companies, members sorted and keyed with the subject as a
@@ -1155,39 +1462,7 @@ impl Pricer<'_> {
             return l;
         }
         let stay = if plan_index == 0 { None } else { Some(self.layout(0)) };
-        let roster = self.roster();
-        let plan = &self.state.plans[plan_index];
-        let company_of = |x: usize| {
-            plan.changes
-                .iter()
-                .find(|m| m.employee == x)
-                .map(|m| m.company)
-                .or(roster.company_of[x])
-        };
-        let tool_in = |x: usize| self.session.positions[x].and_then(|k| plan.equipment[k]);
-        let groups: Vec<CompanyGroup> = roster
-            .planned
-            .iter()
-            .map(|&company| {
-                let members: Vec<MemberTool> = (0..roster.len())
-                    .filter(|&x| company_of(x) == Some(company))
-                    .map(|x| MemberTool { employee: x, tool: tool_in(x) })
-                    .collect();
-                CompanyGroup { company, members }
-            })
-            .collect();
-        let held: HashSet<usize> = plan.equipment.iter().flatten().copied().collect();
-        let spares = (0..roster.tools.len()).filter(|t| {
-            !held.contains(t)
-                && match roster.tools[*t].holder {
-                    Holder::Free => true,
-                    Holder::Employee(i) => {
-                        roster.company_of[i].is_some_and(|c| roster.planned.contains(&c))
-                    }
-                    Holder::Missing => false,
-                }
-        });
-        let lines = roster.handoffs(roster.timeline_end, &groups, spares);
+        let (groups, lines) = self.session.plan_lines(&self.state.plans[plan_index]);
         let mut caches = self.session.caches.borrow_mut();
         let groups: Vec<LayoutGroup> = groups
             .into_iter()
@@ -1248,20 +1523,34 @@ impl Pricer<'_> {
                 .gap
                 .zip(variant)
                 .map(|(member, variant)| Gap { member, record: &variant.record });
+            let peer = variant.and_then(|v| v.peer.as_ref()).and_then(|p| {
+                let member = group.members.iter().position(|m| m.employee == p.employee)?;
+                Some(Gap { member, record: &p.record })
+            });
+            // A Health kick keeps the subject on past the session's horizon,
+            // the longest working life in the team: their company is
+            // projected until they retire (at most 47 days), those days
+            // landing on the horizon's last.
+            let end = self.session.projection_end;
+            let longer = gap
+                .filter(|_| self.roster().projection_hours.is_none())
+                .map(|gap| (working_days(gap.record).ceil() * 24.0).min(47.0 * 24.0))
+                .filter(|&hours| hours > end);
             let caches = &mut *caches;
             let projected = self.roster().project(
                 &mut caches.projector,
-                self.session.projection_end,
+                longer.unwrap_or(end),
                 group.company,
                 &group.members,
                 gap,
+                peer,
             );
             let people = &self.roster().people;
-            Rc::new(projection_of(
+            let mut projection = projection_of(
                 projected,
                 group.members.iter().enumerate().map(|(k, member)| {
                     let at_gap = gap.filter(|gap| gap.member == k);
-                    let e = match at_gap {
+                    let e = match at_gap.or(peer.filter(|peer| peer.member == k)) {
                         Some(gap) => gap.record,
                         None => &people[member.employee],
                     };
@@ -1272,7 +1561,18 @@ impl Pricer<'_> {
                         working_days: working_days(e),
                     }
                 }),
-            ))
+            );
+            if longer.is_some() {
+                let days = day_count(end);
+                for by_day in [&mut projection.daily, &mut projection.worked] {
+                    let past: f64 = by_day.iter().skip(days).sum();
+                    by_day.truncate(days);
+                    if let Some(last) = by_day.last_mut() {
+                        *last += past;
+                    }
+                }
+            }
+            Rc::new(projection)
         };
         caches.projections.insert(key, projection.clone());
         Ok(projection)
@@ -1327,7 +1627,26 @@ impl Pricer<'_> {
         for x in &fixed.values_after {
             value += x;
         }
-        Ok(PlanProjection { value, layout, fixed, subject })
+        // A Study buddy's coworker the plan has in another company: that
+        // company projected with their point too.
+        let peer = match &variant.peer {
+            Some(p) => {
+                let at = layout.groups.iter().position(|g| {
+                    g.gap.is_none() && g.members.iter().any(|m| m.employee == p.employee)
+                });
+                match at {
+                    Some(at) => {
+                        let projected = self.project_group(&layout.groups[at], Some(variant))?;
+                        value += projected.value
+                            - fixed.projections[at].as_ref().map_or(0.0, |x| x.value);
+                        Some((at, projected))
+                    }
+                    None => None,
+                }
+            }
+            None => None,
+        };
+        Ok(PlanProjection { value, layout, fixed, subject, peer })
     }
 
     /// `best(variant, plans)`: the plan worth most for the variant that
@@ -1417,9 +1736,18 @@ impl Pricer<'_> {
         })
     }
 
-    /// A card's number in the session (cards compare by value).
+    /// A card's number in the session (cards compare by value): the next
+    /// free one if it is new.
     fn card_number(&self, card: &Card) -> u32 {
-        number_of(&mut self.session.caches.borrow_mut().cards, card, || card.clone())
+        let caches = &mut *self.session.caches.borrow_mut();
+        let numbers = caches.card_buckets.entry(card.bucket()).or_default();
+        if let Some(&i) = numbers.iter().find(|&&i| caches.cards[i as usize] == *card) {
+            return i;
+        }
+        caches.cards.push(card.clone());
+        let i = (caches.cards.len() - 1) as u32;
+        numbers.push(i);
+        i
     }
 
     /// The state's ranking for the base variant: every plan projected for
@@ -1441,7 +1769,8 @@ impl Pricer<'_> {
             Baseline { ranking: self.ranking(base)?, stay: self.project(base, 0)?.value };
         let mut quotes = Vec::with_capacity(cards.len());
         for card in cards {
-            quotes.push(self.quote(base, card, self.card_number(card), self.feed, &baseline)?);
+            let menu = if self.feed { Menu::Short } else { Menu::Full };
+            quotes.push(self.quote(base, card, self.card_number(card), menu, &baseline)?);
         }
         let best = &baseline.ranking.best;
         let mut warnings = Vec::new();
@@ -1461,41 +1790,482 @@ impl Pricer<'_> {
         })
     }
 
+    /// `path`: the subject once the trainings left are taken, later Second
+    /// Winds counted (`rules::later_hands`), each adding what an average
+    /// later training does (`rules::path_step`). None without trainings
+    /// left or later trainings to count.
+    fn path(&self, base: &Variant) -> Option<Rc<PricePath>> {
+        self.path
+            .get_or_init(|| self.path_from(base, self.forecast_employee, &self.forecast_memo, &[]))
+            .clone()
+    }
+
+    /// `cram_path`: the path once a Cram takes the last training left
+    /// (`rules::crammed`), for the Cram's own outcomes.
+    fn cram_path(&self, base: &Variant) -> Option<Rc<PricePath>> {
+        self.cram_path
+            .get_or_init(|| {
+                let (forecast, memo) = rules::crammed(self.forecast_employee, &self.forecast_memo);
+                self.path_from(base, &forecast, memo, &[])
+            })
+            .clone()
+    }
+
+    /// `f` on this price with the chance of each training from the next
+    /// `added` to its path (`rules::Dealt::added`): its quotes kept apart
+    /// under a number of their own, the paths with them kept by the state.
+    fn with_added<T>(
+        &self,
+        base: &Variant,
+        added: &[f64],
+        f: impl FnOnce(&Pricer) -> Result<T, Fail>,
+    ) -> Result<T, Fail> {
+        let number = {
+            let mut words = vec![u64::from(self.options)];
+            words.extend(added.iter().map(|x| x.to_bits()));
+            key_number(&mut self.session.caches.borrow_mut().added_keys, words) | ADDED
+        };
+        let kept = self.state.added_paths.borrow().get(&number).cloned();
+        let (path, cram_path) = match kept {
+            Some(paths) => paths,
+            None => {
+                let (e, memo) = (self.forecast_employee, &*self.forecast_memo);
+                let path = self.path_from(base, e, memo, added);
+                let (crammed, memo) = rules::crammed(e, memo);
+                let paths = (path, self.path_from(base, &crammed, memo, added));
+                self.state.added_paths.borrow_mut().insert(number, paths.clone());
+                paths
+            }
+        };
+        let alt = Pricer {
+            memo: self.memo.clone(),
+            forecast_memo: self.forecast_memo.clone(),
+            options: number,
+            used: Cell::new(0.0),
+            variants: RefCell::new(std::mem::take(&mut *self.variants.borrow_mut())),
+            path: OnceCell::from(path),
+            cram_path: OnceCell::from(cram_path),
+            cram_stays: OnceCell::new(),
+            later_cram_cost: OnceCell::new(),
+            ..*self
+        };
+        let r = f(&alt);
+        self.used.set(self.used.get() + alt.used.get());
+        *self.variants.borrow_mut() = alt.variants.into_inner();
+        r
+    }
+
+    /// The path of the forecasts' employee `forecast`, with the chance of
+    /// each training from the next `added` to it (`with_added`): a path
+    /// even where the employee has no training left of their own.
+    fn path_from(
+        &self,
+        base: &Variant,
+        forecast: &RulesEmployee,
+        memo: &rules::Memo,
+        added: &[f64],
+    ) -> Option<Rc<PricePath>> {
+        let step = if added.is_empty() {
+            rules::path_end(forecast, self.context, memo)?;
+            rules::path_step(forecast, self.context, memo)
+        } else {
+            Some(rules::path_step(forecast, self.context, memo))
+                .filter(|s| *s != rules::PathStep::default())?
+        };
+        let mut hands = rules::later_hands(forecast, self.context, memo);
+        if hands.len() < added.len() {
+            hands.resize(added.len(), 0.0);
+        }
+        for (hand, more) in hands.iter_mut().zip(added) {
+            *hand += more;
+        }
+        let count: f64 = hands.iter().sum();
+        let rate = rules::rate_of(forecast);
+        let stops = rules::path_stops(self.employee, self.context, &step, &hands);
+        let stop = stops.as_ref().and_then(|s| s.stop);
+        let employee = rules::path_employee_stopped(self.employee, &step, count, stop);
+        let mut record = base.record.clone();
+        record.production = employee.production;
+        record.responsibility = employee.responsibility;
+        if let Some(wage) = employee.wage {
+            record.wage = wage;
+        }
+        if let Some(raise) = employee.climber_raise {
+            record.climber_raise = raise;
+        }
+        let days = day_count(self.session.projection_end);
+        let shares = (0..days).map(|d| rules::path_share(&hands, rate, d as f64)).collect();
+        let base = self.base_variant(record);
+        Some(Rc::new(PricePath { employee, base, shares, step, count, stops }))
+    }
+
+    /// What each outcome `outs` of a card adds to the comparisons over the
+    /// chances of the points its path rises, beyond the subject's own path
+    /// (`rules::outcome_spreads`), in PP, from where each meets the
+    /// coworkers (`paths`). Nothing where no trait compares Production.
+    fn spreads(
+        &self,
+        path: Option<&PricePath>,
+        c: &Card,
+        outs: &[Outcome],
+        paths: Option<&[rules::OutcomePath]>,
+    ) -> Vec<f64> {
+        let Some((path, Some(stops), Some(paths))) = path.map(|p| (p, &p.stops, paths)) else {
+            return vec![0.0; outs.len()];
+        };
+        let (e, ctx) = (self.employee, self.context);
+        rules::outcome_spreads(e, ctx, c, &path.step, path.count, stops, outs, paths)
+    }
+
+    /// An outcome's spread (`spreads`: `outcome` of it, beyond the
+    /// subject's own path) where it is valued on plan `plan` against the
+    /// baseline on plan `base_plan`. The comparisons are with the coworkers
+    /// the subject has now: each side counts its own path's only on a plan
+    /// that keeps the subject with them (`keeps_coworkers`).
+    fn spread_on(
+        &self,
+        path: Option<&PricePath>,
+        outcome: f64,
+        plan: usize,
+        base_plan: usize,
+    ) -> f64 {
+        let (now, base) = (self.keeps_coworkers(plan), self.keeps_coworkers(base_plan));
+        if now == base {
+            return if now { outcome } else { 0.0 };
+        }
+        let own = match path.and_then(|p| p.stops.as_ref().map(|s| (p, s))) {
+            Some((p, stops)) => rules::own_spread(self.employee, self.context, &p.step, stops),
+            None => return 0.0,
+        };
+        if now { outcome + own } else { -own }
+    }
+
+    /// Whether plan `plan` keeps the subject in their company with the
+    /// coworkers they have there now (the stay plan's).
+    fn keeps_coworkers(&self, plan: usize) -> bool {
+        let team = |plan: usize| {
+            let layout = self.layout(plan);
+            let group = layout.groups.iter().find(|g| g.gap.is_some())?;
+            let mut members: Vec<usize> = group.members.iter().map(|m| m.employee).collect();
+            members.sort_unstable();
+            Some((group.company, members))
+        };
+        plan == 0 || team(plan) == team(0)
+    }
+
+    /// Where each outcome `outs` of a card meets the coworkers on `path`
+    /// (`rules::outcome_paths`); None where no trait compares Production.
+    fn outcome_paths(
+        &self,
+        path: Option<&PricePath>,
+        outs: &[Outcome],
+    ) -> Option<Vec<rules::OutcomePath>> {
+        let path = path?;
+        let stops = path.stops.as_ref()?;
+        Some(rules::outcome_paths(self.employee, self.context, &path.step, stops, outs))
+    }
+
+    /// Card `c`'s outcomes `outs` taken at the end of `path`. Where the
+    /// path, or the one from an outcome, stops short of a comparison
+    /// (`PricePath::stops`), each outcome takes the later trainings from its
+    /// own stats, as far as its own stop (`rules::path_outcome`; `paths`,
+    /// `outcome_paths`). Otherwise the card is taken at the path's end, a
+    /// Negotiation or Long contract from the expectation it lowers
+    /// (`rules::lowered_end`).
+    fn path_ends(
+        &self,
+        path: &PricePath,
+        c: &Card,
+        outs: &[Outcome],
+        paths: Option<&[rules::OutcomePath]>,
+    ) -> Option<Vec<Outcome>> {
+        let (step, count) = (&path.step, path.count);
+        let stopped = path
+            .stops
+            .as_ref()
+            .zip(paths)
+            .and_then(|(stops, paths)| rules::stopped_ends(step, count, stops, outs, paths));
+        let ends: Vec<Outcome> = match stopped {
+            Some(ends) => ends,
+            None if rules::lowers_expectation(c.kind) => {
+                outs.iter().map(|o| rules::lowered_end(o, step, count)).collect()
+            }
+            None => rules::card_outcomes(&path.employee, c, self.context),
+        };
+        Some(ends).filter(|ends| ends.len() == outs.len())
+    }
+
+    /// What `variant` on plan `plan` adds over `baseline` on its plan, with
+    /// both taken along the path: each day counts at the path's end by the
+    /// share of the trainings taken then.
+    fn along_path(
+        &self,
+        now: (&PlanProjection, &PlanProjection),
+        end: (&Variant, usize, usize),
+        path: &PricePath,
+    ) -> Result<f64, Fail> {
+        Ok(self.along_path_worked(now, end, path, false)?.0)
+    }
+
+    /// `along_path`, and with `by_day` what it adds made on each day
+    /// (`PlanProjection::worked`, the training values left out).
+    fn along_path_worked(
+        &self,
+        now: (&PlanProjection, &PlanProjection),
+        end: (&Variant, usize, usize),
+        path: &PricePath,
+        by_day: bool,
+    ) -> Result<(f64, Vec<f64>), Fail> {
+        let (variant, baseline) = now;
+        let (end_variant, plan, base_plan) = end;
+        let later = self.project(end_variant, plan)?;
+        let later_base = self.project(&path.base, base_plan)?;
+        let (a, b, c, d) = (variant.daily(), baseline.daily(), later.daily(), later_base.daily());
+        let mut value = variant.value - baseline.value;
+        for (day, &share) in path.shares.iter().enumerate() {
+            if share != 0.0 {
+                value += share * ((c[day] - d[day]) - (a[day] - b[day]));
+            }
+        }
+        if !by_day {
+            return Ok((value, Vec::new()));
+        }
+        let (a, b, c, d) =
+            (variant.worked(), baseline.worked(), later.worked(), later_base.worked());
+        let mut worked: Vec<f64> = a.iter().zip(b.iter()).map(|(a, b)| a - b).collect();
+        for (day, &share) in path.shares.iter().enumerate() {
+            if share != 0.0 {
+                worked[day] += share * ((c[day] - d[day]) - (a[day] - b[day]));
+            }
+        }
+        Ok((value, worked))
+    }
+
+    /// The later pool's path cards as Second Wind's later hands price them
+    /// (`later_card`).
+    fn stays(&self, base: &Variant, baseline: &Baseline) -> Result<Rc<rules::Stays>, Fail> {
+        if let Some(s) = self.state.stays.borrow().get(&self.options) {
+            return Ok(s.clone());
+        }
+        let mut cards = Vec::new();
+        for card in
+            rules::later_path_cards(self.forecast_employee, self.context, &self.forecast_memo)
+        {
+            if let Some(stay) = self.later_card(base, &card, baseline, rules::Dealt::default())? {
+                cards.push((card, stay));
+            }
+        }
+        let s = Rc::new(rules::Stays::new(cards));
+        self.state.stays.borrow_mut().insert(self.options, s.clone());
+        Ok(s)
+    }
+
+    /// `stays` for the employee a Cram leaves: the same cards at the same
+    /// values, its later hands worked out apart.
+    fn cram_stays(&self, base: &Variant, baseline: &Baseline) -> Result<Rc<rules::Stays>, Fail> {
+        if let Some(s) = self.cram_stays.get() {
+            return Ok(s.clone());
+        }
+        let s = Rc::new(self.stays(base, baseline)?.anew());
+        Ok(self.cram_stays.get_or_init(|| s).clone())
+    }
+
+    /// A card of a later hand dealt `at` days from now, as Second Wind's,
+    /// Cram's and Double down's are priced: at its quote where the subject
+    /// stays, their company as it will be then, the coworkers who retire by
+    /// then counted, from day `at` on (`counted_from`). A Second Wind in them
+    /// adds nothing past the trainings counted. A Cram or Double down in
+    /// them costs or adds a hand of the rules' pool: priced with these
+    /// hands, its own quote would ask for itself. A boost held now is for
+    /// the next hand only: later hands deal Double down as if none were held.
+    /// In a hand a Second Wind adds (`at` on), Double down is priced with
+    /// these hands (`later_double_down`), and a Cram, for a subject with no
+    /// training left now, pays for the one it takes (`later_cram_cost`).
+    /// A card the path counts (`rules::on_the_path`) in a hand dealt after
+    /// trainings the path doesn't hold (`rules::Dealt::added`) is priced
+    /// with them on it (`with_added`).
+    fn later_card(
+        &self,
+        base: &Variant,
+        card: &Card,
+        baseline: &Baseline,
+        dealt: rules::Dealt,
+    ) -> Result<Option<f64>, Fail> {
+        let at = dealt.at;
+        if self.options & ADDED == 0
+            && dealt.added.iter().any(|&x| x != 0.0)
+            && rules::on_the_path(card)
+        {
+            let later = rules::Dealt { at, added: &[] };
+            return self
+                .with_added(base, dealt.added, |p| p.later_card(base, card, baseline, later));
+        }
+        let (e, ctx, memo) = (self.forecast_employee, self.context, &*self.forecast_memo);
+        let even = |v: Option<f64>| v.map(|v| self.counted_from(v, None, at));
+        match card.kind {
+            Kind::SecondWind => Ok(even(rules::card_value(e, card, ctx, 0.0, memo))),
+            Kind::DoubleDown if at > 0.0 => Ok(even(Some(self.later_double_down(base, baseline)?))),
+            Kind::DoubleDown
+                if !rules::offered(
+                    &RulesEmployee { training_boost: false, ..self.employee.clone() },
+                    card,
+                    ctx,
+                ) =>
+            {
+                Ok(None)
+            }
+            Kind::Cram => {
+                let number = self.card_number(card);
+                let q = self.quote(base, card, number, Menu::Stay, baseline)?;
+                let cost = if at > 0.0 && e.potential_left < 1.0 {
+                    self.later_cram_cost(base, baseline)?
+                } else {
+                    0.0
+                };
+                Ok(q.stay.map(|stay| self.counted_from(stay - cost, q.daily.as_deref(), at)))
+            }
+            Kind::DoubleDown => Ok(even(Some(rules::model_only(rules::double_down_value(
+                e,
+                ctx,
+                1.0,
+                &Price::Model,
+                memo,
+            ))))),
+            // A bad trait's Rehab needs a hand after the card (`Quote::rehab`).
+            _ => {
+                let q = self.stay_quote(base, card, baseline)?;
+                let rehab = if at > 0.0 { q.rehab } else { 0.0 };
+                Ok(q.stay.map(|stay| self.counted_from(stay - rehab, q.daily.as_deref(), at)))
+            }
+        }
+    }
+
+    /// A Double down in a later hand priced from its day (one a Second Wind
+    /// adds, or the one a Cram takes away), before its discount to that day:
+    /// its next hand and an ordinary one at their cards' quotes where the
+    /// subject stays, as its own quote prices them. Such a hand holds one
+    /// only where a training follows it, so it is dealt and priced for an
+    /// employee holding one after it, though the subject may have none left
+    /// now.
+    fn later_double_down(&self, base: &Variant, baseline: &Baseline) -> Result<f64, Fail> {
+        if let Some(&v) = self.state.later_double_downs.borrow().get(&self.options) {
+            return Ok(v);
+        }
+        let price = |card: &Card| self.later_card(base, card, baseline, rules::Dealt::default());
+        let (e, ctx) = (self.forecast_employee, self.context);
+        let value = if e.potential_left >= 1.0 {
+            rules::double_down_value(e, ctx, 1.0, &Price::Given(&price), &self.forecast_memo)?
+        } else {
+            let e = RulesEmployee { potential_left: 1.0, ..e.clone() };
+            rules::double_down_value(&e, ctx, 1.0, &Price::Given(&price), &Memo::default())?
+        };
+        self.state.later_double_downs.borrow_mut().insert(self.options, value);
+        Ok(value)
+    }
+
+    /// The training a Cram in a hand a Second Wind adds takes away, for a
+    /// subject with none left now: such a hand holds a Cram only where a
+    /// training follows it, which its quote where the subject stays
+    /// doesn't count.
+    fn later_cram_cost(&self, base: &Variant, baseline: &Baseline) -> Result<f64, Fail> {
+        if let Some(&v) = self.later_cram_cost.get() {
+            return Ok(v);
+        }
+        let price = |card: &Card| self.later_card(base, card, baseline, rules::Dealt::default());
+        let e = RulesEmployee { potential_left: 1.0, ..self.forecast_employee.clone() };
+        let value =
+            rules::cram_cost(&e, self.context, 1.0, &Price::Given(&price), &Memo::default())?;
+        Ok(*self.later_cram_cost.get_or_init(|| value))
+    }
+
+    /// A card of the hand a Cram takes away, dealt `at` days from now
+    /// (`rules::cram_cost`). Where the Cram leaves no training, dealt to the
+    /// employee it leaves, at its quote where that employee stays
+    /// (`Menu::Lost`: nothing after it), counted from day `at` on; a Second
+    /// Wind in it as in any later hand. Where it leaves some, as in any
+    /// later hand (`later_card`).
+    fn lost_card(
+        &self,
+        base: &Variant,
+        card: &Card,
+        baseline: &Baseline,
+        dealt: rules::Dealt,
+    ) -> Result<Option<f64>, Fail> {
+        let at = dealt.at;
+        if card.kind == Kind::SecondWind || !rules::cram_leaves_none(self.forecast_employee) {
+            return self.later_card(base, card, baseline, dealt);
+        }
+        let q = self.quote(base, card, self.card_number(card), Menu::Lost, baseline)?;
+        Ok(q.stay.map(|stay| self.counted_from(stay, q.daily.as_deref(), at)))
+    }
+
+    /// `counted_from` over the subject's working days.
+    fn counted_from(&self, stay: f64, daily: Option<&[f64]>, at: f64) -> f64 {
+        counted_from(rules::working_days(self.forecast_employee), stay, daily, at)
+    }
+
+    /// A card's quote where the subject stays. The feed prices every pool
+    /// card on the short menu, which works out the same stay: it is asked
+    /// for that one, so the card isn't worked out twice.
+    fn stay_quote(
+        &self,
+        base: &Variant,
+        card: &Card,
+        baseline: &Baseline,
+    ) -> Result<Rc<Quote>, Fail> {
+        let menu = if self.feed { Menu::Short } else { Menu::Stay };
+        self.quote(base, card, self.card_number(card), menu, baseline)
+    }
+
     fn luck_delta(&self, o: &rules::Outcome) -> f64 {
         let base = self.employee.luck;
         let luck = o.set.iter().rev().find(|x| x.name == "luck").map_or(base, |x| x.value);
         luck - base
     }
 
-    /// `quote(c, pool)`, measured from `baseline`.
+    /// `quote(c, menu)`, measured from `baseline`.
     fn quote(
         &self,
         base: &Variant,
         c: &Card,
         card: u32,
-        pool: bool,
+        menu: Menu,
         baseline: &Baseline,
     ) -> Result<Rc<Quote>, Fail> {
-        let key = (self.options, card, pool);
+        let key = (self.options, card, menu);
         if let Some(q) = self.state.quotes.borrow().get(&key) {
+            return Ok(q.clone());
+        }
+        // The short menu's quote works out the same stay, but for Cram's
+        // lost training (`later_card`).
+        if menu == Menu::Stay
+            && c.kind != Kind::Cram
+            && let Some(q) = self.state.quotes.borrow().get(&(self.options, card, Menu::Short))
+        {
             return Ok(q.clone());
         }
         let q = match c.kind {
             Kind::Reroll => {
-                // A pool card's price is the value of its quote as one.
-                let price = |card: &Card| {
-                    let number = self.card_number(card);
-                    Ok(self.quote(base, card, number, /* pool */ true, baseline)?.value)
+                // The new hand takes this one's place, on the same day and
+                // with the same trainings after it, so its cards are priced
+                // as pool cards of this hand: the value at their quotes'
+                // values, the stay at their stays.
+                let outlook = |field: fn(&Quote) -> Option<f64>| {
+                    let price = |card: &Card| {
+                        let number = self.card_number(card);
+                        Ok(field(&*self.quote(base, card, number, Menu::Short, baseline)?))
+                    };
+                    let outlook = rules::training_outlook(
+                        self.employee,
+                        self.context,
+                        &Price::Given(&price),
+                        1.0,
+                        &self.memo,
+                    )?;
+                    Ok::<_, Fail>(outlook.value)
                 };
-                let value = rules::training_outlook(
-                    self.employee,
-                    self.context,
-                    &Price::Given(&price),
-                    1.0,
-                    &self.memo,
-                )?
-                .value;
-                let stay = rules::card_value(self.employee, c, self.context, 1.0, &self.memo);
+                let value = outlook(|q| q.value)?;
+                let stay = Some(outlook(|q| q.stay)?);
                 Quote {
                     kind: QuoteKind::Reroll,
                     value: Some(value),
@@ -1505,17 +2275,23 @@ impl Pricer<'_> {
                     coverage: Coverage::FullMenu,
                     note: None,
                     unpriced: None,
+                    daily: None,
+                    rehab: 0.0,
+                    cost: 0.0,
                 }
             }
-            Kind::SecondWind => {
-                let value = rules::model_only(rules::second_wind_value(
+            // One past the potential's cap can't be taken: unpriced.
+            Kind::SecondWind if rules::offered(self.employee, c, self.context) => {
+                let price =
+                    |card: &Card, dealt: rules::Dealt| self.later_card(base, card, baseline, dealt);
+                let value = rules::second_wind_value(
                     self.forecast_employee,
                     c.gain,
                     self.context,
                     1.0,
-                    &Price::Model,
+                    &Price::Timed(&price),
                     &self.forecast_memo,
-                ));
+                )?;
                 Quote {
                     kind: QuoteKind::SecondWind,
                     value: Some(value),
@@ -1525,56 +2301,68 @@ impl Pricer<'_> {
                     coverage: Coverage::FullMenu,
                     note: None,
                     unpriced: None,
+                    daily: None,
+                    rehab: 0.0,
+                    cost: 0.0,
                 }
             }
-            Kind::WildCard if pool => {
-                let codes: Vec<Code> =
-                    self.employee.traits().iter().map(|h| h.code.clone()).collect();
-                let traits = rules::eligible_traits(
-                    &codes,
-                    self.context.situation.gender.as_deref(),
-                    &ALL_POLARITIES,
-                );
-                let mut shifts = Vec::with_capacity(traits.len());
-                for &t in &traits {
-                    shifts.push(self.trait_shift(base, t, baseline)?);
-                }
-                let mut drills = Vec::with_capacity(3);
-                for stat in Stat::ALL {
-                    let card = Card::drill(stat, CFG.wild_card_stat_gain);
-                    drills.push(self.quote(
-                        base,
-                        &card,
-                        self.card_number(&card),
-                        /* pool */ true,
-                        baseline,
-                    )?);
-                }
-                let mean = |k: fn(&Shift) -> f64, d: fn(&Quote) -> Option<f64>| {
-                    shifts.iter().fold(0.0, |v, x| v + k(x)) / shifts.len() as f64
-                        + drills.iter().fold(0.0, |v, x| v + d(x).unwrap_or(0.0))
-                            / drills.len() as f64
+            // Its trait and its +2 come together: where the subject stays,
+            // the outcomes priced as one card (`priced`, the stay menu's).
+            // On the short menu the planned moves' part is the traits' shifts
+            // and the drills' apart, which the habits share.
+            Kind::WildCard if menu != Menu::Full => {
+                let stay_menu = if menu == Menu::Lost { Menu::Lost } else { Menu::Stay };
+                let together = self.priced(base, c, stay_menu, baseline)?;
+                let Some(stay) = together.stay else { return Ok(Rc::new(together)) };
+                let value = if menu == Menu::Short {
+                    let codes: Vec<Code> =
+                        self.employee.traits().iter().map(|h| h.code.clone()).collect();
+                    let traits = rules::eligible_traits(
+                        &codes,
+                        self.context.situation.gender.as_deref(),
+                        &ALL_POLARITIES,
+                    );
+                    let (mut value, mut apart) = (0.0, 0.0);
+                    for &t in &traits {
+                        let shift = self.trait_shift(base, t, baseline)?;
+                        value += shift.value / traits.len() as f64;
+                        apart += shift.stay / traits.len() as f64;
+                    }
+                    for stat in Stat::ALL {
+                        let card = Card::drill(stat, CFG.wild_card_stat_gain);
+                        let q = self.quote(base, &card, self.card_number(&card), menu, baseline)?;
+                        value += q.value.unwrap_or(0.0) / Stat::ALL.len() as f64;
+                        apart += q.stay.unwrap_or(0.0) / Stat::ALL.len() as f64;
+                    }
+                    value + stay - apart
+                } else {
+                    stay
                 };
                 Quote {
                     kind: QuoteKind::WildCard,
-                    value: Some(mean(|x| x.value, |q| q.value)),
-                    stay: Some(mean(|x| x.stay, |q| q.stay)),
+                    value: Some(value),
+                    stay: Some(stay),
                     outcomes: Vec::new(),
                     plan: baseline.ranking.best.plan,
                     coverage: Coverage::FullMenu,
                     note: None,
                     unpriced: None,
+                    daily: together.daily,
+                    rehab: together.rehab,
+                    cost: f64::NAN,
                 }
             }
             // The next hand without commons: a forecast, as Second Wind's.
             Kind::DoubleDown if rules::offered(self.employee, c, self.context) => {
-                let value = rules::model_only(rules::double_down_value(
+                let price =
+                    |card: &Card| self.later_card(base, card, baseline, rules::Dealt::default());
+                let value = rules::double_down_value(
                     self.forecast_employee,
                     self.context,
                     1.0,
-                    &Price::Model,
+                    &Price::Given(&price),
                     &self.forecast_memo,
-                ));
+                )?;
                 Quote {
                     kind: QuoteKind::SecondWind,
                     value: Some(value),
@@ -1584,20 +2372,31 @@ impl Pricer<'_> {
                     coverage: Coverage::FullMenu,
                     note: None,
                     unpriced: None,
+                    daily: None,
+                    rehab: 0.0,
+                    cost: 0.0,
                 }
             }
-            // Cram less the training it costs; Study buddy with what the
-            // coworker's +1 earns in their company.
+            // Cram less the training it costs, the hand it takes away priced
+            // from its day (`lost_card`), plus the room its lower maximum
+            // leaves later Second Winds (`cram_room`, the rules' later
+            // hands); in a later hand itself (the stay menu), a hand of the
+            // rules' pool. Study buddy's coworker gets their point in the
+            // projection (`with_peer`); where they aren't on the roster,
+            // what the rules give their +1 in their company.
             Kind::Cram | Kind::StudyBuddy => {
-                let q = self.priced(base, c, pool, baseline)?;
-                let extra = if c.kind == Kind::Cram {
-                    -rules::model_only(rules::cram_cost(
-                        self.forecast_employee,
-                        self.context,
-                        1.0,
-                        &Price::Model,
-                        &self.forecast_memo,
-                    ))
+                let q = self.priced(base, c, menu, baseline)?;
+                let (e, ctx, memo) = (self.forecast_employee, self.context, &*self.forecast_memo);
+                let room = || rules::cram_room(e, ctx, 1.0, memo);
+                let extra = if c.kind == Kind::Cram && matches!(menu, Menu::Stay | Menu::Lost) {
+                    room() - rules::model_only(rules::cram_cost(e, ctx, 1.0, &Price::Model, memo))
+                } else if c.kind == Kind::Cram {
+                    let price = |card: &Card, dealt: rules::Dealt| {
+                        self.lost_card(base, card, baseline, dealt)
+                    };
+                    room() - rules::cram_cost(e, ctx, 1.0, &Price::Timed(&price), memo)?
+                } else if self.peer_of(c).is_some() {
+                    0.0
                 } else {
                     rules::study_buddy_share(c, self.context)
                 };
@@ -1619,19 +2418,20 @@ impl Pricer<'_> {
                     },
                 }
             }
-            _ => self.priced(base, c, pool, baseline)?,
+            _ => self.priced(base, c, menu, baseline)?,
         };
         let q = Rc::new(q);
         self.state.quotes.borrow_mut().insert(key, q.clone());
         Ok(q)
     }
 
-    /// The card's outcomes, each on its best plan, or why it isn't priced.
+    /// The card's outcomes, each on its best plan of `menu`, or why it isn't
+    /// priced.
     fn priced(
         &self,
         base: &Variant,
         c: &Card,
-        pool: bool,
+        menu: Menu,
         baseline: &Baseline,
     ) -> Result<Quote, Fail> {
         let quota = self.roster().training_quota;
@@ -1670,7 +2470,7 @@ impl Pricer<'_> {
             && rules::left_out_of_pair(left_out)
         {
             let card = Card::with_code(Kind::Habit, kept.clone());
-            let q = self.quote(base, &card, self.card_number(&card), pool, baseline)?;
+            let q = self.quote(base, &card, self.card_number(&card), menu, baseline)?;
             return Ok(Quote { unpriced: Some(left_out.clone()), ..(*q).clone() });
         }
         // The first of the card's codes not priced here.
@@ -1694,62 +2494,164 @@ impl Pricer<'_> {
                 coverage: Coverage::FullMenu,
                 note: None,
                 unpriced,
+                daily: None,
+                rehab: 0.0,
+                cost: 0.0,
             });
         }
-        let plans: Cow<[usize]> = if pool && matches!(c.kind, Kind::HabitPair) {
-            let mut list = vec![0, baseline.ranking.best.plan];
-            for code in c.codes.iter().flat_map(|cs| cs.iter()) {
-                let card = Card::with_code(Kind::Habit, code.clone());
-                let q = self.quote(
-                    base,
-                    &card,
-                    self.card_number(&card),
-                    /* pool */ true,
-                    baseline,
-                )?;
-                if q.outcomes.is_empty() {
-                    list.push(q.plan);
-                } else {
-                    list.extend(q.outcomes.iter().map(|o| o.plan));
+        let plans: Cow<[usize]> = match menu {
+            Menu::Stay | Menu::Lost => Cow::Borrowed(&[]),
+            Menu::Short if matches!(c.kind, Kind::HabitPair) => {
+                let mut list = vec![0, baseline.ranking.best.plan];
+                for code in c.codes.iter().flat_map(|cs| cs.iter()) {
+                    let card = Card::with_code(Kind::Habit, code.clone());
+                    let q = self.quote(base, &card, self.card_number(&card), menu, baseline)?;
+                    if q.outcomes.is_empty() {
+                        list.push(q.plan);
+                    } else {
+                        list.extend(q.outcomes.iter().map(|o| o.plan));
+                    }
                 }
+                let mut seen = HashSet::new();
+                Cow::Owned(list.into_iter().filter(|p| seen.insert(*p)).collect())
             }
-            let mut seen = HashSet::new();
-            Cow::Owned(list.into_iter().filter(|p| seen.insert(*p)).collect())
-        } else if pool {
-            Cow::Borrowed(self.screened(&baseline.ranking))
-        } else {
-            Cow::Owned((0..self.state.plans.len()).collect())
+            Menu::Short => Cow::Borrowed(self.screened(&baseline.ranking)),
+            Menu::Full => Cow::Owned((0..self.state.plans.len()).collect()),
         };
         let outs = rules::card_outcomes(self.employee, c, self.context);
+        // A Cram's outcomes come with the training it takes gone: their
+        // later hands and path are those of the employee it leaves, as are
+        // those of a card of the hand it takes away.
+        let cram = c.kind == Kind::Cram || menu == Menu::Lost;
+        let crammed;
+        let (forecast, forecast_memo) = if cram {
+            crammed = rules::crammed(self.forecast_employee, &self.forecast_memo);
+            (&crammed.0, crammed.1)
+        } else {
+            (self.forecast_employee, &*self.forecast_memo)
+        };
+        // The same outcomes taken at the path's end, where the path counts.
+        let path = if cram { self.cram_path(base) } else { self.path(base) };
+        let paths = self.outcome_paths(path.as_deref(), &outs);
+        let ends = path.as_ref().and_then(|path| self.path_ends(path, c, &outs, paths.as_deref()));
+        let spreads = self.spreads(path.as_deref(), c, &outs, paths.as_deref());
+        let baseline_stay = self.project(base, 0)?;
         let mut outcomes = Vec::with_capacity(outs.len());
-        for o in &outs {
-            let variant = self.variant(base, o);
-            let b = self.best(&variant, &plans, None)?;
-            let delta = self.luck_delta(o);
-            let future = if delta != 0.0 {
-                rules::future_luck_value(
-                    self.forecast_employee,
-                    delta,
-                    self.context,
-                    &self.forecast_memo,
-                )
+        // By day only where a later hand asks for the quote (`later_card`).
+        let by_day = menu != Menu::Full;
+        let mut daily = vec![0.0; if by_day { baseline_stay.subject.daily.len() } else { 0 }];
+        let mut rehab = 0.0;
+        // A Study buddy's coworker gets their point in the same projection.
+        let peered = |v: Variant| if c.kind == Kind::StudyBuddy { self.with_peer(v, c) } else { v };
+        for (i, o) in outs.iter().enumerate() {
+            let variant = peered(self.variant(base, o));
+            // What the outcome's Luck and traits do to the later hands,
+            // their path cards at their quotes where the subject stays.
+            let (delta, traits) = (self.luck_delta(o), rules::dealt_traits(c, o));
+            // Built only where the later hands are counted and change.
+            let stays = if !rules::moves_later_hands(forecast, delta, traits, self.context) {
+                None
+            } else if cram {
+                Some(self.cram_stays(base, baseline)?)
             } else {
-                0.0
+                Some(self.stays(base, baseline)?)
             };
-            let value = (b.value - baseline.ranking.best.value) / self.pp_value + future;
-            let stay = (self.project(&variant, 0)?.value - baseline.stay) / self.pp_value + future;
+            let future = rules::later_hands_value(
+                forecast,
+                delta,
+                traits,
+                self.context,
+                forecast_memo,
+                stays.as_deref(),
+            );
+            let good = rules::later_traits(c, o);
+            if good.is_none() && traits.is_some() {
+                let without = rules::later_hands_value(
+                    forecast,
+                    delta,
+                    good,
+                    self.context,
+                    forecast_memo,
+                    stays.as_deref(),
+                );
+                rehab += o.probability * (future - without);
+            }
+            let end = match (&path, &ends) {
+                (Some(path), Some(ends)) => {
+                    Some((path, peered(self.variant(&path.base, &ends[i]))))
+                }
+                _ => None,
+            };
+            let stayed = self.project(&variant, 0)?;
+            let weigh = |daily: &mut Vec<f64>, gain: &mut dyn Iterator<Item = f64>| {
+                for (d, g) in daily.iter_mut().zip(gain) {
+                    *d += o.probability * g / self.pp_value;
+                }
+            };
+            let kept = match &end {
+                Some((path, end)) => {
+                    let now = (&stayed, &baseline_stay);
+                    let (kept, worked) = self.along_path_worked(now, (end, 0, 0), path, by_day)?;
+                    weigh(&mut daily, &mut worked.into_iter());
+                    kept
+                }
+                None => {
+                    let (a, b) = (stayed.worked(), baseline_stay.worked());
+                    weigh(&mut daily, &mut a.iter().zip(b.iter()).map(|(a, b)| a - b));
+                    stayed.value - baseline.stay
+                }
+            };
+            let (gain, plan, spread, cost) = if matches!(menu, Menu::Stay | Menu::Lost) {
+                (kept, 0, spreads[i], 0.0)
+            } else {
+                let b = self.best(&variant, &plans, None)?;
+                let best = &baseline.ranking.best;
+                let gain = match &end {
+                    Some((path, end)) => self.along_path(
+                        (&b.projection, &best.projection),
+                        (end, b.plan, best.plan),
+                        path,
+                    )?,
+                    None => b.value - best.value,
+                };
+                let spread = self.spread_on(path.as_deref(), spreads[i], b.plan, best.plan);
+                let own = self.project(base, b.plan)?;
+                let on_own = match &end {
+                    Some((path, end)) => {
+                        self.along_path((&b.projection, &own), (end, b.plan, b.plan), path)?
+                    }
+                    None => b.value - own.value,
+                };
+                let own_spread = self.spread_on(path.as_deref(), spreads[i], b.plan, b.plan);
+                let cost = (on_own - gain) / self.pp_value + own_spread - spread;
+                (gain, b.plan, spread, cost)
+            };
+            // What the later hands whose Negotiation or Long contract it
+            // blocks take in their place beyond the stats the path counts.
+            let blocked = match (&end, rules::lowers_expectation(c.kind)) {
+                (Some((path, _)), true) => {
+                    let before = rules::negotiation_room(self.employee);
+                    let after = rules::negotiation_room(&o.next);
+                    rules::blocked_value(self.employee, &path.step, path.count, before, after)
+                }
+                _ => 0.0,
+            };
+            let value = gain / self.pp_value + future + spread + blocked;
+            let stay = kept / self.pp_value + future + spreads[i] + blocked;
             outcomes.push(OutcomeQuote {
                 probability: o.probability,
                 arg: o.arg.clone(),
                 value,
                 stay,
-                plan: b.plan,
+                plan,
+                cost,
             });
         }
         let mean = |k: fn(&OutcomeQuote) -> f64| {
             outcomes.iter().fold(0.0, |v, o| v + o.probability * k(o))
         };
         let (value, stay) = (mean(|o| o.value), mean(|o| o.stay));
+        let cost = mean(|o| o.cost);
         let plan = outcomes.first().map_or(0, |o| o.plan);
         let note = if codes.iter().any(|c| c.is(Trait::Anchor)) {
             Some(QuoteNote::Anchor)
@@ -1764,12 +2666,11 @@ impl Pricer<'_> {
         } else {
             None
         };
-        let coverage = if !pool {
-            Coverage::FullMenu
-        } else if matches!(c.kind, Kind::HabitPair) {
-            Coverage::RestrictedPair
-        } else {
-            Coverage::ShortMenu
+        // A stay quote is never shown: it counts as the short menu's.
+        let coverage = match menu {
+            Menu::Full => Coverage::FullMenu,
+            Menu::Short if matches!(c.kind, Kind::HabitPair) => Coverage::RestrictedPair,
+            Menu::Short | Menu::Stay | Menu::Lost => Coverage::ShortMenu,
         };
         Ok(Quote {
             kind: QuoteKind::Outcomes,
@@ -1780,41 +2681,116 @@ impl Pricer<'_> {
             coverage,
             note,
             unpriced: None,
+            daily: by_day.then(|| daily.into()),
+            rehab,
+            cost,
         })
     }
 
-    /// `traitShift(code)`: gaining a trait on the short menu.
+    /// `traitShift(code)`: gaining a trait on the short menu, along the
+    /// path, with what the trait does to the later hands, a bad one's Rehab
+    /// too (`rules::dealt_traits`): a Wild Card's trait alone.
     fn trait_shift(&self, base: &Variant, t: Trait, baseline: &Baseline) -> Result<Shift, Fail> {
-        /// One outcome's probability and shift.
+        /// One outcome's probability and values.
         struct Weighted {
             probability: f64,
-            shift: Shift,
+            value: f64,
+            stay: f64,
         }
         let key = (self.options, t.id());
-        if let Some(&s) = self.state.shifts.borrow().get(&key) {
-            return Ok(s);
+        if let Some(s) = self.state.shifts.borrow().get(&key) {
+            return Ok(s.clone());
         }
-        let outs = rules::card_outcomes(
-            self.employee,
-            &Card::with_code(Kind::Habit, Code::Known(t)),
-            self.context,
-        );
+        let habit = Card::with_code(Kind::Habit, Code::Known(t));
+        let outs = rules::card_outcomes(self.employee, &habit, self.context);
+        let (forecast, forecast_memo) = (self.forecast_employee, &*self.forecast_memo);
+        let path = self.path(base);
+        let paths = self.outcome_paths(path.as_deref(), &outs);
+        let ends =
+            path.as_ref().and_then(|path| self.path_ends(path, &habit, &outs, paths.as_deref()));
+        let spreads = self.spreads(path.as_deref(), &habit, &outs, paths.as_deref());
+        let baseline_stay = self.project(base, 0)?;
+        let wild = Card::new(Kind::WildCard);
         let mut weighted = Vec::with_capacity(outs.len());
-        for o in &outs {
+        for (i, o) in outs.iter().enumerate() {
             let variant = self.variant(base, o);
+            let (delta, traits) = (self.luck_delta(o), rules::dealt_traits(&wild, o));
+            let stays = if rules::moves_later_hands(forecast, delta, traits, self.context) {
+                Some(self.stays(base, baseline)?)
+            } else {
+                None
+            };
+            let future = rules::later_hands_value(
+                forecast,
+                delta,
+                traits,
+                self.context,
+                forecast_memo,
+                stays.as_deref(),
+            );
+            let end = match (&path, &ends) {
+                (Some(path), Some(ends)) => Some((path, self.variant(&path.base, &ends[i]))),
+                _ => None,
+            };
+            let stayed = self.project(&variant, 0)?;
+            let kept = match &end {
+                Some((path, end)) => {
+                    self.along_path((&stayed, &baseline_stay), (end, 0, 0), path)?
+                }
+                None => stayed.value - baseline.stay,
+            };
             let screened = self.screened(&baseline.ranking);
-            let value = (self.best(&variant, screened, None)?.value - baseline.ranking.best.value)
-                / self.pp_value;
-            let stay = (self.project(&variant, 0)?.value - baseline.stay) / self.pp_value;
-            weighted.push(Weighted { probability: o.probability, shift: Shift { value, stay } });
+            let b = self.best(&variant, screened, None)?;
+            let best = &baseline.ranking.best;
+            let gain = match &end {
+                Some((path, end)) => self.along_path(
+                    (&b.projection, &best.projection),
+                    (end, b.plan, best.plan),
+                    path,
+                )?,
+                None => b.value - best.value,
+            };
+            let spread = self.spread_on(path.as_deref(), spreads[i], b.plan, best.plan);
+            let (value, stay) = (
+                gain / self.pp_value + future + spread,
+                kept / self.pp_value + future + spreads[i],
+            );
+            weighted.push(Weighted { probability: o.probability, value, stay });
         }
         let shift = Shift {
-            value: weighted.iter().fold(0.0, |a, x| a + x.probability * x.shift.value),
-            stay: weighted.iter().fold(0.0, |a, x| a + x.probability * x.shift.stay),
+            value: weighted.iter().fold(0.0, |a, x| a + x.probability * x.value),
+            stay: weighted.iter().fold(0.0, |a, x| a + x.probability * x.stay),
         };
-        self.state.shifts.borrow_mut().insert(key, shift);
+        self.state.shifts.borrow_mut().insert(key, shift.clone());
         Ok(shift)
     }
+}
+
+/// A stay quote `stay` (made by day: `daily`) counted from day `at` of the
+/// subject's `days` on: the days from then, and the rest (the training
+/// values, what it does to later hands) discounted to the working days left
+/// then. A quote not worked out by day is discounted as a whole. The last
+/// working day is as long as the subject works on it; from when they retire
+/// on, no hand is dealt and the card is worth nothing, the days a Health
+/// kick would add included.
+fn counted_from(days: f64, stay: f64, daily: Option<&[f64]>, at: f64) -> f64 {
+    if at <= 0.0 {
+        return stay;
+    }
+    if at >= days {
+        return 0.0;
+    }
+    let left = (days - at) / days;
+    let Some(daily) = daily else { return stay * left };
+    let mut whole = 0.0;
+    let mut then = 0.0;
+    for (day, v) in daily.iter().enumerate() {
+        let start = day as f64;
+        let end = if days > start { days.min(start + 1.0) } else { start + 1.0 };
+        whole += v;
+        then += v * ((end - at) / (end - start)).clamp(0.0, 1.0);
+    }
+    then + (stay - whole) * left
 }
 
 // --- Retention ---
@@ -1892,7 +2868,7 @@ impl Retention {
                 line,
             })
             .collect();
-        let projected = roster.project(&mut self.projector, end, company, &members, None);
+        let projected = roster.project(&mut self.projector, end, company, &members, None, None);
         let projection = projection_of(
             projected,
             members.iter().map(|m| {
@@ -1954,7 +2930,8 @@ impl Retention {
         let rest: Vec<MemberTool> =
             members.iter().copied().filter(|m| m.employee != employee).collect();
         let without = self.project(company, end, timeline_end, employee, &rest)?;
-        Ok(kept(employee, &baseline, &without))
+        let roster = &self.roster;
+        Ok(kept(employee, &baseline, &without, |x| working_days(&roster.people[x])))
     }
 
     /// `price(id)` as if employee `employee` worked in `company`, another
@@ -1975,15 +2952,42 @@ impl Retention {
         let (end, timeline_end) = self.horizon(&members);
         let with = self.project(company, end, timeline_end, employee, &members)?;
         let without = self.project(company, end, timeline_end, employee, &rest)?;
-        Ok(kept(employee, &with, &without))
+        let roster = &self.roster;
+        Ok(kept(employee, &with, &without, |x| working_days(&roster.people[x])))
     }
 }
 
 /// Employee `employee`'s retention price from their company's projections
-/// with them (`baseline`) and without them.
-fn kept(employee: usize, baseline: &Timed, without: &Timed) -> Kept {
+/// with them (`baseline`) and without them. `days_of(x)`: employee `x`'s
+/// working days.
+fn kept(
+    employee: usize,
+    baseline: &Timed,
+    without: &Timed,
+    days_of: impl Fn(usize) -> f64,
+) -> Kept {
     let mut by_day: Vec<f64> =
         baseline.daily.iter().zip(&without.daily).map(|(a, b)| a - b).collect();
+    // A coworker's training counts on the day it comes for all it adds until
+    // they retire; by day, it adds that a day at a time from then. So the
+    // days before firing them later hold what their coworkers' trainings had
+    // added by then, not all of those trainings that came sooner with them.
+    let mut spread = |day: usize, v: f64, until: f64| {
+        by_day[day] -= v;
+        let end = (until.ceil().max(0.0) as usize).clamp(day + 1, by_day.len());
+        let share = v / (end - day) as f64;
+        for d in &mut by_day[day..end] {
+            *d += share;
+        }
+    };
+    for &(x, day, v) in &baseline.credits {
+        if x != employee {
+            spread(day, v, days_of(x));
+        }
+    }
+    for &(x, day, v) in &without.credits {
+        spread(day, -v, days_of(x));
+    }
     for &(x, day, v) in &baseline.credits {
         if x == employee {
             by_day[day] -= v;
@@ -2005,6 +3009,51 @@ fn kept(employee: usize, baseline: &Timed, without: &Timed) -> Kept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A card counted from a later day: the days from then, the last working
+    // day as long as it is, and nothing once the subject has retired.
+    #[test]
+    fn a_card_counts_the_days_from_its_hand() {
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} against {b}");
+        let daily = [100.0, 50.0];
+        near(counted_from(1.5, 150.0, Some(&daily), 0.0), 150.0);
+        near(counted_from(1.5, 150.0, Some(&daily), 0.5), 100.0);
+        near(counted_from(1.5, 150.0, Some(&daily), 1.25), 25.0);
+        near(counted_from(1.5, 150.0, Some(&daily), 1.5), 0.0);
+        // What isn't made by day is discounted to the days left.
+        near(counted_from(1.5, 180.0, Some(&daily), 0.5), 100.0 + 30.0 * 2.0 / 3.0);
+        near(counted_from(4.0, 80.0, None, 1.0), 60.0);
+        // The day a Health kick adds: whole for a hand in the working days,
+        // nothing for one after them.
+        near(counted_from(1.0, 120.0, Some(&[0.0, 120.0]), 0.5), 120.0);
+        near(counted_from(1.0, 120.0, Some(&[0.0, 120.0]), 1.0), 0.0);
+    }
+
+    // A Trainer kept one more day: their coworker (4 working days left)
+    // takes both trainings on day 0 with them, one on day 0 and one on day 1
+    // without them; a training adds 10 a day for the rest of the coworker's
+    // working days, and the Trainer makes 10 a day. Fired after day 0, the
+    // coworker still has both trainings, so that day holds the Trainer's 10
+    // and the second training's 10 a day sooner: not the 40 its value on the
+    // day it comes would count.
+    #[test]
+    fn a_coworkers_training_counts_a_day_at_a_time() {
+        let timed = |daily: Vec<f64>, credits: Vec<(usize, usize, f64)>| Timed {
+            projection: Projection {
+                value: daily.iter().sum(),
+                rows: Vec::new(),
+                daily: daily.clone(),
+                worked: daily.clone(),
+            },
+            daily,
+            credits,
+        };
+        let with = timed(vec![90.0, 10.0, 10.0, 10.0], vec![(1, 0, 40.0), (1, 0, 40.0)]);
+        let without = timed(vec![40.0, 30.0, 0.0, 0.0], vec![(1, 0, 40.0), (1, 1, 30.0)]);
+        let k = kept(0, &with, &without, |_| 4.0);
+        assert_eq!(k.by_day, vec![20.0, 10.0, 10.0, 10.0]);
+        assert_eq!(k.value, 50.0);
+    }
 
     #[test]
     fn every_good_takes_the_hammer() {

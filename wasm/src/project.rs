@@ -180,6 +180,9 @@ pub struct EmployeeRecord {
     /// The Luck their own traits gave them when the game reported it
     /// (`own_trait_luck` at the reported tenure).
     pub reported_own_luck: f64,
+    /// Whether they were a Trainer when the game reported the coworkers'
+    /// trainings a day.
+    pub reported_trainer: bool,
     /// Happiness events: delta, hours left.
     pub happiness_events: Vec<TimedEvent>,
     /// Production events: delta %, hours left.
@@ -291,15 +294,19 @@ pub struct Scouting {
     /// The Recruiters at work: their id, working days left, and what a
     /// scout adds to the seat their own retirement opens.
     pub recruiters: Vec<(u32, f64, f64)>,
+    /// Everyone whose retirement opens a seat, Recruiter or not, as
+    /// `recruiters`: a seat is never a scout of its leaver's.
+    pub leavers: Vec<(u32, f64, f64)>,
 }
 
 impl Scouting {
     /// The table for seats opening at `(day, gain)` (fractional days fall
-    /// on the day they are in) and the Recruiters `(id, working days, their
-    /// own seat's gain)`.
+    /// on the day they are in), the Recruiters `(id, working days, their
+    /// own seat's gain)` and everyone whose retirement opens a seat, alike.
     pub fn new(
         openings: impl Iterator<Item = (f64, f64)>,
         recruiters: Vec<(u32, f64, f64)>,
+        leavers: Vec<(u32, f64, f64)>,
     ) -> Scouting {
         let mut days: Vec<Vec<f64>> = Vec::new();
         for (at, gain) in
@@ -314,7 +321,7 @@ impl Scouting {
         for gains in &mut days {
             gains.sort_by(|a, b| b.total_cmp(a));
         }
-        Scouting { days, recruiters }
+        Scouting { days, recruiters, leavers }
     }
     /// The Recruiters other than `id` at work on day `day`: still working
     /// once it starts.
@@ -332,28 +339,36 @@ impl Scouting {
         let earned = self.earned(day, count);
         if earned == 0.0 { 0.0 } else { earned / count as f64 }
     }
+    /// Until when the table counts `id` among its Recruiters at work, in
+    /// days: 0 when it doesn't.
+    pub fn counted_until(&self, id: u32) -> f64 {
+        self.recruiters.iter().find(|r| r.0 == id).map_or(0.0, |r| r.1)
+    }
+    /// What Recruiter `id` adds on day `day` over the other Recruiters and
+    /// `ahead` more at work that day: the seat their scouts leave over, if
+    /// any. A hand is scouted once, so a Recruiter beyond the day's seats
+    /// adds nothing. Their own seat is never theirs, whether they hold
+    /// Recruiter now or gain it: it opens as they leave, on the day the
+    /// table has it even when they work on past it (a Health kick's days).
+    pub fn added(&self, day: usize, id: u32, ahead: usize) -> f64 {
+        let Some(seats) = self.days.get(day) else { return 0.0 };
+        if seats.is_empty() {
+            return 0.0;
+        }
+        let skip = self
+            .leavers
+            .iter()
+            .find(|r| r.0 == id && r.1 as usize == day)
+            .and_then(|&(_, _, gain)| seats.iter().position(|&g| g == gain));
+        let mut left = seats.iter().enumerate().filter(|&(i, _)| Some(i) != skip).map(|(_, g)| *g);
+        left.nth(self.others_at(day, id) + ahead).unwrap_or(0.0)
+    }
     /// What Recruiter `id` working until day `until` adds over the other
-    /// Recruiters from day `from` on, before day `to`: on each day the seat
-    /// the others' scouts leave over, if any. Their own seat is never
-    /// theirs: it opens as they leave, on the day the table has it even
-    /// when they work on past it (a Health kick's days).
+    /// Recruiters from day `from` on, before day `to` (`added`, day by day).
     pub fn recruiter_value(&self, id: u32, from: f64, to: f64, until: f64) -> f64 {
         let first = from.max(0.0).ceil() as usize;
         let end = to.min(until).min(self.days.len() as f64);
-        let own = self
-            .recruiters
-            .iter()
-            .find(|r| r.0 == id)
-            .map(|&(_, days, gain)| (days as usize, gain));
-        (first..).take_while(|&day| (day as f64) < end).fold(0.0, |sum, day| {
-            let seats = &self.days[day];
-            let skip = own
-                .filter(|&(at, _)| at == day)
-                .and_then(|(_, gain)| seats.iter().position(|&g| g == gain));
-            let mut left =
-                seats.iter().enumerate().filter(|&(i, _)| Some(i) != skip).map(|(_, g)| *g);
-            sum + left.nth(self.others_at(day, id)).unwrap_or(0.0)
-        })
+        (first..).take_while(|&day| (day as f64) < end).map(|day| self.added(day, id, 0)).sum()
     }
 }
 
@@ -1139,6 +1154,9 @@ impl Workspace {
             // What the coworkers' Lucky Charm and Jinx give now against what
             // they gave when the game reported Luck.
             let mut team_luck_since = 0.0;
+            // Trainers gained (or lost) since the game reported the
+            // trainings a day: the game applies a Trainer at once.
+            let mut trainers_since = 0.0;
             for o in 0..n {
                 let x = view.employee(self.roster[o]);
                 if x.id == e.id {
@@ -1150,8 +1168,12 @@ impl Workspace {
                 coworker_luck = coworker_luck + if x.flags & LUCKY_CHARM != 0 { 3.0 } else { 0.0 }
                     - if x.flags & JINX != 0 { 2.0 } else { 0.0 };
                 team_luck_since += x.team_luck() - x.reported_team_luck;
-                if x.flags & TRAINER != 0 {
+                let trainer = x.flags & TRAINER != 0;
+                if trainer {
                     trainers += 1.0;
+                }
+                if trainer != x.reported_trainer {
+                    trainers_since += if trainer { 1.0 } else { -1.0 };
                 }
             }
             let production = self.productions[r];
@@ -1189,7 +1211,9 @@ impl Workspace {
                 toolbox_rate(luck) * if flags & SCAVENGER != 0 { 2.0 } else { 1.0 }
             };
             let mut loot = toolboxes * toolbox_value;
-            let trainings_per_day = observed_trainings.unwrap_or(1.0 + 2.0 * trainers);
+            let trainings_per_day = observed_trainings.map_or(1.0 + 2.0 * trainers, |observed| {
+                (observed + 2.0 * trainers_since).max(1.0)
+            });
             let mut training_rate = quota.min(trainings_per_day);
             let responsibility = (e.responsibility + fx.responsibility).max(1.0);
             // Responsibility adds 3 happiness a point; Loyal halves every loss.
@@ -1534,21 +1558,38 @@ impl Workspace {
                 h = next;
             }
         }
-        // Recruiting: each Recruiter at work earns its share of the team's
-        // scouted Recruits on each day projected (a part day included).
+        // Recruiting: on each day projected (a part day included), each
+        // Recruiter the table counts at work that day earns its share of the
+        // team's scouted Recruits.
         if let Some(scouting) = co.scouting.as_deref().filter(|_| !co.disabled) {
+            // On a day the table doesn't count them (a card or a move gave
+            // them Recruiter, or a Health kick keeps them on past the day it
+            // has them leave), a Recruiter adds the seats the counted ones'
+            // scouts leave over, after those of any such Recruiter before
+            // them here: `(from, until)`, the days they are such.
+            let mut gained: Vec<(f64, f64)> = Vec::new();
             for i in (0..n).filter(|&i| view.employee(i).flags & RECRUITER != 0) {
                 let e = view.employee(i);
                 let until = working_days(e);
                 let days = scouting.days.len().min(day_count);
+                let counted = scouting.counted_until(e.id);
                 for day in (0..days).take_while(|&day| (day as f64) < until) {
-                    let share = scouting.share(day, e.id);
+                    let at = day as f64;
+                    let share = if at < counted {
+                        scouting.share(day, e.id)
+                    } else {
+                        let ahead = gained.iter().filter(|&&(from, to)| from <= at && at < to);
+                        scouting.added(day, e.id, ahead.count())
+                    };
                     if share == 0.0 {
                         continue;
                     }
                     value += share;
                     self.result.daily[day] += share;
                     self.slot_totals[self.totals_slot[i]].value += share;
+                }
+                if counted < until {
+                    gained.push((counted, until));
                 }
             }
         }
@@ -1580,11 +1621,15 @@ impl Workspace {
 // --- Entry points ---
 
 /// A member the caller holds: the employee, `specializations[product] || 0`
-/// and the tool held from hour 0.
+/// and the tool held from hour 0, or (`line`) the tools they hold over time.
 pub struct HeldMember<'a> {
     pub employee: &'a EmployeeRecord,
     pub saved: f64,
     pub tool: Option<Tool>,
+    /// The tools held over time, in hours from `line_start`: a projection
+    /// from that hour takes the segments from it on, instead of `tool`.
+    pub line: Option<&'a [Segment]>,
+    pub line_start: f64,
 }
 
 /// An employee's training figures in an `instant` row.
@@ -1630,12 +1675,24 @@ impl DirectProjector {
     fn load(&mut self, end: f64, members: &[HeldMember]) {
         self.call.end = end;
         self.call.members.clear();
+        self.call.segments.clear();
         for (k, m) in members.iter().enumerate() {
+            let segments = &mut self.call.segments;
+            let line = m.line.map(|line| {
+                let start = segments.len();
+                let at = m.line_start;
+                // Only the segments within the projection's hours: the
+                // projection marks where each one starts.
+                for x in line.iter().filter(|x| x.to > at && x.from < at + end) {
+                    segments.push(Segment { from: (x.from - at).max(0.0), to: x.to - at, ..*x });
+                }
+                IndexRange { start, count: segments.len() - start }
+            });
             self.call.members.push(Member {
                 who: Who::Held(k),
                 saved: m.saved,
-                tool: m.tool,
-                line: None,
+                tool: if line.is_some() { None } else { m.tool },
+                line,
             });
         }
         self.workspace.scenes_valid = false;
@@ -1850,7 +1907,7 @@ mod tests {
         // Two seats today worth 4 and 9, one on day 5.4 worth 3, one on day 7.
         let seats = [(0.0, 4.0), (5.4, 3.0), (0.0, 9.0), (7.0, 2.0)];
         // Recruiter 1 works until day 6, recruiter 2 until day 8.
-        let s = Scouting::new(seats.into_iter(), vec![(1, 6.0, 1.0), (2, 8.0, 1.0)]);
+        let s = Scouting::new(seats.into_iter(), vec![(1, 6.0, 1.0), (2, 8.0, 1.0)], Vec::new());
         assert_eq!(s.days.len(), 8);
         assert_eq!(s.days[0], [9.0, 4.0]);
         assert_eq!(s.earned(0, 1), 9.0);
@@ -1872,14 +1929,195 @@ mod tests {
         assert_eq!(s.recruiter_value(2, 0.5, 7.0, 8.0), 0.0);
         // A lone Recruiter takes each day's best seat, and retiring on day
         // 7.5 still works day 7.
-        let alone = Scouting::new(seats.into_iter(), Vec::new());
+        let alone = Scouting::new(seats.into_iter(), Vec::new(), Vec::new());
         assert_eq!(alone.recruiter_value(1, 0.0, f64::INFINITY, 7.5), 9.0 + 3.0 + 2.0);
         assert_eq!(alone.recruiter_value(1, 0.0, f64::INFINITY, 7.0), 9.0 + 3.0);
         // A Recruiter's own seat (day 7.5, worth 5) isn't theirs, even when
         // they work on past it: the other seat that day is.
-        let own = Scouting::new([(7.5, 5.0), (7.2, 3.0)].into_iter(), vec![(1, 7.5, 5.0)]);
+        let own = Scouting::new(
+            [(7.5, 5.0), (7.2, 3.0)].into_iter(),
+            vec![(1, 7.5, 5.0)],
+            vec![(1, 7.5, 5.0)],
+        );
         assert_eq!(own.recruiter_value(1, 0.0, f64::INFINITY, 8.5), 3.0);
         assert_eq!(own.recruiter_value(2, 0.0, f64::INFINITY, 8.5), 3.0);
+    }
+
+    // One who gains Recruiter has no scout for the seat their own
+    // retirement opens either: they leave as it opens.
+    #[test]
+    fn a_new_recruiter_skips_their_own_seat() {
+        let seats = |more: &[(f64, f64)]| {
+            let mut all = vec![(7.5, 5.0)];
+            all.extend_from_slice(more);
+            Scouting::new(all.into_iter(), Vec::new(), vec![(1, 7.5, 5.0)])
+        };
+        // Retiring on day 7.5, they work day 7 when their seat opens.
+        assert_eq!(seats(&[]).recruiter_value(1, 0.0, f64::INFINITY, 7.5), 0.0);
+        assert_eq!(seats(&[(7.2, 3.0)]).recruiter_value(1, 0.0, f64::INFINITY, 7.5), 3.0);
+        // Someone else gains the seat.
+        assert_eq!(seats(&[]).recruiter_value(2, 0.0, f64::INFINITY, 9.0), 5.0);
+        // A Health kick keeps them at work past it: still not theirs.
+        assert_eq!(seats(&[(7.2, 3.0)]).recruiter_value(1, 0.0, f64::INFINITY, 8.5), 3.0);
+        // On a whole day, the seat opens as they stop working.
+        let whole = Scouting::new([(7.0, 5.0)].into_iter(), Vec::new(), vec![(1, 7.0, 5.0)]);
+        assert_eq!(whole.recruiter_value(1, 0.0, f64::INFINITY, 7.0), 0.0);
+        assert_eq!(whole.recruiter_value(1, 0.0, f64::INFINITY, 8.0), 0.0);
+    }
+
+    // The game applies a Trainer at once. While the roster is the one the
+    // game reported, a coworker keeps the trainings a day it reported, plus
+    // two for each Trainer gained beside them since (a card's) and less two
+    // for each lost.
+    #[test]
+    fn a_gained_trainer_counts_on_the_reported_roster() {
+        let company = CompanyRecord { id: 7, ..CompanyRecord::default() };
+        let person = |id: u32, trainer: bool, reported: bool, observed: f64| {
+            let mut e = EmployeeRecord {
+                id,
+                company: 7,
+                retire_in_days: Some(20.0),
+                production: 10.0,
+                responsibility: 2.0,
+                luck: 2.0,
+                age: 30.0,
+                potential_left: Some(5.0),
+                observed_trainings_per_day: Some(observed),
+                traits: if trainer {
+                    vec![TraitRecord::new(Some(Trait::Trainer), 0)]
+                } else {
+                    Vec::new()
+                },
+                reported_trainer: reported,
+                ..EmployeeRecord::default()
+            };
+            e.update_flags();
+            e
+        };
+        let rate = |members: &[EmployeeRecord], size: f64| {
+            let held: Vec<HeldMember> = members
+                .iter()
+                .map(|employee| HeldMember {
+                    employee,
+                    saved: 0.0,
+                    tool: None,
+                    line: None,
+                    line_start: 0.0,
+                })
+                .collect();
+            let mut projector = DirectProjector::new(company.clone(), 0.0, 0.0, size);
+            projector.row(&held, 2).map(|row| row.trainings_per_day)
+        };
+        // As reported: no Trainer, one a day.
+        assert_eq!(
+            rate(&[person(1, false, false, 1.0), person(2, false, false, 1.0)], 2.0),
+            Some(1.0)
+        );
+        // Their coworker gains Trainer from a card: three a day at once.
+        assert_eq!(
+            rate(&[person(1, true, false, 1.0), person(2, false, false, 1.0)], 2.0),
+            Some(3.0)
+        );
+        // A Trainer the game already counted adds nothing more.
+        assert_eq!(
+            rate(&[person(1, true, true, 1.0), person(2, false, false, 3.0)], 2.0),
+            Some(3.0)
+        );
+        // The reported figure stands for what the model can't see.
+        assert_eq!(
+            rate(&[person(1, true, false, 2.0), person(2, false, false, 2.0)], 2.0),
+            Some(4.0)
+        );
+        // A changed roster takes the model's: one, and two a Trainer.
+        assert_eq!(
+            rate(&[person(1, true, false, 2.0), person(2, false, false, 2.0)], 3.0),
+            Some(3.0)
+        );
+    }
+
+    // A Recruiter the table doesn't count (a card gave them the trait)
+    // adds the seats the table's Recruiters leave over, as
+    // `recruiter_value` counts them: a hand is scouted once, so on a day
+    // with fewer seats than scouts they add nothing. One it counts keeps
+    // its share.
+    #[test]
+    fn a_gained_recruiter_adds_only_the_seats_left_over() {
+        // Day 1: one seat worth 6; day 3: three, worth 5, 4 and 2. Two
+        // Recruiters elsewhere work all along.
+        let seats = [(1.0, 6.0), (3.0, 5.0), (3.5, 4.0), (3.2, 2.0)];
+        let table = Scouting::new(seats.into_iter(), vec![(10, 9.0, 0.0), (11, 9.0, 0.0)], vec![]);
+        let table = Rc::new(table);
+        let company = CompanyRecord { scouting: Some(table.clone()), ..CompanyRecord::default() };
+        let person = |id: u32, recruiter: bool| {
+            let mut e = EmployeeRecord {
+                id,
+                retire_in_days: Some(8.0),
+                production: 10.0,
+                responsibility: 2.0,
+                luck: 2.0,
+                age: 30.0,
+                traits: if recruiter {
+                    vec![TraitRecord::new(Some(Trait::Recruiter), 0)]
+                } else {
+                    Vec::new()
+                },
+                ..EmployeeRecord::default()
+            };
+            e.update_flags();
+            e
+        };
+        let value = |members: &[EmployeeRecord]| {
+            let held: Vec<HeldMember> = members
+                .iter()
+                .map(|employee| HeldMember {
+                    employee,
+                    saved: 0.0,
+                    tool: None,
+                    line: None,
+                    line_start: 0.0,
+                })
+                .collect();
+            DirectProjector::new(company.clone(), 0.0, 0.0, 2.0).value(9.0 * 24.0, &held)
+        };
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} against {b}");
+        let plain = value(&[person(1, false), person(2, false)]);
+        // Day 1's seat has a scout already; day 3's third seat is theirs.
+        let gained = value(&[person(1, true), person(2, false)]) - plain;
+        near(gained, 2.0);
+        near(gained, table.recruiter_value(1, 0.0, f64::INFINITY, 8.0));
+        // A second one gains nothing: every seat has a scout.
+        near(value(&[person(1, true), person(2, true)]) - plain, 2.0);
+        // One the table counts earns its share: half of day 1's seat and
+        // of day 3's best two.
+        near(value(&[person(10, true), person(2, false)]) - plain, 3.0 + 4.5);
+        // Kept on past the day the table has them leave (a Health kick),
+        // they scout only what is left over then, never their own seat.
+        let own = [(2.0, 7.0), (5.0, 4.0), (5.0, 3.0)];
+        let table = Scouting::new(
+            own.into_iter(),
+            vec![(10, 5.0, 4.0), (11, 9.0, 0.0)],
+            vec![(10, 5.0, 4.0)],
+        );
+        let company = CompanyRecord { scouting: Some(Rc::new(table)), ..CompanyRecord::default() };
+        let value = |retire: f64| {
+            let mut e = person(10, true);
+            e.retire_in_days = Some(retire);
+            let held =
+                [HeldMember { employee: &e, saved: 0.0, tool: None, line: None, line_start: 0.0 }];
+            DirectProjector::new(company.clone(), 0.0, 0.0, 1.0).value(9.0 * 24.0, &held)
+        };
+        // Day 2: half the seat with the other Recruiter. Day 5, a Health
+        // kick's: their own seat (4) isn't theirs and the other scouts the
+        // seat worth 3, so it adds nothing.
+        let without = |retire: f64| {
+            let mut e = person(10, false);
+            e.retire_in_days = Some(retire);
+            let held =
+                [HeldMember { employee: &e, saved: 0.0, tool: None, line: None, line_start: 0.0 }];
+            DirectProjector::new(company.clone(), 0.0, 0.0, 1.0).value(9.0 * 24.0, &held)
+        };
+        near(value(5.0) - without(5.0), 3.5);
+        near(value(6.0) - without(6.0), 3.5);
     }
 
     #[test]

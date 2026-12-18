@@ -119,7 +119,9 @@ const EmployeeSummary = (() => {
   const nextPrice = costs => Array.isArray(costs) ? costs[0] : costs.today[0] ?? costs.day[0];
   // `costs` as a keep job's feed reads them.
   const feedCosts = costs => Array.isArray(costs) ? { costs } : { costs: costs.today, day: costs.day };
-  const withTool = ctx => ({ ...ctx, situation: { ...ctx.situation, hasTool: true } });
+  // `ctx` with `tool` held until its hours run out (unknown hours: all career),
+  // without the tools the team would hand on after it.
+  const withTool = (ctx, tool) => ({ ...ctx, situation: { ...ctx.situation, hasTool: true, toolHours: Number.isFinite(tool?.hours) ? tool.hours : null, toolLine: undefined } });
 
   // --- A dealt candidate ---
   // A candidate as the Hire form has them, strings or numbers: rarity, age,
@@ -249,8 +251,9 @@ const EmployeeSummary = (() => {
   // `traitTo` for a habit. Two new habits is a legendary habit with a second
   // trait in `traitTo2`. Rehab names its `trait`. Mentoring names the held
   // `trait` and the step up it becomes, `traitTo`. An offer of no known card,
-  // or of a trait this tool doesn't know, leaves its slot empty and counts
-  // in `missing`. { rarity, slots, missing, drawnAt }, or null with no hand.
+  // of a trait or stat this tool doesn't know, or without a positive number
+  // its card needs, leaves its slot empty and counts in `missing`. { rarity, slots, missing, drawnAt }, or null with no hand.
+  const STATS = ['production', 'responsibility', 'luck'];
   function pendingHand(emp) {
     const rarity = handRarity(emp);
     if (!rarity) return null;
@@ -271,13 +274,15 @@ const EmployeeSummary = (() => {
       // names all of it: the card as another rarity holds it, a habit or
       // Rehab of the named trait's polarity, or a Cut corners or Study buddy
       // with its stat and trait or coworker.
-      const named = card === 'cutCorners' && o.stat && codes[0] ? { card, stat: o.stat, delta: o.delta, code: codes[0] }
-        : card === 'studyBuddy' && o.stat && o.coworker ? { card, stat: o.stat, delta: o.delta, coworker: o.coworker } : null;
+      const stat = STATS.includes(o.stat);
+      const named = card === 'cutCorners' && stat && codes[0] ? { card, stat: o.stat, delta: o.delta, code: codes[0] }
+        : card === 'studyBuddy' && stat && o.coworker ? { card, stat: o.stat, delta: o.delta, coworker: o.coworker } : null;
       const other = k >= 0 ? null : EC.RARITIES.flatMap(handKinds).find(fits)
         || ((card === 'habit' || card === 'rehab') && polarity ? { card, polarity } : null) || named;
-      if (k < 0 && !other) { missing++; console.warn('[training] unknown offer', o); return { k: -1 }; }
+      // Every trait an offer names must be one the tools know, a pair's second too.
+      if (k < 0 && !other || !codes.every(code => EC.TRAIT[code])) { missing++; console.warn('[training] unknown offer', o); return { k: -1 }; }
       const field = { drill: 'delta', negotiation: 'drop', secondWind: 'gain', cram: 'delta', longShot: 'delta',
-        healthKick: 'delta', retrain: 'delta', longContract: 'drop' }[card];
+        healthKick: 'delta', retrain: 'delta', longContract: 'drop', cutCorners: 'delta', studyBuddy: 'delta' }[card];
       if (field && (!Number.isFinite(o.delta) || o.delta <= 0)) {
         missing++;
         return { k: -1 };
@@ -287,6 +292,24 @@ const EmployeeSummary = (() => {
     });
     while (slots.length < 3) { missing++; slots.push({ k: -1 }); }
     return { rarity, slots, missing, drawnAt: emp.pendingTraining.drawnAt || null };
+  }
+
+  // An employee's record with the hand the game's Train window shows, which
+  // may have been dealt after the record was read: `live` is { offers,
+  // drawnAt, potential, potentialMax, boosted }. What the window doesn't
+  // say (null) is the record's. A boost the window shows is the employee's
+  // too: a hand waiting is the one any boost they had was dealt to. The
+  // record itself when the window shows nothing new.
+  function liveHand(emp, live) {
+    const num = v => Number.isFinite(v) ? v : undefined;
+    const pending = emp.pendingTraining || {};
+    const boost = typeof live.boosted === 'boolean' ? { boosted: live.boosted } : {};
+    const fresh = { ...emp, pendingTraining: { ...pending, offers: live.offers, drawnAt: live.drawnAt ?? pending.drawnAt ?? null, ...boost },
+      potential: num(live.potential) ?? emp.potential, potentialMax: num(live.potentialMax) ?? emp.potentialMax,
+      ...(boost.boosted === undefined ? {} : { trainingBoost: boost.boosted }) };
+    const same = JSON.stringify(live.offers) === JSON.stringify(pending.offers) && fresh.potential === emp.potential && fresh.potentialMax === emp.potentialMax
+      && !!fresh.pendingTraining.boosted === !!pending.boosted && !!fresh.trainingBoost === !!emp.trainingBoost;
+    return same ? emp : fresh;
   }
 
   // A card's title, as the game's hand names it.
@@ -302,11 +325,15 @@ const EmployeeSummary = (() => {
   // The company a Long contract's value moves employee `id` of `team` to,
   // or null. Its plan makes the move before the card, the order the game
   // allows: a waiting hand doesn't stop a move, the contract does once it's taken.
-  function contractMove(x, id, team) {
+  // `figure` (handFigures'): a careers' figure was played where their
+  // arrangement puts the employee (null: where they are), not where the
+  // card's own quote plans them.
+  function contractMove(x, id, team, figure = null) {
     if (x.c.card !== 'longContract' || x.value === null) return null;
     const here = team.companies.find(e => e.employees.some(emp => emp._id === id))?.company._id;
-    const to = (x.plan?.changes || []).find(([who, company]) => who === id && company !== here)?.[1];
-    return to ? team.companies.find(e => e.company._id === to)?.company || null : null;
+    const to = figure?.careers ? figure.arrangement?.find(a => a.employee === id)?.company
+      : (x.plan?.changes || []).find(([who, company]) => who === id && company !== here)?.[1];
+    return to && to !== here ? team.companies.find(e => e.company._id === to)?.company || null : null;
   }
 
   // --- A dealt hand: the card to take ---
@@ -319,63 +346,252 @@ const EmployeeSummary = (() => {
   const GAMBLE_SHARE = 0.25;
   // ±1.96 standard errors: the 95% sampling interval.
   const decisive = r => r.standardError !== null && Math.abs(r.mean) > 1.96 * r.standardError;
-  // Whether a card's value counts moving someone for it (its own
-  // arrangement, not the one the hand is priced against). The simulation
-  // plays the plan as it stands, so it can't speak for such a card.
+  // Whether a card's price plans the team again around it: its own
+  // arrangement, not the one the hand is priced against.
   const restsOnMove = (x, baseline) => baseline != null && x.value !== x.stay
     && (x.outcomes?.length ? x.outcomes.some(o => o.plan && o.plan.key !== baseline) : !!x.plan && x.plan.key !== baseline);
+  // Traits a card gives that change the coworkers' trainings (their speed
+  // or their reported Luck): the careers never train a coworker, so on a
+  // plan of its own they can't see what that plan is for.
+  const COWORKER_TRAITS = ['trainer', 'luckyCharm', 'jinx'];
+  const givesCoworkerTrait = (c, arg) => COWORKER_TRAITS.some(code => c.code === code || c.to === code || c.codes?.includes(code) || arg === code);
 
-  // The simulation's pick where it differs from the card values' (`priced`,
-  // a row of `rows`) beyond sampling error: { best, d } (d: its lead over
-  // `priced` in career PP), or null. `job`: the simulation ({ stats, arms,
-  // running }), or null.
-  function simulatedPick(rows, priced, job) {
-    const s = job?.stats, api = careerApi();
-    if (!s || job.running) return null;
-    const ranked = rows.filter(x => x.value !== null && job.arms.indexOf(x.slot) > 0)
-      .map(x => ({ x, i: job.arms.indexOf(x.slot) })).map(r => ({ ...r, mean: api.careerCompare(s, r.i, 0).mean }));
-    const top = ranked.reduce((a, r) => !a || r.mean > a.mean ? r : a, null), mine = ranked.find(r => r.x === priced);
-    if (!top || !mine || top === mine) return null;
-    const d = api.careerCompare(s, top.i, mine.i);
-    return decisive(d) && d.mean > 0 ? { best: top.x, d } : null;
+  /**
+   * Where a priced hand's careers are played (careerOptions' `plans`): each
+   * card on the plan its price counts, the baseline's (the team's plan
+   * without the card) or one of its own, and a card whose outcomes take
+   * different plans on each, its first draw kept to that plan's outcomes.
+   * A card's figure is then its careers against taking nothing on each of
+   * its plans, weighed by their chance, less what each plan costs the team
+   * (the price's `cost`): the price's own split, so cards on different
+   * plans compare as the price compares them. Played on the baseline's
+   * plan, at no cost, as everywhere before: Second Wind (its price counts
+   * no plan of its own), and a card whose own plan the careers can't see
+   * into, a coworker trait gained there (Trainer, Lucky Charm, Jinx) or a
+   * Study buddy whose coworker it moves to another company. Reroll keeps
+   * its price: its new cards each take their own plan, which one plan's
+   * careers can't. `rows`: handRows' with the pricer's quotes (withQuotes);
+   * `snapshot` careerInputs'; `assigned` the pricer's tools. Null when the
+   * rows weren't priced on plans (the pricer fell back).
+   *   { plans: [{ key, arrangement, slots: [{ slot, draw }] }],
+   *     parts: by slot, [{ plan (index), p, cost }] or null (its price) }
+   */
+  function careerPlans(rows, snapshot, subjectId, assigned = {}, { light = LIGHT_PLAN, shared = SHARED_PLANS } = {}) {
+    const B = rows.baselinePlan;
+    if (rows.pricing?.status !== 'done' || !B || rows.baseline == null) return null;
+    const home = new Map(snapshot.employees.map(e => [e.id, e.company]));
+    const companyOn = (id, plan) => (plan.changes || []).find(([who]) => who === id)?.[1] ?? home.get(id);
+    // Each card's groups: [{ plan, p, cost, price, draw }], by plan.
+    const cards = [], chance = new Map();
+    for (const x of rows) {
+      if (x.value === null || x.c.card === 'reroll') continue;
+      const groups = new Map();
+      const add = (plan, p, cost, value, lo) => {
+        const g = groups.get(plan.key) || groups.set(plan.key, { plan, p: 0, cost: 0, price: 0, draw: [] }).get(plan.key);
+        g.p += p; g.cost += p * cost; g.price += p * value;
+        // The draw's ranges, joined where they meet (the chances may sum a hair past 1).
+        if (lo != null && p > 0) {
+          const last = g.draw.length - 1, hi = Math.min(1, lo + p);
+          if (last > 0 && Math.abs(g.draw[last] - lo) < 1e-12) g.draw[last] = hi; else if (lo < hi) g.draw.push(lo, hi);
+        }
+      };
+      const away = plan => x.c.card === 'studyBuddy' && companyOn(x.c.coworker, plan) !== companyOn(subjectId, plan);
+      const own = plan => plan.key !== B.key && !away(plan);
+      if (x.c.card === 'secondWind' || !x.plan) add(B, 1, 0, x.value);
+      else if (x.outcomes?.length > 1) {
+        let lo = 0;
+        for (const o of x.outcomes) {
+          if (own(o.plan) && !givesCoworkerTrait(x.c, o.arg)) add(o.plan, o.p, o.cost, o.value, lo);
+          else add(B, o.p, 0, o.value, lo);
+          lo += o.p;
+        }
+      } else if (own(x.plan) && !givesCoworkerTrait(x.c, x.outcomes?.[0]?.arg)) add(x.plan, 1, x.cost, x.value);
+      else add(B, 1, 0, x.value);
+      const list = [...groups.values()];
+      for (const g of list) chance.set(g.plan.key, Math.max(chance.get(g.plan.key) ?? 0, list.length === 1 ? 1 : g.p));
+      cards.push([x, list]);
+    }
+    // A plan of its own that no card reaches with a chance of `light` or
+    // more adds little to any figure and as much time as any plan: its
+    // outcomes count at their price instead of being played. So do all but
+    // the `shared` likeliest of those that cards reach only with some of
+    // their outcomes (a Wild card's traits calling for several plans).
+    const partial = [...chance].filter(([key, p]) => key !== B.key && p >= light && p < 1).sort((a, b) => b[1] - a[1]);
+    const dropped = new Set(partial.slice(shared).map(([key]) => key));
+    const played = plan => plan.key === B.key || (chance.get(plan.key) >= light && !dropped.has(plan.key));
+    const plans = [], at = new Map(), parts = [];
+    const planOf = plan => {
+      if (!at.has(plan.key)) {
+        at.set(plan.key, plans.length);
+        plans.push({ key: plan.key, arrangement: EP.planArrangement(snapshot, plan, assigned), slots: [] });
+      }
+      return at.get(plan.key);
+    };
+    planOf(B);
+    for (const [x, list] of cards) {
+      // Every outcome on one plan: any draw, its cost the quote's.
+      const whole = list.length === 1;
+      parts[x.slot] = list.map(g => {
+        // The plan's cost (and price) over its outcomes, weighed by their chance where the figure is.
+        const mean = v => g.p > 0 ? v / g.p : 0;
+        if (!played(g.plan)) return { plan: null, p: g.p, cost: mean(g.cost), price: mean(g.price) };
+        const plan = planOf(g.plan);
+        plans[plan].slots.push({ slot: x.slot, draw: whole ? null : g.draw });
+        return { plan, p: whole ? 1 : g.p, cost: mean(g.cost) };
+      });
+    }
+    // The baseline's plan goes when no card is played on it.
+    const kept = plans.filter(p => p.slots.length), index = new Map(kept.map((p, i) => [p, i]));
+    for (const list of parts) for (const part of list || []) if (part.plan !== null) part.plan = index.get(plans[part.plan]);
+    return { plans: kept, parts };
   }
+  // The chance below which a card's own plan is priced, not played.
+  const LIGHT_PLAN = 0.1;
+  // How many plans a hand plays that its cards reach only with some of
+  // their outcomes.
+  const SHARED_PLANS = 1;
+
+  // A card's figure in a career simulation `job`, as arms to weigh:
+  // { weights (by arm), cost, pair ([arm, its plan's taking nothing] when
+  // it is one arm on one plan), plans (the plans it was played on) }, or
+  // null when the careers didn't play it. One arrangement (no `parts`):
+  // its arm against taking nothing.
+  function armsOf(job, slot) {
+    if (!job.cardParts) {
+      const i = job.arms.indexOf(slot);
+      return i > 0 ? { pair: [i, 0], cost: 0, plans: [] } : null;
+    }
+    const list = job.cardParts[slot];
+    if (!list?.length || list.every(part => part.plan === null)) return null;
+    const weights = job.arms.map(() => 0);
+    let cost = 0;
+    for (const part of list) {
+      // An outcome group counted at its price: its value less nothing.
+      if (part.plan === null) { cost -= part.p * part.price; continue; }
+      const arm = job.arms.findIndex((a, i) => a === slot && job.armPlans[i] === part.plan);
+      const none = job.arms.findIndex((a, i) => a === null && job.armPlans[i] === part.plan);
+      if (arm < 0 || none < 0) return null;
+      weights[arm] += part.p; weights[none] -= part.p; cost += part.p * part.cost;
+    }
+    const one = list.length === 1 && list[0].p === 1;
+    const pair = one && [weights.indexOf(1), weights.indexOf(-1)];
+    return { weights, cost, pair: one ? pair : null, plans: list.flatMap(part => part.plan === null ? [] : [part.plan]) };
+  }
+  // Card a's figure less card b's, paired over the same careers.
+  function armsCompare(stats, a, b) {
+    const api = careerApi();
+    if (a.pair && b.pair && a.pair[1] === b.pair[1]) {
+      const r = api.careerCompare(stats, a.pair[0], b.pair[0]);
+      return { mean: r.mean - a.cost + b.cost, standardError: r.standardError };
+    }
+    const weights = (a.weights || unit(stats, a.pair)).map((w, i) => w - (b.weights || unit(stats, b.pair))[i]);
+    const r = api.careerContrast(stats, weights);
+    return { mean: r.mean - a.cost + b.cost, standardError: r.standardError };
+  }
+  const unit = (stats, [i, j]) => stats.mean.map((m, k) => (k === i) - (k === j));
+
+  /**
+   * Each card's figure in a priced hand: the careers' (career PP against
+   * taking nothing, `job` the hand's career simulation: { stats, arms (the
+   * hand slot each arm plays, null for taking nothing), arrangement (where
+   * they played, careerInputs'), and when they played each card on its own
+   * plan (careerPlans) armPlans (each arm's plan), cardParts (careerPlans'
+   * parts), and by plan planKeys and arrangements }), or its price until
+   * they are in, or for a card they don't play. Map of row to { value
+   * (PP), ci (half the 95% sampling range, careers only), careers
+   * (whether the figure is theirs), arrangement
+   * (the careers' only: where they played it, null for the roster as it
+   * stands), newPlan (the price planned the team again around the card,
+   * which the careers leave out), onPlan (they played it on a plan of its
+   * own, or on each its outcomes take, counted in its figure), priceKept
+   * (its price stays once the careers are in: Reroll's on plans), unseen
+   * (its price stays: the careers saw no card of the hand change anything)
+   * }; rows that can't be priced have none.
+   */
+  function handFigures(rows, job) {
+    const s = job?.stats, api = s ? careerApi() : null, out = new Map();
+    for (const x of rows) {
+      if (x.value === null) continue;
+      const arms = s ? armsOf(job, x.slot) : null;
+      if (arms) {
+        const r = arms.pair ? api.careerCompare(s, arms.pair[0], arms.pair[1]) : api.careerContrast(s, arms.weights);
+        const moved = restsOnMove(x, rows.baseline);
+        // Played on its own plan: some part away from the baseline's.
+        const onPlan = !!job.cardParts && moved && job.cardParts[x.slot].some(part => job.planKeys[part.plan] !== rows.baseline);
+        out.set(x, { value: r.mean - arms.cost, ci: r.standardError === null ? null : 1.96 * r.standardError, careers: true, arm: arms,
+          arrangement: job.cardParts ? job.arrangements[arms.plans[0]] : job.arrangement ?? null, newPlan: moved && !onPlan, onPlan,
+          same: Math.abs(r.mean) < SAME && r.standardError !== null && r.standardError < SAME });
+      } else {
+        // Careers played on the cards' own plans leave Reroll at its price (careerPlans).
+        out.set(x, { value: x.value, ci: null, careers: false, arm: null, newPlan: false, onPlan: false, priceKept: !!(s && job.cardParts) });
+      }
+    }
+    // Careers in which every card plays out exactly as taking nothing, career
+    // by career, see nothing any of them does (an employee for whom no later
+    // training pays for its energy, say): they can't rank the hand, so the
+    // prices stand, marked `unseen`.
+    const played = [...out.values()].filter(f => f.careers);
+    if (played.length && played.every(f => f.same)) {
+      for (const [x, f] of out) if (f.careers) out.set(x, { value: x.value, ci: null, careers: false, arm: null, newPlan: f.newPlan, onPlan: false, unseen: true });
+    }
+    return out;
+  }
+  // PP: a careers' difference this small is none.
+  const SAME = 1e-9;
 
   /**
    * The card to take from a priced hand (create's handRows, with the
-   * pricer's quotes), as the Train tab picks it. `career()` gives the hand's
-   * career simulation, or null; it is asked only once a card is priced.
+   * pricer's quotes), as the Train tab picks it, by each card's figure
+   * (handFigures). `career()` gives the hand's career simulation, or null;
+   * it is asked only once a card is priced.
    *   { pending: true }  the values are still being worked out
+   *   { incomplete: true, figures } a card of the hand couldn't be read:
+   *                      the others' prices, and no card to take
    *   { none: true }     no card could be priced
-   *   otherwise { best, priced (the best by card value), next (the
-   *   runner-up to best, or null), sim (simulatedPick's), moved (the
-   *   simulation's pick set aside: priced's value rests on a move), gamble
-   *   ({ worse }: the share of best's outcomes worth less than next, or
-   *   null), unpriced (traits among best's outcomes counted as zero),
-   *   leftOut (rows whose pair counts one trait), unpricedRows (cards left
-   *   out, Negotiation below the wage floor apart) }
+   *   otherwise { best, next (the runner-up, or null), closes (every card
+   *   the careers played that they can't tell from best, by rank; none when
+   *   best's figure is a price), figures (handFigures'), careers
+   *   (how many the figures rest on, 0 for prices), gamble ({ worse }: the
+   *   share of best's outcomes priced below next's price, or null: prices
+   *   even where the figures are the careers', which give an average
+   *   alone), unpriced (traits
+   *   among best's outcomes counted as zero), leftOut (rows whose pair
+   *   counts one trait), unpricedRows (cards left out, Negotiation below
+   *   the wage floor apart) }
    * Rows are the hand's own objects; best null with an empty hand.
    */
   function handPick(rows, career) {
     if (!rows.length) return { best: null };
+    if (rows.missing) return { best: null, incomplete: true, figures: handFigures(rows, null), careers: 0 };
     if (rows.pricing?.status === 'pending' && !rows.provisional) return { best: null, pending: true };
-    const ranked = rows.filter(x => x.value !== null).sort((a, b) => b.value - a.value);
-    const priced = ranked[0];
-    if (!priced) return { best: null, none: true };
-    // The career simulation counts the trainings that follow, which the
-    // card values can't, so where it tells two cards apart its pick stands.
-    const sim = simulatedPick(rows, priced, career()), moved = !!sim && restsOnMove(priced, rows.baseline);
-    const best = sim && !moved ? sim.best : priced, next = ranked.find(x => x !== best) || null;
+    if (!rows.some(x => x.value !== null)) return { best: null, none: true };
+    const job = career(), figures = handFigures(rows, job);
+    const ranked = [...figures.keys()].sort((a, b) => figures.get(b).value - figures.get(a).value);
+    const best = ranked[0], next = ranked[1] || null;
+    const a = figures.get(best);
+    // Each card's own paired difference from the pick: a card ranked lower
+    // can still vary more against it than the runner-up does.
+    const closes = a.careers ? ranked.slice(1).filter(x => figures.get(x).careers
+      && !decisive(armsCompare(job.stats, a.arm, figures.get(x).arm))) : [];
     const outcomes = best.outcomes.length > 1 ? best.outcomes : best.spread || [];
     let gamble = null, unpriced = [];
     if (next && outcomes.length > 1) {
-      const worse = outcomes.reduce((a, o) => a + (o.value < next.value ? o.p : 0), 0);
+      const worse = outcomes.reduce((sum, o) => sum + (o.value < next.value ? o.p : 0), 0);
       if (worse >= GAMBLE_SHARE) gamble = { worse };
       unpriced = [...new Set(outcomes.filter(o => o.unpriced).map(o => o.arg))];
     }
-    return { best, priced, next, sim, moved, gamble, unpriced, leftOut: ranked.filter(x => x.leftOut),
+    return { best, next, closes, figures, careers: [...figures.values()].some(f => f.careers) ? job.stats.n : 0, gamble, unpriced,
+      // The careers ran and saw no card do anything: the figures are prices.
+      unseen: [...figures.values()].some(f => f.unseen),
+      leftOut: ranked.filter(x => x.leftOut),
       // Negotiation below the wage floor isn't offered, so it isn't left out.
       unpricedRows: rows.filter(x => x.value === null && x.c.card !== 'negotiation') };
   }
+
+  // The rows whose figures assume everyone stays where they are when the
+  // pricer fell back to the current companies (a handPick's): its prices,
+  // and careers played on the roster as it stands, with no plan to play in.
+  const stayingFigures = pick => [...(pick.figures || new Map())].filter(([, f]) => !f.careers || !f.arrangement).map(([x]) => x);
 
   /*
    *  The market from EmployeeTeam.market()'s answers: every product at the
@@ -485,7 +701,7 @@ const EmployeeSummary = (() => {
     function pricingJob(emp, cards, feed = false) {
       const m = modelOf(emp);
       return { subjectId: emp._id, cards, options: { employee: { ...m.employee, potentialMax: emp.potentialMax },
-        context: plannedTool(emp._id) ? withTool(m.context) : m.context, feed, assigned: plannedTools() } };
+        context: plannedTool(emp._id) ? withTool(m.context, plannedTool(emp._id)) : m.context, feed, assigned: plannedTools() } };
     }
 
     // --- A dealt hand, priced ---
@@ -511,13 +727,15 @@ const EmployeeSummary = (() => {
      * can't be priced), leftOut (the trait of a pair left out of its value),
      * idle (it gives Recruiter where that adds nothing), outcomes (a rolled
      * trait's), spread (a Wild card's), note, when, blocks (blockedHabits) }.
-     * The rows carry `days`, the employee's working days left. `model`:
+     * The rows carry `days`, the employee's working days left, and
+     * `missing`, the hand's cards that couldn't be read. `model`:
      * their { employee, context } (modelOf); `held`: heldOf.
      */
     function handRows(emp, hand, { model = modelOf(emp), held = heldOf(emp) } = {}) {
-      const ctx = plannedTool(emp._id) ? withTool(model.context) : model.context;
-      // Decoded once for the hand's cards (EC.subject).
-      const subject = EC.subject(model.employee, ctx);
+      const ctx = plannedTool(emp._id) ? withTool(model.context, plannedTool(emp._id)) : model.context;
+      // Decoded once for the hand's cards (EC.subject), with the record's
+      // potential maximum, which the model of the employee leaves out (as pricingJob).
+      const subject = EC.subject({ ...model.employee, potentialMax: model.employee.potentialMax ?? emp.potentialMax }, ctx);
       let rows;
       try {
         rows = (hand?.slots || []).map((h, slot) => {
@@ -536,6 +754,7 @@ const EmployeeSummary = (() => {
       } finally { subject.free(); }
       // Per-day values average over the employee's remaining working days.
       rows.days = EC.workingDays(model.employee);
+      rows.missing = hand?.missing || 0;
       return rows;
     }
 
@@ -554,6 +773,7 @@ const EmployeeSummary = (() => {
       });
       rows.pricing = batch;
       rows.baseline = shown.status === 'done' ? group.baseline?.key ?? null : null;
+      rows.baselinePlan = shown.status === 'done' ? group.baseline ?? null : null;
       rows.provisional = shown !== batch;
       return rows;
     }
@@ -578,6 +798,18 @@ const EmployeeSummary = (() => {
       if (prepared.errors.length) throw Error(prepared.errors[0]);
       return { snapshot: { ...prepared.snapshot, ppValue: host.market.ppValue }, energyValue: energyCurve(), arrangement: careerArrangement() };
     }
+    // A priced hand's career simulation (`rows` withQuotes'): careerInputs'
+    // with, once the hand is priced on plans, each card on its own plan
+    // (careerPlans): `plans` for careerOptions, and `cardParts` (its
+    // parts), `planKeys` and `arrangements` for handFigures. `key` tells two apart. `inputs`:
+    // careerInputs' when already at hand.
+    function handCareer(rows, subjectId, inputs = careerInputs()) {
+      const spec = careerPlans(rows, inputs.snapshot, subjectId, plannedTools());
+      if (!spec) return { ...inputs, key: JSON.stringify(null) };
+      return { ...inputs, plans: spec.plans.map(p => ({ arrangement: p.arrangement, slots: p.slots })), cardParts: spec.parts,
+        planKeys: spec.plans.map(p => p.key), arrangements: spec.plans.map(p => p.arrangement),
+        key: JSON.stringify([spec.plans.map(p => [p.key, p.slots]), spec.parts]) };
+    }
 
     // --- Where to spend energy ---
     // A training costs 10 energy, a Recruit and its rerolls about 10 a hand. The feed lists every such
@@ -590,15 +822,19 @@ const EmployeeSummary = (() => {
     // isn't here: a full company has no hire until Keep or replace says who
     // to let go.
 
-    // The outlook depends on the employee, their coworkers, prices and
-    // management; a card taken elsewhere leaves it as it was.
-    let outlookMemo = { market: null, management: null, rows: new Map() };
+    // The outlook depends on the employee, their coworkers, prices,
+    // management and what energy earns elsewhere by day, which every other
+    // company's learners set; a card taken elsewhere leaves it as it was.
+    let outlookMemo = { market: null, management: null, energy: null, rows: new Map() };
     function trainRow(emp, entry) {
-      if (outlookMemo.market !== host.market || outlookMemo.management !== host.team?.management) outlookMemo = { market: host.market, management: host.team?.management, rows: new Map() };
+      const energy = energyCurve(), energyKey = energy.join(',');
+      if (outlookMemo.market !== host.market || outlookMemo.management !== host.team?.management || outlookMemo.energy !== energyKey) {
+        outlookMemo = { market: host.market, management: host.team?.management, energy: energyKey, rows: new Map() };
+      }
       const key = objectId(emp) + '|' + entry.company._id + '|' + entry.employees.map(objectId).join(',');
       let o = outlookMemo.rows.get(key);
       if (!o) {
-        const m = modelOf(emp);
+        const m = modelOf(emp, { energy });
         o = EC.trainingOutlook({ ...m.employee, potentialMax: emp.potentialMax }, m.context);
         if (outlookMemo.rows.size >= 500) outlookMemo.rows.delete(outlookMemo.rows.keys().next().value);
         outlookMemo.rows.set(key, o);
@@ -1254,7 +1490,7 @@ const EmployeeSummary = (() => {
     return {
       productFor, companyNumber, companyName, actionEmployees, allEmployees, findEmployee,
       keepSessionOf, plannerSettings, keepSession, modelOf, prepareCardPricing, pricingJob, plannedTool, plannedTools, plannedMove,
-      handRows, withQuotes, careerArrangement, careerInputs, feedRows, energyValue, dailyActions, energyCurve, selfWorkValue, overflowWork, keepRows,
+      handRows, withQuotes, careerArrangement, careerInputs, handCareer, feedRows, energyValue, dailyActions, energyCurve, selfWorkValue, overflowWork, keepRows,
       scoutsLeft, handRun, rerollPrices, rerollsDone, newcomerImpact, priceCandidate, hirePlaces, placements, handVerdict,
       mismatchOf, fitFor, energyNow, energyFull, minutesTo10, energyActions, idleCompanies, refining, teamTotals, summary,
       // The card pricer and the revision it prices, once something has asked for values.
@@ -1289,7 +1525,7 @@ const EmployeeSummary = (() => {
     };
   }
 
-  return { create, marketOf, handRarity, handKinds, heldOf, slotCard, pendingHand, cardTitle, handPick, contractMove, decisive, CAREER_SEED, CAREER_AUTO, RARITY_NAME, words, traitName, todayUtc, objectId, companyIdle, canAct, trainedToday, headcountCap, doneToday,
+  return { create, marketOf, handRarity, handKinds, heldOf, slotCard, pendingHand, liveHand, cardTitle, handPick, handFigures, careerPlans, careerArms: armsOf, stayingFigures, contractMove, decisive, CAREER_SEED, CAREER_AUTO, RARITY_NAME, words, traitName, todayUtc, objectId, companyIdle, canAct, trainedToday, headcountCap, doneToday,
     untilReset, plural, NEW_HIRE_HAPPINESS, respHappiness, candResponsibility, numOrNull, hourlyWage, RARITIES, tierOf, maxStat, candMissing, candFormOf, NO_SIDES, keepVerdict, harmText, fireWhy, fireOnly, odds, rankText, keepWhy, overDays, runText, affordable, nextPrice, feedCosts, withTool, cardKey };
 })();
 

@@ -343,19 +343,6 @@ const EmployeeAssignments = (() => {
     const learners = employees.filter(e => e.potentialLeft > 0);
     const training = learners.filter(e => !companies.find(c => c.id === e.company)?.disabled).length;
     const trainingQuota = training ? (dailyTrainings(team) || 0) / training : 0;
-    for (const e of learners) {
-      const c = companies.find(c => c.id === e.company);
-      // Only paid Production (EC.paidProduction) carries the wage; Rival, Mentor and coworkers' never does.
-      const model = { ...EC.DEFAULT_EMPLOYEE, ...e, extraProduction: e.observed.production - e.production - e.traitProduction,
-        bonus: e.observed.bonus / 100, happiness: e.observed.happiness, happinessLoss: e.lifeLoss, specialization: 20,
-        wageExpectation: e.wage / (EC.paidProduction(e) / 4 * market.ppValue) };
-      const context = { sellRatio: c.margin / market.ppValue, toolboxValue: toolboxValue / market.ppValue, futureTraining: false };
-      const subject = EC.subject(model, context);
-      try {
-        e.trainingValues = EC.RARITIES.map(r => Math.max(0, ...EM.NUMERIC_CARDS[r].map(card => EC.cardValue(subject, card, undefined, 0) ?? 0)))
-          .map(value => value * market.ppValue);
-      } finally { subject.free(); }
-    }
     // What a Recruiter's scout adds to a Recruit in each planned company, in
     // money. The model spends the team's scouts on the seats that open: a
     // seat empty now, and an employee's when they retire. Those Recruits are
@@ -375,9 +362,45 @@ const EmployeeAssignments = (() => {
     // The owner's Management bonus and country, which set a company without
     // employees' bonus (with its manager's and the core region's).
     const managementPct = Economy.managementPct(team.managementPoints);
-    return { errors, snapshot: { companies, employees, tools, days, toolboxValue, trainingQuota, management: team.management || 0, managementPct,
+    const snapshot = { companies, employees, tools, days, toolboxValue, trainingQuota, management: team.management || 0, managementPct,
       ownerCountry: team.country || null, minMax: settings.minMax,
-      ...steel, ...(switches ? { switches } : {}) } };
+      ...steel, ...(switches ? { switches } : {}) };
+    if (learners.length) trainingValuesOf(snapshot, market.ppValue);
+    return { errors, snapshot };
+  }
+
+  // What a training is worth at each rarity, in money, for the projection's
+  // credit for trainings that come sooner or luckier: the best card of a
+  // hand dealt at that rarity, as the rules price that employee's hand
+  // where they work (the keep step's model: storage, tools, traits and
+  // coworkers, as the Train tab reads them). A rarity with no full hand to
+  // deal takes the mean of a hand. Kept by the model it was worked out on,
+  // its figures to two decimals (days left on a contract move with the
+  // clock), so a snapshot of the same team built again soon after doesn't
+  // work it out again.
+  const handValues = new Map();
+  const HAND_VALUES_KEPT = 2000;
+  const handKey = m => JSON.stringify(m, (k, v) => typeof v === 'number' ? Math.round(v * 100) / 100 : v);
+  function trainingValuesOf(snapshot, ppValue) {
+    const K = EP.keepSession({ ...snapshot, ppValue });
+    try {
+      for (const e of snapshot.employees.filter(e => e.potentialLeft > 0)) {
+        const m = K.model(e.id, { coworkers: true });
+        const key = handKey(m);
+        let values = handValues.get(key);
+        if (!values) {
+          const subject = EC.subject(m.employee, m.context);
+          try {
+            const hand = EC.trainingOutlook(subject, {}, { depth: 1 });
+            const at = new Map(hand.rarities.map(r => [r.rarity, r.value]));
+            values = EC.RARITIES.map(r => Math.max(0, at.get(r) ?? hand.value));
+          } finally { subject.free(); }
+          if (handValues.size >= HAND_VALUES_KEPT) handValues.clear();
+          handValues.set(key, values);
+        }
+        e.trainingValues = values.map(v => v * ppValue);
+      }
+    } finally { K.free(); }
   }
 
   // --- Rendering ---

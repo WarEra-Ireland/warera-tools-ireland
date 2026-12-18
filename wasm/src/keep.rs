@@ -24,12 +24,14 @@
 //! a pure function of its key, so keeping it never changes a result.
 
 use crate::cache::Recent;
+use crate::cfg::CFG;
 use crate::fresh::{
     self, Candidate, CandidateOptions, CandidateValue, Costs, CoworkerRows, FreshSet,
     FreshSetOptions, Hire, OwnTablesBuilder, Rate, Run, SetGroup, Setting, Summary,
 };
 use crate::model::{
-    Code, Context, Coworker, Energy, Held, Peer, ProductionEvent, RulesEmployee, Situation,
+    Code, Context, Coworker, Energy, Held, HeldValues, Peer, ProductionEvent, RulesEmployee,
+    Situation, ToolStretch,
 };
 use crate::pricing::{Kept, Retention, Roster};
 use crate::project::{Scouting, intern_optional, string, truthy_string};
@@ -50,6 +52,53 @@ fn js_round(x: f64) -> f64 {
     let floor = x.floor();
     if x - floor >= 0.5 { floor + 1.0 } else { floor }
 }
+
+/// The parts of an employee's reported bonus that change within the hours
+/// the projection reads, as timed bonus changes: the tools' part, over
+/// `line` (the tools the team hands them, and a held Handy's or
+/// Improviser's points with them) or else the equipped tool's bonus until
+/// its hours run out; and apart, each timed happiness change (Loyal halves
+/// a loss) as far as it moves `happiness` within 0 to 100.
+fn ending_bonus(
+    s: &Snapshot,
+    e: &crate::snapshot::Employee,
+    happiness: Option<f64>,
+    line: Option<&[ToolStretch]>,
+) -> (Vec<ProductionEvent>, impl Iterator<Item = ProductionEvent>) {
+    let tool = (e.equipped != 0)
+        .then(|| s.last_tool(e.equipped))
+        .flatten()
+        .map(|t| s.tools[t].tool)
+        .filter(|t| t.bonus.is_finite() && t.bonus != 0.0 && t.hours.is_finite() && t.hours > 0.0);
+    let tool: Vec<ProductionEvent> = match line {
+        Some(line) => {
+            let holds = |x: Trait| e.record.traits.iter().any(|t| t.id == Some(x));
+            let handy = if holds(Trait::Handy) { 40.0 } else { 0.0 };
+            let bare = if holds(Trait::Improviser) { 25.0 } else { 0.0 };
+            crate::rules::tool_events(tool.map(|t| t.bonus), line, handy, bare)
+        }
+        None => tool
+            .map(|t| ProductionEvent { delta: t.bonus, hours_left: t.hours })
+            .into_iter()
+            .collect(),
+    };
+    let loyal = e.record.flags & crate::project::flag::LOYAL != 0;
+    let felt = e
+        .record
+        .happiness_events
+        .iter()
+        .filter(|x| x.delta.is_finite() && x.hours_left.is_finite() && x.hours_left > 0.0)
+        .filter_map(move |x| {
+            let delta = x.delta * if x.delta < 0.0 && loyal { 0.5 } else { 1.0 };
+            let delta = match happiness {
+                Some(h) => h.clamp(0.0, 100.0) - (h - delta).clamp(0.0, 100.0),
+                None => delta,
+            };
+            (delta != 0.0).then_some(ProductionEvent { delta, hours_left: x.hours_left })
+        });
+    (tool, felt)
+}
+
 /// The mean of a non-empty list, summed in order.
 fn mean(list: &[f64]) -> f64 {
     list.iter().fold(0.0, |a, v| a + v) / list.len() as f64
@@ -78,6 +127,8 @@ struct Person {
     /// Today's happiness and output (the game's estimate), when known.
     happiness: Option<f64>,
     output: Option<f64>,
+    /// Study buddy points received (the game's `studyBuddyGain`).
+    study_buddy_gain: f64,
     /// As Rival and Mentor compare them: age, days to retirement,
     /// nationality, Production and every trait.
     compared: Rc<RulesEmployee>,
@@ -99,6 +150,11 @@ struct Member {
     /// The lasting happiness losses a newcomer would share.
     shared_loss: f64,
     has_tool: bool,
+    /// The hours their equipped tool has left, when known.
+    tool_hours: Option<f64>,
+    /// Their tools over the timeline as the team hands them out, when
+    /// their company is planned.
+    tool_line: Option<Rc<[ToolStretch]>>,
     /// Their id (interned), as the team's scouting knows them.
     id: u32,
 }
@@ -212,7 +268,7 @@ struct Data {
 type RosterKey = (usize, Option<usize>);
 
 impl Data {
-    fn new(s: &Snapshot) -> Option<Data> {
+    fn new(s: &Snapshot, lines: &[Option<Vec<ToolStretch>>]) -> Option<Data> {
         let pp = s.pp_value?;
         let mut places: Vec<Place> = s
             .companies
@@ -300,12 +356,22 @@ impl Data {
                 // The draw spends the potential, so a hand waiting has already used its own.
                 let left = (potential_left - if e.pending_training { 0.0 } else { 1.0 }).max(0.0);
                 // Timed events only, in whole hours.
-                let events: Rc<[ProductionEvent]> = r
+                let mut events: Vec<ProductionEvent> = r
                     .production_events
                     .iter()
                     .filter(|x| x.hours_left.is_finite())
                     .map(|x| ProductionEvent { delta: x.delta, hours_left: js_round(x.hours_left) })
                     .collect();
+                // Today's bonus holds parts that change before the working
+                // life ends, as the projection changes them: the tools' part
+                // over the tools the team hands them (apart, in
+                // `tool_events`), and a timed happiness change (one point of
+                // happiness a point of bonus) after its hours.
+                let line = lines.get(i).and_then(|l| l.as_deref());
+                let (tool_events, felt) =
+                    ending_bonus(s, e, observed.and_then(|o| o.happiness), line);
+                events.extend(felt);
+                let events: Rc<[ProductionEvent]> = events.into();
                 let employee = RulesEmployee {
                     age: or(r.age, d.age),
                     retire_in_days: r.retire_in_days,
@@ -332,6 +398,7 @@ impl Data {
                     negotiation_expectation: e.negotiation_expectation,
                     climber_raise: None,
                     events,
+                    tool_events: tool_events.into(),
                     traits: Some(e.shown.clone()),
                     nationality,
                     health_kick_years: e.health_kick_years,
@@ -353,6 +420,7 @@ impl Data {
                         employed_days: whole(r.employed_days),
                         happiness: observed.and_then(|o| o.happiness),
                         output: observed.and_then(|o| o.output),
+                        study_buddy_gain: e.study_buddy_gain,
                         compared: Rc::new(compared),
                         listed: Rc::new(listed),
                     },
@@ -362,6 +430,12 @@ impl Data {
                     potential_left,
                     shared_loss: e.shared_loss,
                     has_tool: e.has_tool,
+                    tool_hours: (e.equipped != 0)
+                        .then(|| s.last_tool(e.equipped))
+                        .flatten()
+                        .map(|t| s.tools[t].tool.hours)
+                        .filter(|h| h.is_finite() && *h >= 0.0),
+                    tool_line: lines.get(i).cloned().flatten().map(Into::into),
                     id: r.id,
                 }
             })
@@ -436,6 +510,20 @@ impl Data {
         let days = working_days(&m.employee);
         Some(scouting.recruiter_value(m.id, 0.0, f64::INFINITY, days) / self.pp)
     }
+    /// What Recruiter adds for `employee` in `company` on the day a Health
+    /// kick adds to their working life, in PP: the seats the other
+    /// Recruiters leave over that day. None as for `recruiter_value`.
+    fn recruiter_kick(&self, company: usize, employee: usize) -> Option<f64> {
+        let c = &self.places[company];
+        let scouting = c.scouting.as_deref()?;
+        if c.disabled {
+            return Some(0.0);
+        }
+        let m = &self.members[employee];
+        let days = working_days(&m.employee);
+        let kick = CFG.cards.health_kick_years;
+        Some(scouting.recruiter_value(m.id, days, f64::INFINITY, days + kick) / self.pp)
+    }
 
     /// The roster's employees, by place.
     fn roster(&self, (company, without): RosterKey) -> Vec<usize> {
@@ -468,6 +556,7 @@ impl Data {
                         model: Some(o.listed.clone()),
                         situation: None,
                         is_self: false,
+                        female: Some(o.female),
                     })
                     .collect(),
             ),
@@ -479,6 +568,7 @@ impl Data {
             model: Some(x.compared.clone()),
             situation: Some(Rc::new(situation)),
             is_self: false,
+            female: Some(x.female),
         }
     }
 
@@ -520,7 +610,11 @@ impl Data {
             peers: Some(peers.into()),
             coworker_models: None,
             coworker_ids: others.iter().map(|o| o.id.clone()).collect(),
-            study_buddy_received: Rc::new([]),
+            study_buddy_received: others
+                .iter()
+                .filter(|o| o.study_buddy_gain > 0.0)
+                .map(|o| (o.id.clone(), o.study_buddy_gain))
+                .collect(),
             better_paid: others.iter().filter(|o| o.wage > x.wage).count() as f64,
             coworker_happiness: happiness.filter(|h| !h.is_empty()).map(|h| mean(&h)),
             place: Some(place),
@@ -530,6 +624,8 @@ impl Data {
             tenure_days: x.tenure_days,
             employed_days: x.employed_days,
             has_tool: m.has_tool,
+            tool_hours: m.tool_hours.filter(|_| m.has_tool),
+            tool_line: m.tool_line.clone(),
             small_storage: c.small_storage,
             storage_full: c.full,
             nationality: text_of(x.nationality),
@@ -545,6 +641,7 @@ impl Data {
             energy,
             future_training: true,
             recruiter_value: None,
+            recruiter_kick: None,
             situation: Rc::new(situation),
         }
     }
@@ -578,6 +675,7 @@ impl Data {
             employed_days: 0.0,
             happiness: None,
             output: None,
+            study_buddy_gain: 0.0,
             compared: Rc::new(RulesEmployee {
                 production: n.production,
                 luck: n.luck,
@@ -951,9 +1049,10 @@ impl Session {
     /// Over `snapshot` (with its exclusions, which retention reads); None
     /// without the PP's value.
     pub fn new(snapshot: &Snapshot) -> Option<Session> {
+        let roster = Roster::new(snapshot);
         Some(Session {
-            data: Data::new(snapshot)?,
-            retention: Retention::new(Roster::new(snapshot)),
+            data: Data::new(snapshot, &roster.tool_lines())?,
+            retention: Retention::new(roster),
             kept: Stores {
                 bases: HashMap::new(),
                 impacts: HashMap::new(),
@@ -1004,6 +1103,7 @@ impl Session {
         let m = &data.members[employee];
         let mut context = data.context(c, m, &roster, at, None, energy.clone());
         context.recruiter_value = data.recruiter_value(company, employee);
+        context.recruiter_kick = data.recruiter_kick(company, employee);
         if options.coworkers != Some(false) {
             let coworkers = c
                 .members
@@ -1015,6 +1115,7 @@ impl Session {
                     Coworker {
                         employee: Rc::new(x.employee.clone()),
                         context: Rc::new(data.context(c, x, &roster, j, Some(at), energy.clone())),
+                        held_values: HeldValues::default(),
                     }
                 })
                 .collect();
@@ -1308,6 +1409,7 @@ impl Session {
         let energy = feed.energy_value.unwrap_or(Energy::Number(0.0));
         let context = Context {
             recruiter_value: data.recruiter_value(company, employee),
+            recruiter_kick: data.recruiter_kick(company, employee),
             ..data.context(c, m, &roster, at, None, energy)
         };
         let e = RulesEmployee { potential_max: m.potential_max, ..m.employee.clone() };
@@ -1421,6 +1523,7 @@ impl Session {
         let roster = data.persons(&members);
         let context = Context {
             recruiter_value: data.recruiter_value(company, employee),
+            recruiter_kick: data.recruiter_kick(company, employee),
             ..data.context(c, m, &roster, members.len() - 1, None, Energy::Number(0.0))
         };
         let e = RulesEmployee { potential_max: m.potential_max, ..m.employee.clone() };

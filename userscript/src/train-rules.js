@@ -2,10 +2,12 @@
  *  TRAIN RULES
  *  What the marks on the game's training cards say, from a hand the model
  *  worker priced (its trainOf, the site's Train tab): each card's figure is
- *  the profit a day it adds, averaged over the employee's working days left,
- *  green with a tick on the card to take; under the cards, one short line
- *  says which card, over what span the figures count, and any caveat. No
- *  DOM, no model.
+ *  the profit a day it adds over the employee's career, averaged over their
+ *  working days left, from the careers the worker plays out (the price where
+ *  they couldn't run); green with a tick on the card to take, amber on each
+ *  the careers can't tell from it. Under the cards, one short line says
+ *  which card, over what span the figures count, and any caveat. No DOM, no
+ *  model.
  *  Runs in the extension and in Node (module.exports).
  */
 const TrainRules = (() => {
@@ -23,15 +25,16 @@ const TrainRules = (() => {
 
   /**
    * Each card's mark by its slot: { text, scheme ('green' on the card to
-   * take, 'red' on one that loses, 'gray' otherwise) }. None until the hand
-   * is priced.
+   * take, 'amber' on each within sampling error of it, 'red' on one that
+   * loses, 'gray' otherwise) }. None until the hand is priced.
    */
   function marks(train) {
     const out = new Map();
     if (!train || train.error) return out;
     for (const c of train.cards || []) {
-      const pick = train.best === c.slot;
-      out.set(c.slot, { text: `${pick ? '✓ ' : ''}${figure(c)}`, scheme: pick ? 'green' : c.value != null && c.value < 0 ? 'red' : 'gray' });
+      const pick = train.best === c.slot, close = !pick && (train.closes || []).includes(c.slot);
+      out.set(c.slot, { text: `${pick ? '✓ ' : close ? 'close ' : ''}${figure(c)}`,
+        scheme: pick ? 'green' : close ? 'amber' : c.value != null && c.value < 0 ? 'red' : 'gray' });
     }
     return out;
   }
@@ -49,25 +52,36 @@ const TrainRules = (() => {
     const who = train.name || 'this employee';
     // The span the figures count over: the game's own figure on each card is today's alone.
     const span = train.days ? `over their ${plural(Math.round(train.days), 'working day')} left` : 'over their working life';
-    const parts = [];
-    const sim = train.sim;
-    if (sim && !sim.moved) {
-      parts.push(`Take ${title(train.best)}: with the trainings that follow, it earns about ${pp(sim.pp)} more than ${title(sim.over)} ${span}.`);
-    } else {
-      parts.push(`Take ${title(train.best)}: most a day ${span}.`);
-      if (sim) parts.push(`The career simulation has ${title(sim.best)} ahead by about ${pp(sim.pp)} but leaves out the move ${title(train.best)} counts on: weigh the two.`);
-    }
-    if (train.gamble) parts.push(`It's a gamble: ${Math.round(100 * train.gamble.worse)}% of its outcomes are worth less than ${title(train.gamble.next)}.`);
-    if (train.unpriced?.length) parts.push(`${list(train.unpriced)} among its outcomes count${train.unpriced.length === 1 ? 's' : ''} as nothing, since the tools can't value ${train.unpriced.length === 1 ? 'it' : 'them'}.`);
+    const parts = [`Take ${title(train.best)}: most a day ${span}.`];
+    const closes = train.closes || [];
+    if (closes.length) parts.push(`${list(closes.map(title))} ${closes.length === 1 ? 'is' : 'are'} close.`);
     const best = train.cards.find(c => c.slot === train.best);
+    if (best?.newPlan) parts.push("Its figure leaves out the new plan it brings.");
+    // A figure that counts moves says which: without them the card is worth less.
+    else if (best?.onPlan) {
+      parts.push(best.moves?.length ? `Its figure counts moving ${list(best.moves.map(([who, where]) => `${who} to ${where}`))}.`
+        : "Its figure counts the moves the trait it gives calls for.");
+    }
+    // Price to price: the careers give a card's average alone.
+    if (train.gamble) parts.push(`It's a gamble: by price, ${Math.round(100 * train.gamble.worse)}% of its outcomes are worth less than ${title(train.gamble.next)}.`);
+    if (train.unpriced?.length) parts.push(`${list(train.unpriced)} among its outcomes count${train.unpriced.length === 1 ? 's' : ''} as nothing, since the tools can't value ${train.unpriced.length === 1 ? 'it' : 'them'}.`);
     if (best?.leftOut) parts.push(`Its value leaves out ${best.leftOut}, which would add to it.`);
     if (train.contract) {
-      parts.push(train.contract.to ? `Move ${who} to ${train.contract.to} first: its value counts that move, and once it's taken they can't be moved or fired for ${plural(train.contract.days, 'day')}.`
+      parts.push(train.contract.to ? `Move ${who} to ${train.contract.to} first: once it's taken they can't be moved or fired for ${plural(train.contract.days, 'day')}.`
         : `It keeps ${who} where they are: they can't be moved or fired for ${plural(train.contract.days, 'day')}.`);
     }
     const skipped = train.cards.filter(c => c.value == null && c.card !== 'negotiation');
     if (skipped.length) parts.push(`${list(skipped.map(c => c.title))} can't be valued: weigh ${skipped.length === 1 ? 'it' : 'them'} yourself.`);
-    if (train.pricing !== 'done') parts.push(`Values assume everyone stays where they are${train.reason ? ` (${train.reason.replace(/\.$/, '')})` : ''}.`);
+    if (train.unseen) parts.push(`Figures are prices: in the careers no card changes anything for ${who} where the plan puts them.`);
+    else if (train.cards.some(c => c.value != null) && !train.cards.some(c => c.careers)) parts.push('Figures are prices: the careers could not run.');
+    // A fallback's prices assume nobody moves; careers played in the plan
+    // (`planned`) count its moves and tools all the same.
+    if (train.pricing !== 'done') {
+      const valued = train.cards.filter(c => c.value != null), staying = valued.filter(c => !c.planned);
+      const why = train.reason ? ` (${train.reason.replace(/\.$/, '')})` : '';
+      if (staying.length === valued.length) parts.push(`Values assume everyone stays where they are${why}.`);
+      else if (staying.length) parts.push(`${list(staying.map(c => c.title))} ${staying.length === 1 ? 'is' : 'are'} valued as if everyone stays where they are${why}.`);
+    }
     return parts.join(' ');
   }
 

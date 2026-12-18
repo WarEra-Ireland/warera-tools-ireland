@@ -3234,7 +3234,6 @@ button.tr-into-row { cursor: pointer; }
    categorical palette, both themes); text stays in text colours. */
 .tr-career { margin-top: 12px; padding: 10px 12px; min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 .tr-career h4 { margin: 0 0 8px; font-size: 13px; display: flex; align-items: center; gap: 6px; }
-.tr-cs-verdict { margin: 0 0 8px; font-size: 13px; }
 .tr-cs-0 { color: var(--tr-series-0); } .tr-cs-1 { color: var(--tr-series-1); } .tr-cs-2 { color: var(--tr-series-2); }
 .tr-cs-key { display: inline-block; width: 12px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; background: currentColor; }
 .tr-cs-chart { margin: 8px 0; }
@@ -3249,27 +3248,36 @@ button.tr-into-row { cursor: pointer; }
 .tr-cs-plot .cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
 .tr-cs-plot .cross[hidden] { display: none; }
 .tr-cs-tip { position: absolute; top: 4px; pointer-events: none; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; color: var(--text); width: max-content; max-width: 100%; box-sizing: border-box; box-shadow: 0 2px 8px rgba(0, 0, 0, .25); z-index: 2; }
-.tr-cs-tablewrap { overflow-x: auto; margin-top: 6px; }
-.tr-cs-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.tr-cs-name { display: inline-flex; align-items: baseline; }
-.tr-cs-name > .tr-cs-key { flex: none; position: relative; top: -2px; }
-.tr-cs-table th, .tr-cs-table td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border); }
-.tr-cs-table th:not(:first-child), .tr-cs-table td:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.tr-cs-table tr.muted td { color: var(--muted); }
-.tr-cs-best { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-left: 4px; }
 .tr-cs-controls { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; }
 /* Career simulation progress: how many of the careers asked for are done. */
 .tr-cs-bar { flex: 1 0 100%; height: 3px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--accent) 15%, transparent); }
 .tr-cs-bar > i { display: block; height: 100%; background: var(--accent); transition: width .25s linear; }
-.tr-gc-bar { height: 5px; margin-top: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
-.tr-gc-bar i { display: block; height: 100%; background: var(--accent); }
+/* A card's figure on a scale the hand shares: a tick at zero, the figure as
+   a bar from it, and a careers figure's 95% sampling range as a whisker. */
+.tr-gc-range { position: relative; height: 12px; margin-top: 7px; }
+.tr-gc-range::before { content: ''; position: absolute; left: 0; right: 0; top: 5px; height: 2px; border-radius: 1px; background: var(--border); }
+.tr-gc-zero { position: absolute; top: 1px; width: 1px; height: 10px; background: var(--muted); }
+.tr-gc-fill { position: absolute; top: 3px; height: 6px; border-radius: 2px; background: var(--accent); }
+.tr-gc-fill.neg { background: var(--danger); }
+.tr-gc-fill.muted { background: var(--faint); }
+.tr-gc-whisk { position: absolute; top: 5.5px; height: 1px; background: var(--text); }
+.tr-gc-whisk::before, .tr-gc-whisk::after { content: ''; position: absolute; top: -3.5px; width: 1px; height: 8px; background: var(--text); }
+.tr-gc-whisk::before { left: 0; }
+.tr-gc-whisk::after { right: 0; }
+/* The price while the careers run. */
+.tr-gc-pp.pending { color: var(--muted); font-weight: 600; }
+/* A card the careers can't yet tell from the one to take. */
+.tr-take.tr-close { background: var(--warn); }
+.tr-gc.close { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--warn) 70%, transparent); }
+.tr-gc-tag { display: inline-block; margin-top: 6px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 650; line-height: 17px; cursor: help;
+  color: var(--warn); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 55%, transparent); }
 .tr-split { display: flex; height: 16px; margin-top: 6px; border-radius: 4px; overflow: hidden; font-size: 12px; font-weight: 700; color: var(--bg); }
 .tr-split span { display: grid; place-items: center; min-width: 3px; }
 .tr-arg-production { background: var(--tr-prod); }
 .tr-arg-responsibility { background: var(--tr-resp); }
 .tr-arg-luck { background: var(--tr-luck); }
 .tr-arg-match { background: var(--accent); }
-.tr-arg-other { background: var(--border); }
+.tr-arg-other { background: var(--border); color: var(--muted); }
 .tr-arg-negative { background: var(--danger); }
 .tr-arg-mixed { background: var(--tr-grey); }
 .tr-arg-positive { background: var(--tr-good); }

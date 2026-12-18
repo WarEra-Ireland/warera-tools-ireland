@@ -256,9 +256,9 @@ const ModelWorker = (() => {
   // A dealt hand priced and picked from as the site's Train tab does it, on
   // the last summary's team (the worker's trainOf): `employee` their id, the
   // rest as the game's Train window has the hand.
-  function train({ employee, offers, drawnAt = null, potential = null, potentialMax = null }) {
+  function train({ employee, offers, drawnAt = null, potential = null, potentialMax = null, boosted = null }) {
     const n = next++;
-    return ask(`train:${n}`, { kind: 'summary:train', n, employee, offers, drawnAt, potential, potentialMax });
+    return ask(`train:${n}`, { kind: 'summary:train', n, employee, offers, drawnAt, potential, potentialMax, boosted });
   }
   function stopSummary() {
     wanted = 0;

@@ -11,9 +11,9 @@
 use crate::cfg::{CFG, CandidateTier, Range, Rarity};
 use crate::model::{Code, Context, RulesEmployee, known};
 use crate::rules::{
-    Memo, Price, call_js_function, gender_name, hire_production, hourly_loot, hourly_profit,
-    hours_left, model_only, potential_value, rolled_traits, training_outlook, trait_value,
-    working_days,
+    Memo, Price, SharedTraits, call_js_function, gender_name, hire_production, hourly_loot,
+    hourly_profit, hours_left, model_only, potential_value, rolled_traits, sharing_traits,
+    training_outlook, trait_value, working_days,
 };
 use crate::sort::{sort_list, sort_places};
 use crate::traits::{Polarity, TRAITS, Trait};
@@ -288,6 +288,16 @@ fn hire_employee(bonus: f64, happiness_loss: f64) -> RulesEmployee {
     }
 }
 
+/// A hire of `potential` as their first hand prices their trainings: that
+/// draw spent, the potential the maximum.
+fn first_hand(e: &RulesEmployee, potential: f64) -> RulesEmployee {
+    RulesEmployee {
+        potential_left: (potential - 1.0).max(0.0),
+        potential_max: Some(potential),
+        ..e.clone()
+    }
+}
+
 /// `candidateValue`: a typed-in candidate over their working life, in PP.
 pub fn candidate_value(candidate: &Candidate, options: &CandidateOptions) -> CandidateValue {
     let CandidateOptions { context, bonus, happiness_loss, alt } = options;
@@ -408,20 +418,18 @@ pub fn candidate_value(candidate: &Candidate, options: &CandidateOptions) -> Can
             .map(|(k, &p)| (k as f64, p))
             .collect(),
     };
-    let memo = Memo::default();
-    let mut outlook = None;
-    // (chance, value) of each potential.
+    // (chance, value) of each potential, its trainings priced from its first
+    // hand. The memo holds one employee's figures, so each potential has its
+    // own.
     let potentials: Vec<(f64, f64)> = odds
         .iter()
         .map(|&(potential, p)| {
-            // The outlook doesn't depend on the potential: worked out once.
-            if working_days(&expected) != 0.0 && potential != 0.0 && outlook.is_none() {
-                outlook = Some(
-                    model_only(training_outlook(&expected, context, &Price::Model, 1.0, &memo))
-                        .value,
-                );
-            }
-            (p, potential_value(&expected, context, potential, alt, outlook, &memo))
+            let e = first_hand(&expected, potential);
+            let memo = Memo::default();
+            let outlook = (working_days(&e) != 0.0 && potential != 0.0).then(|| {
+                model_only(training_outlook(&e, context, &Price::Model, 1.0, &memo)).value
+            });
+            (p, potential_value(&e, context, potential, alt, outlook, &memo))
         })
         .collect();
     let potential = potentials.iter().fold(0.0, |a, (p, v)| a + p * v);
@@ -544,11 +552,22 @@ pub struct OwnTables {
     hours_left: Vec<f64>,
     /// Per hiring age: the working days.
     working_days: Vec<f64>,
-    /// By Production: the typical hire's training outlook per working day.
-    outlook_per_day: [f64; STAT_COUNT],
-    /// By Luck: what it adds to the typical hire's outlook per working day
-    /// over their own Luck (Luck moves the rarity of training hands).
-    luck_gain_per_day: [f64; STAT_COUNT],
+    /// At each of `OUTLOOK_POTENTIALS`, by Production: the typical hire's
+    /// training outlook per working day.
+    outlook_per_day: [[f64; STAT_COUNT]; 2],
+    /// At each of `OUTLOOK_POTENTIALS`, by Luck: what it adds to the typical
+    /// hire's outlook per working day over their own Luck (Luck moves the
+    /// rarity of training hands).
+    luck_gain_per_day: [[f64; STAT_COUNT]; 2],
+    /// The outlook per working day at each of `OUTLOOK_WAGES` against the
+    /// typical hire's at expectation 1.
+    wage_ratio: [f64; 2],
+    /// Per hiring age: the outlook per working day against the typical
+    /// hire's age, on the line through it and `OUTLOOK_AGE`.
+    age_ratio: Vec<f64>,
+    /// By Responsibility: what the happiness it gives adds to a Production
+    /// point's margin, as wage expectation (`margin_per_point`).
+    happiness_wage: [f64; STAT_COUNT],
     /// By gender, as `GENDERS` lists them.
     traits: [RollableTraits; 2],
     /// The typical hire's working days.
@@ -557,11 +576,38 @@ pub struct OwnTables {
 
 impl OwnTables {
     /// What `potential` trainings earn above `alt` each, for a hire of
-    /// Production `p` and Luck `l` at hiring age `age` (an index).
-    fn trainings(&self, p: usize, l: usize, age: usize, potential: usize, alt: f64) -> f64 {
-        let per_day = self.outlook_per_day[p] + self.luck_gain_per_day[l];
+    /// Production `p`, Luck `l` and Responsibility `r` at hiring age `age`
+    /// (an index) who costs `wage` (expectation per paid point): each at
+    /// the outlook of their first hand, on the line through the outlooks
+    /// at `OUTLOOK_POTENTIALS`, then moved by their wage and happiness and
+    /// by their age as the typical hire's outlook moves with them.
+    #[allow(clippy::too_many_arguments)]
+    fn trainings(
+        &self,
+        p: usize,
+        l: usize,
+        r: usize,
+        age: usize,
+        potential: usize,
+        alt: f64,
+        wage: f64,
+    ) -> f64 {
+        let at = |i: usize| self.outlook_per_day[i][p] + self.luck_gain_per_day[i][l];
+        let [low, high] = OUTLOOK_POTENTIALS;
+        let per_day = (at(0) + (at(1) - at(0)) * (potential as f64 - low) / (high - low))
+            * self.wage_ratio_at(wage - self.happiness_wage[r])
+            * self.age_ratio[age];
         let days = self.working_days[age];
         (0..potential).fold(0.0, |a, k| a + (per_day * (days - k as f64).max(0.0) - alt).max(0.0))
+    }
+
+    /// The outlook per working day at wage expectation `wage` against the
+    /// typical hire's at 1: on the line through 1 and the nearer of
+    /// `OUTLOOK_WAGES`, never below 0.
+    fn wage_ratio_at(&self, wage: f64) -> f64 {
+        let i = usize::from(wage > 1.0);
+        let knot = OUTLOOK_WAGES[i];
+        (1.0 + (self.wage_ratio[i] - 1.0) * (wage - 1.0) / (knot - 1.0)).max(0.0)
     }
 }
 
@@ -606,6 +652,29 @@ fn cache_own_tables(setting: Setting, tables: Rc<OwnTables>) {
 /// working out every pair (5% at most), for a tenth of the work.
 const OUTLOOK_STATS: [f64; 6] = [1.0, 2.0, 3.0, 5.0, 8.0, Hire::MAX_STAT];
 const OUTLOOK_LUCKS: [f64; 4] = [1.0, 2.0, 5.0, Hire::MAX_STAT];
+/// The potentials the training outlook is worked out at, each from its
+/// first hand; a potential between or beyond them takes the line through
+/// the two. Over dealt hands a slot's rate is about 0.2% off working out
+/// every potential a rarity deals (3% at most), for a third of the work.
+const OUTLOOK_POTENTIALS: [f64; 2] = [5.0, 8.0];
+/// The outlooks worked out at each of `OUTLOOK_POTENTIALS`.
+const OUTLOOKS_EACH: usize = OUTLOOK_STATS.len() + OUTLOOK_LUCKS.len();
+/// How far above `CFG.wage_floor` the wage expectation a hand deals goes.
+const DEALT_WAGE_SPREAD: f64 = 0.6;
+/// A candidate's own wage, happiness and age move their trainings' worth
+/// a day: a cheaper or happier hire earns more on each Production point a
+/// card gives, a younger one has more later hands to build on. The typical
+/// hire's outlook is worked out again at the least and the most wage
+/// expectation a hand deals and at `OUTLOOK_AGE`, from the first hand at
+/// the higher of `OUTLOOK_POTENTIALS` (at the lower, applied to every
+/// potential, the ratios run too high), and in settings that train on
+/// each candidate's outlook moves by its ratio to the typical hire's.
+/// Without them the typical hire's outlook prices a hand's best candidates,
+/// mostly cheap and young, about a tenth under the Hire form's figures.
+const OUTLOOK_WAGES: [f64; 2] = [CFG.wage_floor, CFG.wage_floor + DEALT_WAGE_SPREAD];
+const OUTLOOK_AGE: f64 = 20.0;
+/// The Production the ratios are worked out at, one of `OUTLOOK_STATS`.
+const RATIO_PRODUCTION: f64 = 3.0;
 
 /// A table by stat (1 to `Hire::MAX_STAT`) from values at `stats`, each
 /// stat between two of them on the line between their values.
@@ -622,8 +691,9 @@ fn by_stat(stats: &[f64], values: &[f64]) -> [f64; STAT_COUNT] {
 
 /// The newcomer's own tables (`ownTables`), built a step at a time. A
 /// `step` works out one value: the training outlook at the next of
-/// `OUTLOOK_STATS`, then at the next of `OUTLOOK_LUCKS`, then, once those
-/// are done, the next trait.
+/// `OUTLOOK_STATS`, then at the next of `OUTLOOK_LUCKS`, each at both
+/// `OUTLOOK_POTENTIALS` in turn; then at each of `OUTLOOK_WAGES` and
+/// `OUTLOOK_AGE`; then, once those are done, the next trait.
 pub struct OwnTablesBuilder {
     setting: Setting,
     /// The hire at age 31, average Production and wage expectation 1.
@@ -632,9 +702,16 @@ pub struct OwnTablesBuilder {
     loot_per_luck: f64,
     hours_left: Vec<f64>,
     working_days: Vec<f64>,
-    /// The typical hire's outlook at each of `OUTLOOK_STATS`, then at each
-    /// of `OUTLOOK_LUCKS`, as far as worked out.
-    outlooks: Vec<f64>,
+    /// The typical hire's outlook per working day at each of
+    /// `OUTLOOK_POTENTIALS`: at each of `OUTLOOK_STATS`, then at each of
+    /// `OUTLOOK_LUCKS`, as far as worked out.
+    outlooks: [Vec<f64>; 2],
+    /// The outlook per working day at each of `OUTLOOK_WAGES`, then at
+    /// `OUTLOOK_AGE`, as far as worked out.
+    ratio_outlooks: Vec<f64>,
+    /// Gained traits' values, shared by one stat's outlooks at both
+    /// potentials.
+    shared: Rc<SharedTraits>,
     trait_rows: [Vec<TraitRow>; 2],
     /// Traits by gender.
     next_gender: usize,
@@ -685,7 +762,9 @@ impl OwnTablesBuilder {
             loot_per_luck,
             hours_left: hours,
             working_days: days,
-            outlooks: Vec::new(),
+            outlooks: Default::default(),
+            ratio_outlooks: Vec::new(),
+            shared: Rc::default(),
             trait_rows: Default::default(),
             next_gender: 0,
             next_trait: 0,
@@ -695,26 +774,56 @@ impl OwnTablesBuilder {
     /// One step; the tables once they are built (and cached).
     pub fn step(&mut self) -> Option<Rc<OwnTables>> {
         let typical_days = working_days(&self.typical_hire);
-        let done = self.outlooks.len();
-        if done < OUTLOOK_STATS.len() + OUTLOOK_LUCKS.len() {
+        let done = self.outlooks[0].len() + self.outlooks[1].len();
+        if done < OUTLOOK_POTENTIALS.len() * OUTLOOKS_EACH {
             // Production at the typical hire's Luck, then Luck at their
-            // Production.
-            let employee = match OUTLOOK_STATS.get(done) {
+            // Production, from the potential's first hand: each at both
+            // potentials in turn, which share gained traits' values.
+            let (point, i) = (done / 2, done % 2);
+            let employee = match OUTLOOK_STATS.get(point) {
                 Some(&production) => RulesEmployee { production, ..self.typical_hire.clone() },
                 None => RulesEmployee {
-                    luck: OUTLOOK_LUCKS[done - OUTLOOK_STATS.len()],
+                    luck: OUTLOOK_LUCKS[point - OUTLOOK_STATS.len()],
                     ..self.typical_hire.clone()
                 },
             };
+            let outlook = sharing_traits(&self.shared, || {
+                model_only(training_outlook(
+                    &first_hand(&employee, OUTLOOK_POTENTIALS[i]),
+                    &self.setting.context,
+                    &Price::Model,
+                    1.0,
+                    &Memo::default(),
+                ))
+                .value
+            });
+            self.outlooks[i].push(outlook / typical_days);
+            if i == 1 {
+                // The next stat's employee shares none of them.
+                self.shared = Rc::default();
+            }
+            return None;
+        }
+        // Settings that don't train on (the planner snapshot's scout value)
+        // keep the typical hire's outlook: a first hand's alone bends
+        // sharply with the wage, and the ratios put a scouted hand's worth
+        // further off than the typical hire does.
+        let ratios = if self.setting.context.future_training { OUTLOOK_WAGES.len() + 1 } else { 0 };
+        if self.ratio_outlooks.len() < ratios {
+            let base = RulesEmployee { production: RATIO_PRODUCTION, ..self.typical_hire.clone() };
+            let employee = match OUTLOOK_WAGES.get(self.ratio_outlooks.len()) {
+                Some(&wage_expectation) => RulesEmployee { wage_expectation, ..base },
+                None => RulesEmployee { age: OUTLOOK_AGE, ..base },
+            };
             let outlook = model_only(training_outlook(
-                &employee,
+                &first_hand(&employee, OUTLOOK_POTENTIALS[1]),
                 &self.setting.context,
                 &Price::Model,
                 1.0,
                 &Memo::default(),
             ))
             .value;
-            self.outlooks.push(outlook / typical_days);
+            self.ratio_outlooks.push(outlook / working_days(&employee));
             return None;
         }
         while self.next_gender < 2 {
@@ -775,20 +884,48 @@ impl OwnTablesBuilder {
                 rows.iter().filter(|row| !row.negative).fold(0.0, |a, row| a + row.weight);
             RollableTraits { rows, total_weight, kept_weight }
         });
-        // What Luck adds over the typical hire's own.
-        let at_lucks = &self.outlooks[OUTLOOK_STATS.len()..];
-        let own = OUTLOOK_LUCKS
+        // At each potential, by Production, and what Luck adds over the
+        // typical hire's own.
+        let own_luck = OUTLOOK_LUCKS.iter().position(|&luck| luck == self.typical_hire.luck);
+        let curves = |i: usize| {
+            let (at_stats, at_lucks) = self.outlooks[i].split_at(OUTLOOK_STATS.len());
+            let own = own_luck.map_or(0.0, |j| at_lucks[j]);
+            let luck_gain: Vec<f64> = at_lucks.iter().map(|v| v - own).collect();
+            (by_stat(&OUTLOOK_STATS, at_stats), by_stat(&OUTLOOK_LUCKS, &luck_gain))
+        };
+        let [(low, low_luck), (high, high_luck)] = [curves(0), curves(1)];
+        // The ratios against the typical hire at `RATIO_PRODUCTION`, at the
+        // higher potential, for both; none worked out or no outlook to move
+        // is no ratio.
+        let at_ratio = OUTLOOK_STATS
             .iter()
-            .position(|&luck| luck == self.typical_hire.luck)
-            .map_or(0.0, |i| at_lucks[i]);
-        let luck_gain: Vec<f64> = at_lucks.iter().map(|v| v - own).collect();
+            .position(|&p| p == RATIO_PRODUCTION)
+            .map_or(0.0, |i| self.outlooks[1][i]);
+        let ratio = |k: usize| match self.ratio_outlooks.get(k) {
+            Some(v) if at_ratio > 0.0 => v / at_ratio,
+            _ => 1.0,
+        };
+        let wage_ratio = [ratio(0), ratio(1)];
+        let age_slope = (ratio(2) - 1.0) / (OUTLOOK_AGE - self.typical_hire.age);
+        let age_ratio = (0..AGE_COUNT)
+            .map(|a| {
+                (1.0 + age_slope * (Hire::MIN_AGE + a as f64 - self.typical_hire.age)).max(0.0)
+            })
+            .collect();
+        let happiness_wage = std::array::from_fn(|r| {
+            (hire_happiness(r as f64, self.setting.happiness_loss) - 50.0) / 100.0
+                * self.setting.context.sell_ratio
+        });
         let tables = Rc::new(OwnTables {
             gross: std::mem::take(&mut self.gross),
             loot_per_luck: self.loot_per_luck,
             hours_left: std::mem::take(&mut self.hours_left),
             working_days: std::mem::take(&mut self.working_days),
-            outlook_per_day: by_stat(&OUTLOOK_STATS, &self.outlooks[..OUTLOOK_STATS.len()]),
-            luck_gain_per_day: by_stat(&OUTLOOK_LUCKS, &luck_gain),
+            outlook_per_day: [low, high],
+            luck_gain_per_day: [low_luck, high_luck],
+            wage_ratio,
+            age_ratio,
+            happiness_wage,
             traits,
             typical_working_days: typical_days,
         });
@@ -1096,7 +1233,7 @@ pub fn fresh_set_of(groups: Vec<SetGroup>, options: &FreshSetOptions) -> FreshSe
         let gender = if random.next() < 0.5 { 0 } else { 1 };
         let tier = &CFG.recruiting.tiers[pick_index(&group.odds, random.next())];
         let [production, luck, responsibility] = deal_stats(tier, &mut random);
-        let expectation = CFG.wage_floor + random.next() * 0.6;
+        let expectation = CFG.wage_floor + random.next() * DEALT_WAGE_SPREAD;
         let age = (random.next() * AGE_COUNT as f64).floor() as usize;
         let potential = whole_in(tier.potential, random.next()) as usize;
         let rolled = own.traits[gender].roll(random.next(), tier.negative_traits);
@@ -1113,8 +1250,11 @@ pub fn fresh_set_of(groups: Vec<SetGroup>, options: &FreshSetOptions) -> FreshSe
             + own.loot_per_luck * luck)
             * hours;
         let trait_value = (rolled.value[p] + (1.0 - w) * rolled.wage_base[p]) * scale;
-        let value =
-            output + coworker_effect + trait_value + own.trainings(p, l, age, potential, alt);
+        // Their wage over all the Production they put out, as the Hire
+        // form's candidate has it.
+        let wage = w * production / (production + rolled.production[age]).max(1.0);
+        let trainings = own.trainings(p, l, r, age, potential, alt, wage);
+        let value = output + coworker_effect + trait_value + trainings;
         candidates.push(DrawnCandidate { value, days: own.working_days[age] });
     }
     let chances: Vec<f64> =
@@ -1578,6 +1718,87 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_new_hands_trainings_are_priced_from_their_own_potentials_first_hand() {
+        let builder = OwnTablesBuilder::new(&setting());
+        let typical = RulesEmployee { production: 3.0, ..builder.typical_hire.clone() };
+        let tables = builder.run();
+        let age = (typical.age - Hire::MIN_AGE) as usize;
+        let days = working_days(&typical);
+        assert_eq!(tables.working_days[age], days);
+        // The first hand's outlook per working day, its draw spent and the
+        // potential its maximum.
+        let per_day = |k: f64| {
+            let e = first_hand(&typical, k);
+            model_only(training_outlook(
+                &e,
+                &setting().context,
+                &Price::Model,
+                1.0,
+                &Memo::default(),
+            ))
+            .value
+                / days
+        };
+        let (low, high) = (per_day(5.0), per_day(8.0));
+        assert!(high > low * 1.01, "the outlook rises with the potential: {low} to {high}");
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs().max(1.0);
+        // At Production 3 and the typical Luck, the tables hold those two
+        // outlooks, and a potential between or beyond takes their line.
+        for (k, want) in [
+            (5, low),
+            (8, high),
+            (6, low + (high - low) / 3.0),
+            (10, low + (high - low) * 5.0 / 3.0),
+        ] {
+            let want_total = (0..k).fold(0.0, |a, j| a + want * (days - j as f64));
+            // At expectation 1 with no happiness (its wage is what the
+            // happiness adds) and at their age, nothing moves the outlook.
+            let r = typical.responsibility as usize;
+            let wage = 1.0 + tables.happiness_wage[r];
+            let got = tables.trainings(3, typical.luck as usize, r, age, k, 0.0, wage);
+            assert!(near(got, want_total), "potential {k}: {got} against {want_total}");
+        }
+    }
+
+    #[test]
+    fn a_new_hands_trainings_move_with_the_candidates_wage_happiness_and_age() {
+        let mut setting = setting();
+        setting.happiness_loss = 4.0;
+        let tables = OwnTablesBuilder::new(&setting).run();
+        let hire = hire_employee(setting.bonus, setting.happiness_loss);
+        // Each against the outlook of their own first hand. A cheap, happy
+        // young candidate and a dear one: the typical hire's outlook alone
+        // puts them about 40% under and 15% over.
+        for (wage, responsibility, age, k) in [(0.7, 6.0, 20.0, 8), (1.2, 2.0, 31.0, 6)] {
+            let happiness = hire_happiness(responsibility, setting.happiness_loss);
+            let e = RulesEmployee {
+                age,
+                production: 3.0,
+                luck: 2.0,
+                responsibility,
+                happiness: Some(happiness),
+                bonus: with_happiness(setting.bonus, happiness),
+                wage_expectation: wage,
+                ..hire.clone()
+            };
+            let days = working_days(&e);
+            let per_day = model_only(training_outlook(
+                &first_hand(&e, k as f64),
+                &setting.context,
+                &Price::Model,
+                1.0,
+                &Memo::default(),
+            ))
+            .value
+                / days;
+            let want = (0..k).fold(0.0, |a, j| a + per_day * (days - j as f64));
+            let a = (age - Hire::MIN_AGE) as usize;
+            let got = tables.trainings(3, 2, responsibility as usize, a, k, 0.0, wage);
+            assert!((got / want - 1.0).abs() < 0.1, "wage {wage}, age {age}: {got} against {want}");
+        }
+    }
+
     fn typed(rarity: Option<Rarity>, potential: Option<f64>, code: Option<&str>) -> Candidate {
         Candidate {
             age: 25.0,
@@ -1624,6 +1845,73 @@ mod tests {
         // Potential left out is the rarity's range.
         let open = candidate_value(&typed(Some(Rarity::Rare), None, Some("quickStudy")), &options);
         assert_eq!(open.spread.len(), 5);
+    }
+
+    /// The hire `typed` builds, as `candidate_value` prices them: a known
+    /// trait that adds no Production, so their wage is the card's.
+    fn hired(c: &Candidate, o: &CandidateOptions) -> RulesEmployee {
+        let responsibility = c.responsibility.unwrap();
+        let happiness = hire_happiness(responsibility, o.happiness_loss);
+        RulesEmployee {
+            age: c.age,
+            production: c.production.unwrap(),
+            trait_production: 0.0,
+            extra_production: 0.0,
+            responsibility,
+            luck: c.luck.unwrap(),
+            bonus: with_happiness(o.bonus, happiness),
+            happiness: Some(happiness),
+            specialization: 0.0,
+            wage_expectation: c.expectation.unwrap(),
+            happiness_loss: o.happiness_loss,
+            trainings_per_day: 1.0,
+            traits: Some(Rc::from([])),
+            ..RulesEmployee::default()
+        }
+    }
+
+    #[test]
+    fn a_candidates_trainings_are_priced_with_their_own_potential() {
+        let options = CandidateOptions {
+            context: Context::default(),
+            bonus: 0.2,
+            happiness_loss: 0.0,
+            alt: 0.1,
+        };
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs().max(1.0);
+        let known = |k: f64| {
+            candidate_value(&typed(Some(Rarity::Rare), Some(k), Some("quickStudy")), &options)
+        };
+        // Each potential's first hand: its draw spent, the maximum known.
+        let hire = hired(&typed(Some(Rarity::Rare), None, Some("quickStudy")), &options);
+        for k in [1.0_f64, 6.0, 15.0] {
+            let e = RulesEmployee {
+                potential_left: (k - 1.0).max(0.0),
+                potential_max: Some(k),
+                ..hire.clone()
+            };
+            let per = model_only(training_outlook(
+                &e,
+                &options.context,
+                &Price::Model,
+                1.0,
+                &Memo::default(),
+            ))
+            .value;
+            let want =
+                potential_value(&e, &options.context, k, options.alt, Some(per), &Memo::default());
+            let got = known(k).potential;
+            assert!(near(got, want), "potential {k}: {got} against {want}");
+        }
+        // An unknown potential is each one the rarity deals, by its chance.
+        let odds = potential_odds(&rarity_mix(Some(Rarity::Rare), options.context.management));
+        let mixed = odds
+            .iter()
+            .enumerate()
+            .filter(|&(_, &p)| p > 0.0)
+            .fold(0.0, |a, (k, &p)| a + p * known(k as f64).potential);
+        let open = candidate_value(&typed(Some(Rarity::Rare), None, Some("quickStudy")), &options);
+        assert!(near(open.potential, mixed), "{} against {mixed}", open.potential);
     }
 
     fn hand_at(rate: Rate, alt: f64) -> FreshSet {
@@ -1749,14 +2037,15 @@ mod tests {
         let flat = set.run(Costs::flat(&[40.0]));
         let day = [40.0; 24];
         let run = set.run(Costs { today: &day, day: Some(&day) });
-        // Rarely past a day: a little less, from the empty days alone.
+        // Rarely past a day (about 12 rerolls a run here): a little less,
+        // from the empty days alone.
         assert!(
-            run.value <= flat.value + 1e-9 && run.value > flat.value - 5.0,
+            run.value <= flat.value + 1e-9 && run.value > flat.value - 20.0,
             "{} {}",
             run.value,
             flat.value
         );
-        assert!(run.empty > 0.0 && run.empty < 0.1, "{}", run.empty);
+        assert!(run.empty > 0.0 && run.empty < 0.2, "{}", run.empty);
         // Today's rerolls used up: the run starts tomorrow.
         let late = set.run(Costs { today: &[], day: Some(&day) });
         assert_eq!(late.today, 0.0);

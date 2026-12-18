@@ -19,8 +19,8 @@ const TrainWindow = (() => {
   /**
    * The Train window, when the game has it open with a hand: { dialog,
    * cards ([{ index, el, offer, state }] by slot), hand ({ employee (id),
-   * offers, drawnAt, potential, potentialMax }, or null when it could not
-   * be read), picked (a card was taken: the cards show how it went) }. Null
+   * offers, drawnAt, potential, potentialMax, boosted (null when the hand
+   * doesn't say) }, or null when it could not be read), picked (a card was taken: the cards show how it went) }. Null
    * otherwise.
    */
   function look() {
@@ -64,8 +64,12 @@ const TrainWindow = (() => {
         const row = document.createElement('div');
         row.style.cssText = 'display:flex;justify-content:center;margin-top:4px;pointer-events:none;';
         const badge = document.createElement('span');
-        badge.style.cssText = `${GameLook.badge(m.scheme, true)}max-width:100%;overflow:hidden;text-overflow:ellipsis;`;
-        badge.textContent = m.text;
+        // On a narrow card a long mark (a close runner-up's) wraps after its
+        // word rather than losing its end; the figure stays on one line.
+        badge.style.cssText = `${GameLook.badge(m.scheme, true)}max-width:100%;flex-wrap:wrap;column-gap:.3em;`;
+        const [, word, figure] = m.text.match(/^(?:(✓|close) )?(.*)$/);
+        if (word) badge.append(Object.assign(document.createElement('span'), { textContent: word }));
+        badge.append(Object.assign(document.createElement('span'), { textContent: figure }));
         row.append(badge);
         return row;
       });

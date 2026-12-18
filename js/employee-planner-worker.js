@@ -91,7 +91,7 @@ async function forecast(data) {
     const outcome = await EmployeeCareer.run(options, { signal: controller.signal, chunkSteps: 128, chunkMs: 8, onProgress });
     if (careerController !== controller) return;
     if (outcome.cancelled) { self.postMessage({ type: 'career:cancelled', id: data.id }); return; }
-    self.postMessage({ type: 'career:done', id: data.id, result: outcome.result, arms: options.arms.map(a => a.slot),
+    self.postMessage({ type: 'career:done', id: data.id, result: outcome.result, arms: options.arms.map(a => a.slot), armPlans: options.arms.map(a => a.plan ?? 0),
       skipped: options.skipped, horizon: options.horizon, computeMs: performance.now() - started });
   } catch (error) {
     if (careerController === controller) self.postMessage({ type: 'career:error', id: data.id, error: error.message });

@@ -738,16 +738,72 @@ impl Career {
     }
     /// A batch of `count` sampled careers from pair `start`.
     pub fn batch(&self, seed: f64, start: f64, count: f64) -> Result<CareerRun, JsValue> {
-        let batch = career::Batch::new(&self.0.borrow(), seed, start, count).map_err(js_error)?;
-        Ok(CareerRun { model: self.0.clone(), batch })
+        CareerRun::new(vec![self.0.clone()], seed, start, count)
+    }
+}
+
+/// Careers of one subject and hand in several plans (`careerOptions` with
+/// `plans`): `add` each plan's `Career`; `batch` runs them all on the same
+/// random numbers, their arms in the order added, so any two arms compare
+/// paired.
+#[wasm_bindgen]
+pub struct CareerSet(Vec<Rc<RefCell<career::Model>>>);
+
+#[wasm_bindgen]
+impl CareerSet {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> CareerSet {
+        CareerSet(Vec::new())
+    }
+    pub fn add(&mut self, career: &Career) -> Result<(), JsValue> {
+        if self.0.iter().any(|m| Rc::ptr_eq(m, &career.0)) {
+            return Err(js_error("A career is in the set already."));
+        }
+        self.0.push(career.0.clone());
+        Ok(())
+    }
+    /// The work done so far, over every career of the set.
+    pub fn metrics(&self) -> Result<Js<career::Metrics>, JsValue> {
+        let mut m = career::Metrics { projections: 0.0, pools: 0.0 };
+        for x in &self.0 {
+            let x = x.borrow().metrics();
+            m.projections += x.projections;
+            m.pools += x.pools;
+        }
+        Js::new(&m)
+    }
+    /// A batch of `count` sampled careers from pair `start`.
+    pub fn batch(&self, seed: f64, start: f64, count: f64) -> Result<CareerRun, JsValue> {
+        CareerRun::new(self.0.clone(), seed, start, count)
+    }
+}
+
+impl Default for CareerSet {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 /// A batch in progress: `step(n)` runs up to n transitions.
 #[wasm_bindgen]
 pub struct CareerRun {
-    model: Rc<RefCell<career::Model>>,
+    models: Vec<Rc<RefCell<career::Model>>>,
     batch: career::Batch,
+}
+
+impl CareerRun {
+    fn new(
+        models: Vec<Rc<RefCell<career::Model>>>,
+        seed: f64,
+        start: f64,
+        count: f64,
+    ) -> Result<CareerRun, JsValue> {
+        let held: Vec<_> = models.iter().map(|m| m.borrow()).collect();
+        let refs: Vec<&career::Model> = held.iter().map(|m| &**m).collect();
+        let batch = career::Batch::new(&refs, seed, start, count).map_err(js_error)?;
+        drop(held);
+        Ok(CareerRun { models, batch })
+    }
 }
 
 /// A batch's result: `{ version, start, n, mean, m2, curve, decisions,
@@ -774,13 +830,21 @@ pub struct CareerResult<'a> {
 impl CareerRun {
     /// True once every career is done.
     pub fn step(&mut self, transitions: u32) -> Result<bool, JsValue> {
-        self.batch.step(&mut self.model.borrow_mut(), transitions).map_err(js_error)
+        let mut held: Vec<_> = self.models.iter().map(|m| m.borrow_mut()).collect();
+        let mut refs: Vec<&mut career::Model> = held.iter_mut().map(|m| &mut **m).collect();
+        self.batch.step(&mut refs, transitions).map_err(js_error)
     }
     pub fn progress(&self) -> Result<Js<career::Progress>, JsValue> {
         Js::new(&self.batch.progress())
     }
     pub fn result(&self) -> Result<Js<CareerResult<'static>>, JsValue> {
-        let (batch, model) = (&self.batch, self.model.borrow());
+        let batch = &self.batch;
+        let (mut projections, mut pools) = (0.0, 0.0);
+        for m in &self.models {
+            let m = m.borrow();
+            projections += m.projections;
+            pools += m.pools;
+        }
         Js::new(&CareerResult {
             version: career::VERSION,
             start: batch.start,
@@ -792,8 +856,8 @@ impl CareerRun {
             candidates: batch.candidates,
             transitions: batch.transitions,
             rerolls: batch.rerolls,
-            projections: model.projections,
-            pools: model.pools,
+            projections,
+            pools,
         })
     }
 }
@@ -874,6 +938,20 @@ pub fn career_compare(
         return Err(js_error("No such arm."));
     };
     Js::new(&career::compare(moments.count, mean_i, mean_j, m2_ii, m2_jj, m2_ij))
+}
+
+/// What `careerContrast` reads of a batch: `{ n, mean, m2 }`, and the
+/// weights by arm.
+#[wasm_bindgen(js_name = careerContrast)]
+pub fn career_contrast(
+    stats: Js<Moments>,
+    weights: Vec<f64>,
+) -> Result<Js<career::Comparison>, JsValue> {
+    let moments = stats.decode()?;
+    if weights.len() > moments.mean.len() {
+        return Err(js_error("No such arm."));
+    }
+    Js::new(&career::contrast(moments.count, &moments.mean, &moments.m2, &weights))
 }
 
 // --- Card pricing and retention ---
@@ -1309,6 +1387,20 @@ pub fn evaluate(
     numbers_known(&env)?;
     let totals = env.totals(&assignment, /* rows */ true);
     Js::new(&totals)
+}
+
+/// The tools each employee holds over time under `arrangement` (`[{
+/// employee, company, tool }]` by id): the planned companies' handoffs, as
+/// `careerOptions` hands them to the career (`career::ToolLine`).
+#[wasm_bindgen(js_name = toolLines)]
+pub fn tool_lines(
+    snapshot: &Snapshot,
+    arrangement: Js<Vec<check::Assignment>>,
+) -> Result<Js<Vec<career::ToolLine>>, JsValue> {
+    let assignment = check::placements(&snapshot.0, &arrangement.decode()?);
+    let mut env = planner::Env::new(planner::Plan::new(&snapshot.0));
+    let lines = env.tool_lines(&assignment);
+    Js::new(&career::ToolLine::of(&snapshot.0, lines))
 }
 
 /// `withExclusions`' stat check, skipping the companies at the places in
