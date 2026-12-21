@@ -65,6 +65,10 @@ const EmployeeSummary = (() => {
   const headcountCap = company => company.activeUpgradeLevels?.breakRoom ?? 1;
   const doneToday = emp => trainedToday(emp) >= (emp.trainingsPerDay || 1);
   const untilReset = () => { const d = new Date(); d.setUTCHours(24, 0, 0, 0); return d - Date.now(); };
+  // PP as text (whole from 10 up, one decimal below), and money gained or lost.
+  const fmtPP = v => Math.abs(v) >= 10 ? Math.round(v).toLocaleString() : v.toFixed(1);
+  const signedPP = v => `${v < 0 ? '−' : ''}${fmtPP(Math.abs(v))}`;
+  const gainLabel = (value, digits = 2) => `${value < 0 ? '−' : '+'}₿${Math.abs(value).toFixed(digits)}`;
   const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
   const HIRE_LOCK_MS = 12 * 36e5;   // a new hire can't be fired for 12h
   // The later of the 12-hour hire lock and a Long contract's end.
@@ -1360,6 +1364,15 @@ const EmployeeSummary = (() => {
         .filter(r => r.kind === 'hire' || (!seen.has(r.emp._id) && seen.add(r.emp._id)));
       return { moved, ready, losing, fire };
     }
+    // Who gets the Train tag, by id: the trainings among the actions the
+    // energy on hand pays for, as energyActions ranks them. Without an energy
+    // reading, a day's worth of actions.
+    function trainTagged() {
+      const energy = energyNow() ?? 10 * (dailyActions() ?? 5);
+      const { ready } = energyActions();
+      return new Set(ready.slice(0, affordable(ready, energy))
+        .filter(r => r.kind === 'train').map(r => r.emp._id));
+    }
 
     // The companies whose employees don't work there (disabled), each with
     // those employees: [{ entry, idle }].
@@ -1492,7 +1505,7 @@ const EmployeeSummary = (() => {
       keepSessionOf, plannerSettings, keepSession, modelOf, prepareCardPricing, pricingJob, plannedTool, plannedTools, plannedMove,
       handRows, withQuotes, careerArrangement, careerInputs, handCareer, feedRows, energyValue, dailyActions, energyCurve, selfWorkValue, overflowWork, keepRows,
       scoutsLeft, handRun, rerollPrices, rerollsDone, newcomerImpact, priceCandidate, hirePlaces, placements, handVerdict,
-      mismatchOf, fitFor, energyNow, energyFull, minutesTo10, energyActions, idleCompanies, refining, teamTotals, summary,
+      mismatchOf, fitFor, energyNow, energyFull, minutesTo10, energyActions, trainTagged, idleCompanies, refining, teamTotals, summary,
       // The card pricer and the revision it prices, once something has asked for values.
       get pricer() { return cardPricer; },
       get revision() { return cardRevision; },
@@ -1526,7 +1539,7 @@ const EmployeeSummary = (() => {
   }
 
   return { create, marketOf, handRarity, handKinds, heldOf, slotCard, pendingHand, liveHand, cardTitle, handPick, handFigures, careerPlans, careerArms: armsOf, stayingFigures, contractMove, decisive, CAREER_SEED, CAREER_AUTO, RARITY_NAME, words, traitName, todayUtc, objectId, companyIdle, canAct, trainedToday, headcountCap, doneToday,
-    untilReset, plural, NEW_HIRE_HAPPINESS, respHappiness, candResponsibility, numOrNull, hourlyWage, RARITIES, tierOf, maxStat, candMissing, candFormOf, NO_SIDES, keepVerdict, harmText, fireWhy, fireOnly, odds, rankText, keepWhy, overDays, runText, affordable, nextPrice, feedCosts, withTool, cardKey };
+    untilReset, plural, fmtPP, signedPP, gainLabel, NEW_HIRE_HAPPINESS, respHappiness, candResponsibility, numOrNull, hourlyWage, RARITIES, tierOf, maxStat, candMissing, candFormOf, NO_SIDES, keepVerdict, harmText, fireWhy, fireOnly, odds, rankText, keepWhy, overDays, runText, affordable, nextPrice, feedCosts, withTool, cardKey };
 })();
 
 if (typeof module !== 'undefined') module.exports = EmployeeSummary;
