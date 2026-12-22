@@ -30,8 +30,7 @@ const FightingBrief = (() => {
    * ammunition they have equipped, as the site's tool drafts it, with the
    * food they eat and the pill they take ({ food, pill }, each an item's
    * code or nothing: the game's API doesn't say either). A pill is taken
-   * in the same gear before and after. A roll nobody sold lately comes
-   * without a price, and the build then has no cost or balance.
+   * in the same gear before and after. An unsold roll uses the closest sale of the same item.
    */
   function own(snapshot, { food = null, pill = null } = {}) {
     const strategy = Compare.cleanStrategy(snapshot, { ...Compare.profileDraft(snapshot), food, ...(pill ? { pill } : {}) });
@@ -66,7 +65,7 @@ const FightingBrief = (() => {
    * The brief of a search as it stands: { mine, picks, options, settings,
    * searched }. `mine` is own()'s build, `report` what FightingSearch.search
    * or merge returned (null before the first round). mine: { figures,
-   * issues, priced, food, pill, pilled }; options: the foods and pills a
+   * issues, priced, estimated, food, pill, pilled }; options: the foods and pills a
    * build can use, each { code, rarity, price }.
    * Each pick: { role, label, build, explanation }, build null when the
    * search found none for the role (the explanation says why), else
@@ -92,6 +91,7 @@ const FightingBrief = (() => {
     const offered = (list) => list.map(o => ({ code: o.code, rarity: snapshot.config.items[o.code]?.rarity ?? null, price: o.price }));
     return {
       mine: { figures: figuresOf(mine.result), issues: [...mine.result.issues], priced: mine.result.figures.dailyFightingCost != null,
+              estimated: mine.result.prices.some(p => p.source === 'nearest'),
               food: mine.strategy.food ?? null, pill: mine.strategy.pill ?? null, pilled: !!mine.result.pilled },
       picks,
       options: { foods: offered(options.foods), pills: offered(options.pills) },

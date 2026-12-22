@@ -64,8 +64,7 @@ const FightingCompare = (() => {
 
   // The player's current ordinary levels, capped at what they can reach,
   // the gear and ammunition they have equipped, and no food: the game
-  // doesn't say which they eat. Equipped rolls nobody has sold recently
-  // come unpriced, for the player to price.
+  // doesn't say which they eat.
   function profileDraft(snapshot) {
     const { skills } = manualOptions(snapshot);
     const equipped = snapshot.profile.equipped;
@@ -75,6 +74,94 @@ const FightingCompare = (() => {
       equipment: Object.fromEntries(Core.SLOTS.map(s => [s, equipped?.equipment?.[s] || null])),
       food: null, ammo: equipped?.ammo ?? null,
     });
+  }
+
+  // Keep the reported loadout fixed. Search only the choices the profile
+  // omits, using the same daily ledger and priced rolls as the main search.
+  function importBuild(snapshot) {
+    const base = profileDraft(snapshot);
+    if (!snapshot.profile.equipped) return base;
+    const effect = snapshot.profile.pillEffect;
+    const reversed = effect?.phase === 'debuff';
+    const source = withManualGear(snapshot, base);
+    const evaluate = Core.createSearchEvaluator(source);
+    const { pillMode, sameGearBothPhases, lossAllowance = 200, includeStale } = snapshot.settings;
+    const options = manualOptions(source);
+    const priced = list => list.filter(x => x.price != null).map(x => x.code);
+    const foods = [null, ...priced(options.foods)];
+    const ammoOptions = priced(options.ammo);
+    const allowStale = includeStale || evaluate(base).stale;
+
+    // Outside the allowance, minimise the shortfall first. Inside it,
+    // maximise damage, then prefer more balance and cheaper gear.
+    function rate(strategy) {
+      const result = evaluate(strategy);
+      const f = result.figures;
+      if (result.issues.length || !result.complete || f.dailyBalance == null || (!allowStale && result.stale)) return null;
+      return { strategy, shortfall: Math.max(0, -lossAllowance - f.dailyBalance), ...f };
+    }
+    function better(best, next) {
+      if (!next) return best;
+      if (!best) return next;
+      const gain = best.shortfall - next.shortfall || next.dailyDamage - best.dailyDamage
+        || next.dailyBalance - best.dailyBalance || best.equipmentPurchasePrice - next.equipmentPurchasePrice;
+      return gain > 0 ? next : best;
+    }
+    let best = null;
+    if (pillMode === 'unpilled' || (!effect && pillMode !== 'pilled')) {
+      for (const food of foods) best = better(best, rate({ ...base, food }));
+    }
+    if (pillMode === 'unpilled') return best?.strategy ?? base;
+
+    // Always hold the observed phase fixed, including its ammunition.
+    // Only the other phase participates in the slot search.
+    const fixed = { equipment: base.equipment, ammo: base.ammo };
+    const cycle = (pill, other, food, after) => ({
+      skills: base.skills, ...(reversed ? other : fixed), food, pill,
+      debuff: { ...(reversed ? fixed : other), food: after },
+    });
+    for (const pill of effect ? [effect.code] : priced(options.pills)) {
+      let pick = null;
+      function meals(other) {
+        for (const food of foods) for (const after of foods) {
+          pick = better(pick, rate(cycle(pill, other, food, after)));
+        }
+      }
+      meals(fixed);
+      if (!sameGearBothPhases) {
+        if (!reversed) meals({ equipment: {}, ammo: null });
+        // Two bounded passes keep import independent of the long search.
+        for (let pass = 0; pick && pass < 2; pass++) {
+          const start = pick;
+          for (const slot of Core.SLOTS) {
+            const worn = snapshot.config.items[base.equipment[slot]?.code];
+            if (!worn && !reversed) continue;
+            const current = pick.strategy;
+            const other = reversed ? current : current.debuff;
+            const tryItem = (item, rounds) => {
+              const equipment = { ...other.equipment, [slot]: item };
+              pick = better(pick, rate(cycle(pill, { equipment, ammo: rounds }, current.food, current.debuff.food)));
+            };
+            if (!reversed || !worn) tryItem(null, slot === 'weapon' ? null : other.ammo);
+            for (const item of options.slots[slot]) {
+              if (worn && (reversed ? rank(item) < rank(worn) : rank(item) > rank(worn))) continue;
+              const { code, rolls } = item;
+              const choices = slot !== 'weapon' ? [other.ammo] : snapshot.config.items[code].usesAmmo ? ammoOptions : [null];
+              for (const roll of rolls) if (roll.price != null) {
+                for (const rounds of choices) tryItem({ code, stats: roll.stats }, rounds);
+              }
+            }
+          }
+          const { equipment, ammo } = reversed ? pick.strategy : pick.strategy.debuff;
+          meals({ equipment, ammo });
+          if (pick === start) break;
+        }
+      }
+      best = better(best, pick);
+    }
+    // Even without enough prices for a ranking, keep the observed cycle.
+    const fallback = effect ? cycle(effect.code, fixed, null, null) : base;
+    return cleanStrategy(snapshot, best?.strategy ?? fallback);
   }
 
   // Keep what the snapshot knows: unknown skills and item codes are dropped,
@@ -114,18 +201,43 @@ const FightingCompare = (() => {
     return out;
   }
 
-  // A hand-entered roll nobody has sold joins the snapshot as a target at the
-  // price the player gave (none: it stays unpriced), with the durability of
-  // another roll of the same item. Rolls the snapshot has keep its prices.
+  // Measure each difference as a fraction of that stat's roll range, as
+  // in the Loot Advisor. For equal distances prefer the better sampled roll.
+  function closestSale(snapshot, ref) {
+    const ranges = snapshot.config.items[ref.code]?.ranges;
+    let best = null, distance = Infinity;
+    for (const sale of snapshot.equipment[ref.code] || []) {
+      if (!Number.isFinite(sale.price) || sale.source === 'manual' || sale.source === 'nearest') continue;
+      if (Core.sameStats(sale.stats, ref.stats)) return sale;
+      let d = 0;
+      for (const key of new Set([...Object.keys(ref.stats), ...Object.keys(sale.stats)])) {
+        const [lo, hi] = ranges?.[key] || [0, 1];
+        d += (((ref.stats[key] ?? 0) - (sale.stats[key] ?? 0)) / Math.max(1, hi - lo)) ** 2;
+      }
+      if (d < distance || (d === distance && (sale.samples ?? 0) > (best?.samples ?? 0))) {
+        distance = d;
+        best = sale;
+      }
+    }
+    return best;
+  }
+
+  // Add prices only to this build's snapshot. Neither phase can supply a
+  // synthetic sale to the other, or change which rolls the search offers.
   function withManualGear(snapshot, strategy) {
     const refs = [strategy.equipment, strategy.debuff?.equipment].flatMap(e => Object.values(e || {})).filter(Boolean);
     let equipment = null;
     for (const ref of refs) {
       const have = (equipment || snapshot.equipment)[ref.code] || [];
-      if (have.some(t => Core.sameStats(t.stats, ref.stats))) continue;
+      const exact = have.find(t => Core.sameStats(t.stats, ref.stats));
+      if (exact?.price != null) continue;
+      const sale = closestSale(snapshot, ref);
+      const target = ref.price == null && sale
+        ? { ...sale, stats: ref.stats, source: 'nearest' }
+        : { stats: ref.stats, price: ref.price ?? null, maxState: exact?.maxState ?? sale?.maxState ?? have[0]?.maxState ?? null,
+            samples: 0, fetchedAt: null, tradeDate: null, taxBasis: 'tax-inclusive', source: 'manual' };
       equipment ||= { ...snapshot.equipment };
-      equipment[ref.code] = [...have, { stats: ref.stats, price: ref.price ?? null, maxState: have[0]?.maxState ?? null,
-        samples: 0, fetchedAt: null, tradeDate: null, taxBasis: 'tax-inclusive', source: 'manual' }];
+      equipment[ref.code] = exact ? have.map(t => t === exact ? target : t) : [...have, target];
     }
     return equipment ? { ...snapshot, equipment } : snapshot;
   }
@@ -231,7 +343,7 @@ const FightingCompare = (() => {
     return { ...pick, next };
   }
 
-  return { FIGURES, MONTH_DAYS, manualOptions, profileDraft, cleanStrategy, withManualGear, compareBuilds, counterpart };
+  return { FIGURES, MONTH_DAYS, manualOptions, profileDraft, importBuild, cleanStrategy, closestSale, withManualGear, compareBuilds, counterpart };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = FightingCompare;

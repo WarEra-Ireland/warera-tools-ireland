@@ -3683,25 +3683,39 @@ html[data-theme="light"] #site-footer { --footer-former-1: #8995a5; --footer-for
 .fb-controls input[type="number"] { width: 90px; }
 .fb-controls select { margin-left: 4px; }
 .fb-controls input[type="checkbox"] { width: auto; margin: 0 4px 0 0; }
-/* Setup: the battle and the money as two cards; once they scroll away a
-   one-line summary pins to the top. The pin takes no room in the flow. */
-.fb-setup { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 16px 0 8px; }
-.fb-setup-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; min-width: 0; }
-.fb-setup-title { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
-.fb-setup-fields { display: flex; flex-wrap: wrap; gap: 10px 16px; }
-.fb-setup-fields label { width: 132px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
-.fb-setup-fields input[type="number"] { width: 110px; font-size: 15px; padding: 5px 8px; font-variant-numeric: tabular-nums; }
-.fb-setup-fields select { font-size: 13px; padding: 6px 8px; }
-/* The battle's fields as two columns at every width, never three and one; the unit type spans both. */
-.fb-setup-grid { display: grid; grid-template-columns: repeat(2, 132px); }
-.fb-setup-fields label.fb-unit-type { grid-column: 1 / -1; width: auto; }
-.fb-setup-fields .fb-unit-type select { width: 280px; max-width: 100%; }
+/* Fighting setup stays readable while its editors are closed. */
+.fb-setup { margin: 16px 0 8px; }
+.fb-setup-card { background: var(--panel); border: 1px solid var(--border); padding: 0 16px; }
+.fb-setup-card:first-child { border-radius: 10px 10px 0 0; }
+.fb-setup-card + .fb-setup-card { border-top: 0; border-radius: 0 0 10px 10px; }
+.fb-setup-card > summary { cursor: pointer; list-style: none; padding: 14px 0; }
+.fb-setup-card > summary::-webkit-details-marker { display: none; }
+.fb-setup-card > summary::after { content: 'Edit'; position: absolute; top: 15px; right: 51px; color: var(--link); font-size: 13px; font-weight: 600; }
+.fb-setup-card[open] > summary::after { content: 'Close'; }
+.fb-setup-card > summary:hover::after { text-decoration: underline; }
+.fb-setup-title { display: flex; align-items: center; gap: 9px; font-size: 17px; font-weight: 650; }
+.fb-setup-title svg { width: 21px; height: 21px; fill: none; stroke: var(--def); stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+.fb-setup-card[data-fb-card="money"] svg { stroke: var(--accent); }
+.fb-setup-summary { display: block; margin-top: 6px; font-size: 14px; line-height: 1.65; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fb-setup-summary b { white-space: nowrap; }
+.fb-setup-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-bottom: 14px; max-width: 640px; }
+.fb-setup-fields > label, .fb-pill-options { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); min-width: 0; }
+.fb-setup-fields input[type="number"], .fb-setup-fields select { width: 100%; min-width: 0; height: 40px; font-size: 16px; padding: 5px 8px; }
+.fb-unit-type, .fb-pill-options { grid-column: 1 / -1; }
+.fb-pill-options { flex-direction: row; margin: 0; border: 0; padding: 0; }
+.fb-pill-options legend { padding: 0 0 4px; }
+.fb-pill-options label { flex: 1; position: relative; cursor: pointer; }
+.fb-pill-options input { position: absolute; opacity: 0; }
+.fb-pill-options span { display: block; text-align: center; line-height: 38px; border: 1px solid var(--border-strong); border-radius: 6px; }
+.fb-pill-options input:checked + span { background: var(--accent-dim); color: var(--text); border-color: var(--accent); font-weight: 600; }
+.fb-pill-options input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
 .fb-field-hint { font-size: 11px; line-height: 1.35; color: var(--muted); }
 .fb-field-hint:empty { display: none; }
-.fb-setup-card .fb-controls { margin: 10px 0 0; }
+.fb-setup-card .fb-controls { margin: 0 0 16px; }
 .fb-setup-card .fb-note { font-size: 12px; margin: 8px 0 0; }
-.fb-setup-active { grid-column: 1 / -1; margin: 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }
-.fb-pin { position: sticky; top: 0; z-index: 5; height: 0; }
+.fb-setup-active { margin: 8px 0 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }
+/* Once the summaries scroll away, one line of them pins under the tool switcher. It takes no room in the flow. */
+.fb-pin { position: sticky; top: var(--pinned-switch, 0px); z-index: 5; height: 0; }
 .fb-pinned { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 0; background: var(--bg); border-bottom: 1px solid var(--border);
   font-size: 12px; color: var(--muted); opacity: 0; transform: translateY(-6px); pointer-events: none; transition: opacity .15s, transform .15s; }
 .fb-pinned.fb-shown { opacity: 1; transform: none; pointer-events: auto; }
@@ -3717,22 +3731,40 @@ html[data-theme="light"] #site-footer { --footer-former-1: #8995a5; --footer-for
 .fb-pin-rest { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .fb-flash { animation: fb-flash 1.2s ease-out; }
 @keyframes fb-flash { from { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); } }
-.fb-search-bar { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin: 12px 0 4px; font-size: 13px; }
-.fb-search-heading { display: flex; align-items: baseline; gap: 8px; }
+.fb-search-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin: 12px 0 4px; }
+.fb-search-heading { display: flex; align-items: flex-start; gap: 8px; }
+.fb-search-heading svg { flex: none; width: 20px; height: 20px; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linejoin: round; }
+.fb-search-heading .fb-spinner { margin: 4px 3px 0; }
 #fb-search-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-#fb-search-text strong { font-size: 14px; font-weight: 600; color: var(--text); }
-.fb-search-count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-#fb-longer, #fb-stop { display: block; width: 100%; min-height: 44px; margin-top: 16px; font-size: 14px; }
-.fb-refresh-info { margin-top: 14px; }
-.fb-refresh-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.fb-refresh-hint { color: var(--muted); font-size: 13px; }
-/* Age of the loaded data, coloured by staleness; click reloads. */
-.fb-age { --age: var(--accent); display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 14px 0 11px; border-radius: 999px; font-size: 13px; font-variant-numeric: tabular-nums;
-  color: var(--age); background: color-mix(in srgb, var(--age) 9%, transparent); border-color: color-mix(in srgb, var(--age) 40%, var(--border)); }
-.fb-age:hover:not(:disabled) { background: color-mix(in srgb, var(--age) 16%, transparent); border-color: var(--age); }
+#fb-search-text strong { font-size: 16px; font-weight: 600; line-height: 1.35; }
+.fb-search-count { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fb-search-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#fb-longer, #fb-stop { min-height: 42px; font-weight: 600; color: var(--action); border-color: color-mix(in srgb, var(--action) 45%, var(--border));
+  background: color-mix(in srgb, var(--action) 10%, var(--panel)); }
+#fb-longer { --action: var(--accent); }
+#fb-stop { --action: var(--danger); min-width: 84px; }
+#fb-longer:hover:not(:disabled), #fb-stop:hover { background: color-mix(in srgb, var(--action) 18%, var(--panel)); }
+.fb-age { --age: var(--accent); display: grid; grid-template-columns: auto auto; align-items: center; justify-content: center;
+  gap: 2px 6px; min-height: 44px; padding: 5px 10px; font-weight: 600; color: var(--link);
+  background: color-mix(in srgb, var(--link) 7%, var(--panel)); border-color: color-mix(in srgb, var(--link) 55%, var(--border)); }
+.fb-age:hover:not(:disabled), .fb-age:focus-visible { background: color-mix(in srgb, var(--link) 15%, var(--panel)); border-color: var(--link); }
+.fb-age:active { box-shadow: inset 0 0 0 1px var(--link); }
+.fb-age svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.fb-age span { grid-column: 1 / -1; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--age); white-space: nowrap; }
+.fb-age span::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 5px; background: currentColor; border-radius: 50%; }
 .fb-age[data-age="old"] { --age: var(--warn); }
 .fb-age[data-age="stale"] { --age: var(--danger); }
-.fb-age svg { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.fb-search-time { grid-column: 1 / -1; height: 3px; border-radius: 3px; overflow: hidden; background: var(--border); }
+.fb-search-time::before { content: ''; display: block; height: 100%; background: var(--accent); transform-origin: left; animation: fb-time var(--duration) linear; }
+@keyframes fb-time { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@media (prefers-reduced-motion: reduce) { .fb-search-time { display: none; } }
+@media (max-width: 680px) {
+  .fb-search-bar.fb-has-help { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 8px; }
+  .fb-search-heading { padding-right: 32px; }
+  .fb-search-actions { gap: 6px; }
+  #fb-longer { padding: 6px 9px; }
+}
 .fb-roles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 12px 0; }
 .fb-role { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
   /* Label, rule, damage and balance share rows across the cards, so a short rule doesn't lift its card's numbers. */
@@ -3918,7 +3950,7 @@ body.fb-noscroll { overflow: hidden; }
 /* Section help: the shared help button pinned top-right. */
 .fb-has-help { position: relative; }
 .fb-fold.fb-has-help > summary { position: relative; padding-right: 46px; }
-.fb-setup-card.fb-has-help, .fb-search-bar.fb-has-help { padding-right: 46px; }
+@media (min-width: 681px) { .fb-search-bar.fb-has-help { padding-right: 46px; } }
 .fb-has-help .section-help { position: absolute; top: 4px; right: 5px; }
 .fb-search-bar .section-help { top: 8px; right: 8px; }
 .fb-has-help .section-help-content { cursor: default; }
@@ -4215,8 +4247,7 @@ html[data-theme="light"] .view[data-view="fighting-build"] { --sk-orange: #c2410
   .fb-fold > summary { padding: 10px; }
   .fb-fold-detail { display: none; }
   .fb-fold-body { padding: 0 8px 10px; }
-  .fb-setup { grid-template-columns: 1fr; }
-  .fb-setup-fields input[type="number"] { width: 96px; }
+  .fb-setup-card { padding: 0 12px; }
   /* The pinned line holds two centred rows: the battle, then one strip that
      scrolls sideways, active constraints first. Safe centring keeps an
      overflowing strip's start reachable. */
@@ -4231,20 +4262,20 @@ html[data-theme="light"] .view[data-view="fighting-build"] { --sk-orange: #c2410
   .fb-pinned .fb-pin-go[data-fb-go="battle"] { white-space: normal; text-wrap: balance; text-align: center; max-width: 100%; }
 }
 
-/* Employee Training */
-.tr-experiment { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
-.tr-experiment summary, .tr-breakdown > summary {
+/* Experimental notices and Employee Training breakdowns */
+.experiment-notice { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+.experiment-notice summary, .tr-breakdown > summary {
   display: flex; align-items: center; cursor: pointer; list-style: none;
 }
-.tr-experiment summary::-webkit-details-marker, .tr-breakdown > summary::-webkit-details-marker { display: none; }
-.tr-experiment summary { width: fit-content; color: var(--warn); min-height: 32px; font-weight: 600; gap: 8px; }
-.tr-experiment summary::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.tr-experiment p { margin: 0; padding: 2px 0 8px; line-height: 1.5; }
-.tr-experiment summary::after, .tr-breakdown > summary::after {
+.experiment-notice summary::-webkit-details-marker, .tr-breakdown > summary::-webkit-details-marker { display: none; }
+.experiment-notice summary { width: fit-content; color: var(--warn); min-height: 32px; font-weight: 600; gap: 8px; }
+.experiment-notice summary::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.experiment-notice p { margin: 0; padding: 2px 0 8px; line-height: 1.5; }
+.experiment-notice summary::after, .tr-breakdown > summary::after {
   content: ''; flex: none; width: 7px; height: 7px; margin: -3px 4px 0 2px;
   border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
 }
-.tr-experiment[open] summary::after, .tr-breakdown[open] > summary::after { transform: rotate(225deg); margin-top: 4px; }
+.experiment-notice[open] summary::after, .tr-breakdown[open] > summary::after { transform: rotate(225deg); margin-top: 4px; }
 .trq-nav {
   position: relative; display: flex; gap: clamp(12px, 2vw, 30px); align-items: center;
   border-bottom: 1px solid var(--border-strong); margin-bottom: 14px;

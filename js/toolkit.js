@@ -153,6 +153,13 @@ const ToolkitShell = (() => {
     $side.classList.add('pinned');
     $side.style.marginBottom = `${margin + before - after}px`;
   }).observe($sentinel);
+  // What a tool pins itself goes under the pinned card, so its height is there
+  // for the stylesheet: 0 while the card is hidden, and before it is first
+  // pinned the height it will have.
+  new ResizeObserver(() => {
+    const height = $side.classList.contains('pinned') ? $side.getBoundingClientRect().height : pinnedHeight();
+    document.documentElement.style.setProperty('--pinned-switch', `${height}px`);
+  }).observe($side, { box: 'border-box' });
 
   /* ── URLs ───────────────────────────────────────────────
    *  Each tool keeps its own URL (#advisor?u=<name>), which the router hands

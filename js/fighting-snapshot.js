@@ -112,6 +112,18 @@ const FightingSnapshot = (() => {
   // A unit without a type is Paramilitary, as is a player in no unit.
   const unitTypeOf = (unit) => unit?.type || 'paramilitary';
 
+  // Classify the gear at capture time. A saved search can outlive the
+  // effect, and a scheduled debuff can already have an end during a buff.
+  function pillEffect(buffs, items, at) {
+    for (const phase of ['buff', 'debuff']) {
+      if (!(Date.parse(buffs?.[phase + 'EndAt']) > Date.parse(at))) continue;
+      const codes = buffs[phase + 'Codes'];
+      const code = Array.isArray(codes) && codes.find(c => items[c]?.buffHours > 0);
+      if (code) return { phase, code };
+    }
+    return null;
+  }
+
   function profileOf(u, skillNames, equipped, unit) {
     const perSkill = (field) => Object.fromEntries(skillNames.map(k => [k, u.skills?.[k]?.[field] || 0]));
     return {
@@ -256,7 +268,10 @@ const FightingSnapshot = (() => {
         profile: iso(raw.profile.fetchedAt), gameConfig: iso(raw.gameConfig.fetchedAt),
         countries: iso(raw.countries.fetchedAt), companies: iso(raw.companies?.fetchedAt),
       },
-      profile: profileOf(raw.profile.data, Object.keys(config.skills), raw.equipped, raw.unit),
+      profile: {
+        ...profileOf(raw.profile.data, Object.keys(config.skills), raw.equipped, raw.unit),
+        pillEffect: pillEffect(raw.profile.data.buffs, config.items, raw.equipped?.fetchedAt ?? raw.profile.fetchedAt),
+      },
       config,
       countries,
       prices,

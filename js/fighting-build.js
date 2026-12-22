@@ -68,7 +68,8 @@ const FightingBuildTool = (() => {
   let shopOwnGear = false;  // whether the selected build's gear is already owned
   let renaming = null;      // id of the saved snapshot whose name is being edited
   let pendingShare = null;  // a shared build from the URL, waiting for a player to be loaded
-  let manual = null;        // the player's hand-entered strategy, as applied (fighting-compare.js)
+  let manual = null;
+  let imported = false;  // follows settings until the player applies an edit
   let edit = null;          // the editor's working copy of it, not yet applied
   let compare = { a: 'manual', b: 'selected' };   // the two builds the comparison shows
   let token = 0;
@@ -82,7 +83,7 @@ const FightingBuildTool = (() => {
     catch { return {}; }
   }
   function writeManual() {
-    try { localStorage.setItem(MANUAL_KEY, JSON.stringify({ ...readManualStore(), [market.profile.userId]: manual })); } catch {}
+    try { localStorage.setItem(MANUAL_KEY, JSON.stringify({ ...readManualStore(), [market.profile.userId]: imported ? undefined : manual })); } catch {}
   }
 
   // The snapshot a run uses: market prices, the session's settings, and
@@ -216,6 +217,7 @@ const FightingBuildTool = (() => {
   const when = (iso) => iso ? new Date(iso).toLocaleString() : '—';
   // Gear priced by hand in Your build: rolls nobody has sold recently. A
   // search result's summary lists no prices, and never has hand prices.
+  const estimatedGear = result => result.prices?.some(p => p.source === 'nearest');
   const handPriced = (result) => (result.prices || []).filter(p => p.role === 'equipment' && p.source === 'manual' && p.value != null).length;
   const handTag = (n) => n ? `<span class="fb-tag fb-tag-own" title="Gear with no recent sales, priced at what you entered">${
     n} hand-entered price${n === 1 ? '' : 's'}</span>` : '';
@@ -225,8 +227,9 @@ const FightingBuildTool = (() => {
     c.result.stale ? '<span class="fb-tag fb-tag-warn">stale prices</span>' : '',
     c.overBudget ? '<span class="fb-tag fb-tag-warn">over budget</span>' : '',
     c.entry ? `<span class="fb-tag">${c.entry.manual ? 'saved manual build' : 'saved snapshot'}</span>` : '',
-    c.manual ? '<span class="fb-tag">your build, entered by hand</span>' : '',
+    c.manual ? '<span class="fb-tag">your build</span>' : '',
     handTag(handPriced(c.result)),
+    estimatedGear(c.result) ? '<span class="fb-tag fb-tag-warn">estimated from similar rolls</span>' : '',
   ].join(' ');
 
   // --- Collapsible sections ---
@@ -267,7 +270,7 @@ const FightingBuildTool = (() => {
     d.classList.remove('fb-flash');
     void d.offsetWidth;   // restart the highlight when it's already running
     d.classList.add('fb-flash');
-    if (scroll) d.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (scroll) scrollClear(d);
   }
   $out.addEventListener('toggle', e => {
     const id = e.target.dataset?.fbFold;
@@ -350,15 +353,21 @@ const FightingBuildTool = (() => {
   }
 
   // The two questions answered before each search, the battle and the
-  // money, as cards at the top. Drawn once a load, so typing and tabbing
+  // money, as editable summaries. Drawn once a load, so typing and tabbing
   // through them never loses focus.
   function renderSetup() {
     const s = st();
     const choice = unitChoiceOf(FightingSnapshot.withSettings(market, settings));
     const own = market.profile.unitType;
     document.getElementById('fb-setup').innerHTML = `
-      <section class="fb-setup-card fb-has-help" data-fb-card="battle">
-        <h3 class="fb-setup-title">The battle</h3>${helpHtml('The battle', `Applied alike to every build. The unit type starts
+      <details class="fb-setup-card fb-has-help" data-fb-card="battle">
+        <summary>
+          <span class="fb-setup-title">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3l5 1 11 12-3 3L4 8zM14 20l6-6m-2 4 4 4M14 8l4-4 4-1-1 5-4 4M4 14l6 6m-4-2-4 4m5-9 2-2m2 3-2 2"/></svg>
+            The battle
+          </span>
+          <span id="fb-battle-summary" class="fb-setup-summary"></span>
+          ${helpHtml('The battle', `Applied alike to every build. The unit type starts
           at your unit's, and rank damage at your profile's military rank (${fmt(market.profile.rankDamagePct, 1)}%); change
           either to plan for another. Picking your unit's type again, or clearing rank damage, goes back to yours.<br><br>
           <b>Battle-damage bonus</b> is everything your side gets in a battle, rank aside: patriotic 20%, country order 10%,
@@ -371,7 +380,8 @@ const FightingBuildTool = (() => {
           country get half, but at least the value of 1 production point per 1,000 damage. A contract pays for at most
           30M damage.<br><br>
           MU help is your own estimate and adds health only above zero.`)}
-        <div class="fb-setup-fields fb-setup-grid">
+        </summary>
+        <div class="fb-setup-fields">
           <label class="fb-unit-type">Unit type<select id="fb-unit-type">${UNIT_CHOICES.map(([value, label]) =>
             `<option value="${value}" ${value === choice ? 'selected' : ''}>${label}${value === own ? ' (your unit)' : ''}</option>`).join('')}</select></label>
           <label>Rank damage %<input id="fb-rank-damage" type="number" min="0" step="1"
@@ -381,39 +391,61 @@ const FightingBuildTool = (() => {
           <label>Bounty / 1k damage<input id="fb-bounty" type="number" min="0" step="0.01" value="${s.bountyPer1000}"></label>
           <label>MU help, health / day<input id="fb-mu-help" type="number" min="0" step="1" value="${s.muHelpHealthPerDay}"></label>
         </div>
-      </section>
-      <section class="fb-setup-card fb-has-help" data-fb-card="money">
-        <h3 class="fb-setup-title">Your money</h3>${helpHtml('Your money', `These decide the picks. Saver: the most damage
+      </details>
+      <details class="fb-setup-card fb-has-help" data-fb-card="money">
+        <summary>
+          <span class="fb-setup-title">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 8V5H5a2 2 0 0 0 0 4h16v11H5a2 2 0 0 1-2-2V7m18 6h-5a1.5 1.5 0 0 0 0 3h5"/></svg>
+            Your money
+          </span>
+          <span id="fb-money-summary" class="fb-setup-summary"></span>
+          ${helpHtml('Your money', `These decide the picks. Saver: the most damage
           while still saving the target each day. Self-funding: the most damage without losing money. Full spender: the most
           damage within the loss allowance; moderate spender within half of it. Pills choose which builds are searched. With
           same gear, a pilled build keeps its gear through the debuff. Stale-priced builds rest on old prices and are left
           out of the picks unless included.`)}
+        </summary>
         <div class="fb-setup-fields">
           <label>Savings target / day<input id="fb-savings" type="number" step="10" value="${s.savingsTarget}"></label>
           <label>Loss allowance / day<input id="fb-loss" type="number" min="0" step="10" value="${s.lossAllowance}"></label>
-          <label>Pills<select id="fb-pill-mode">
-            <option value="both" ${s.pillMode === 'both' ? 'selected' : ''}>Compare both</option>
-            <option value="unpilled" ${s.pillMode === 'unpilled' ? 'selected' : ''}>Unpilled only</option>
-            <option value="pilled" ${s.pillMode === 'pilled' ? 'selected' : ''}>Pilled only</option></select></label>
+          <fieldset class="fb-pill-options"><legend>Pills</legend>
+            ${[['both', 'Both'], ['unpilled', 'Unpilled'], ['pilled', 'Pilled']].map(([value, label]) =>
+              `<label><input type="radio" name="fb-pill-mode" id="fb-pill-${value}" value="${value}"
+                ${s.pillMode === value ? 'checked' : ''}><span>${label}</span></label>`).join('')}
+          </fieldset>
         </div>
         <div class="fb-controls">
           <label class="fb-toggle"><input id="fb-same-gear" type="checkbox" ${s.sameGearBothPhases ? 'checked' : ''}> Same gear in both pill phases</label>
           <label class="fb-toggle"><input id="fb-include-stale" type="checkbox" ${s.includeStale ? 'checked' : ''}> Include stale-priced builds in picks</label>
         </div>
-      </section>
+      </details>
       <div id="fb-active" class="fb-note fb-setup-active"></div>`;
     renderSetupSummary();
-    // Once the cards scroll away, a one-line summary pins in their place.
+    // Once the cards scroll away under the tool switcher, a one-line summary
+    // pins in their place.
+    const top = pinTop();
     pinObserver?.disconnect();
     pinObserver = new IntersectionObserver(([e]) => {
-      const pinned = !e.isIntersecting && e.boundingClientRect.top < 0;
+      const pinned = !e.isIntersecting && e.boundingClientRect.top < top;
       const el = document.getElementById('fb-pinned');
       el?.classList.toggle('fb-shown', pinned);
       if (el) el.inert = !pinned;
-    });
+    }, { rootMargin: `${-top}px 0px 0px` });
     pinObserver.observe(document.getElementById('fb-setup'));
   }
   let pinObserver = null;
+  // Where the pinned line sticks: the bottom of the pinned tool switcher.
+  const pinTop = () => parseFloat(getComputedStyle($out.querySelector('.fb-pin')).top) || 0;
+  // Scrolls to an element, clear of the pinned line, which shows once the
+  // cards scroll away; re-aimed when the scroll ends, as content loading in on
+  // the way shifts it.
+  function scrollClear(el) {
+    const line = document.getElementById('fb-pinned');
+    const gap = () => el.getBoundingClientRect().top - (line ? pinTop() + line.offsetHeight : 0) - 8;
+    if (Math.abs(gap()) <= 2) return;
+    window.addEventListener('scrollend', () => { if (Math.abs(gap()) > 2) window.scrollBy(0, gap()); }, { once: true });
+    window.scrollTo({ top: scrollY + gap(), behavior: 'smooth' });
+  }
 
   // A summary chip; the title, when given, holds the detail the chip leaves out.
   const pinChip = (html, title = '') =>
@@ -456,6 +488,18 @@ const FightingBuildTool = (() => {
     // On a small phone the battle chip wraps: only after a dot, never inside a figure.
     const planned = FightingSnapshot.withSettings(market, settings);
     const unitType = FightingCore.unitTypeOf(planned);
+    const unit = FightingCore.UNIT_TYPES[unitType].label + (s.underContract ? ' under contract' : '');
+    const rank = s.rankDamagePct ?? market.profile.rankDamagePct;
+    const bonus = +(FightingCore.battleBonusOf(planned) * 100).toFixed(1);
+    document.getElementById('fb-battle-summary').innerHTML = `
+      ${unit}${unitType === market.profile.unitType ? ' (yours)' : ''} · <b>+${bonus}% battle</b> · +${rank}% rank<br>
+      ${coins(s.bountyPer1000, s.bountyPer1000 ? 3 : 0)} / 1k damage · ${s.muHelpHealthPerDay} HP / day from MU`;
+    const unpilled = s.pillMode === 'unpilled';
+    document.getElementById('fb-same-gear').disabled = unpilled;
+    document.getElementById('fb-money-summary').innerHTML = `
+      <b class="fb-num fb-pos">Save ${coins(s.savingsTarget, 0)}</b> · <b class="fb-num fb-neg">Lose up to ${coins(s.lossAllowance, 0)}</b> per day<br>
+      ${s.pillMode === 'both' ? 'Compare both pill modes' : unpilled ? 'Unpilled only' : 'Pilled only'}${!unpilled && s.sameGearBothPhases ? ' · Same gear' : ''}
+      · ${s.includeStale ? 'Stale prices included' : 'Fresh prices only'}`;
     const battle = [`<span>Battle</span>&nbsp;rank&nbsp;${fmt(s.rankDamagePct ?? market.profile.rankDamagePct, 1)}%`,
       `bonus&nbsp;${fmt(FightingCore.battleBonusOf(planned) * 100, 0)}%${unitType === 'paramilitary' ? ''
         : `&nbsp;(${FightingCore.UNIT_TYPES[unitType].label.replace(' ', '&nbsp;')})`}`, `bounty&nbsp;${coins(s.bountyPer1000, 3)}/1k`, `MU&nbsp;${s.muHelpHealthPerDay}`].join('&nbsp;· ');
@@ -463,7 +507,7 @@ const FightingBuildTool = (() => {
       ${goChip(battle, 'battle')}
       <div class="fb-pin-strip">
         ${goChip(`<span>Save ≥</span> ${coins(s.savingsTarget, 0)} <span>· lose ≤</span> ${coins(s.lossAllowance, 0)}`, 'money')}
-        ${goChip(pills, 'money', { focus: 'fb-pill-mode', title: pillsTitle })}
+        ${goChip(pills, 'money', { focus: `fb-pill-${s.pillMode}`, title: pillsTitle })}
         <span class="fb-pin-rest">${active}</span>
       </div>`;
   }
@@ -737,11 +781,13 @@ const FightingBuildTool = (() => {
     const known = Number.isFinite(age);
     const fmt = (ms) => ms < 60_000 ? 'under a minute' : formatDuration(ms);
     el.dataset.age = known ? ['fresh', 'old', 'stale'][AGE_BANDS.filter(b => age >= b).length] : 'stale';
-    el.querySelector('span').textContent = known ? `${age < 60_000 ? '<1m' : formatDuration(age).split(' ')[0]} old` : 'age unknown';
+    const freshness = { fresh: 'Fresh', old: 'Aging', stale: 'Stale' }[el.dataset.age];
+    el.querySelector('span').textContent = known
+      ? `${freshness} · ${age < 60_000 ? '<1m' : formatDuration(age).split(' ')[0]} old` : 'Age unknown';
     el.title = known
       ? `Loaded ${fmt(age)} ago${prices < age - 60_000 ? `, prices refreshed ${fmt(prices)} ago` : ''}. Click to refresh profile, companies, employees and market data, and restart the search.`
       : 'Loaded at an unknown time. Click to refresh profile, companies, employees and market data, and restart the search.';
-    el.setAttribute('aria-label', el.title);
+    el.setAttribute('aria-label', `Refresh data. ${known ? freshness + '. ' : ''}${el.title}`);
     // Tick as the age crosses each minute, so the label never lags.
     dataAgeTimer = setTimeout(renderDataAge, known ? 60_000 - age % 60_000 + 50 : 60_000);
   }
@@ -767,6 +813,8 @@ const FightingBuildTool = (() => {
     const saved = stored.run;
     const who = saved.snapshot?.profile?.username;
     if (username && who?.toLowerCase() !== username.toLowerCase()) return false;
+    // Older searches didn't record which phase the equipment came from.
+    if (username && saved.market?.profile?.pillEffect === undefined) return false;
     const r = { id: saved.id, snapshot: saved.snapshot, result: null, running: false,
       stop: false };
     restoreSteps.reset();
@@ -800,9 +848,7 @@ const FightingBuildTool = (() => {
     restoreSteps.setStep(3, 'active');
     market = saved.market; settings = saved.settings;
     $username.value = saved.snapshot.profile.username;
-    const draft = readManualStore()[market.profile.userId];
-    manual = draft ? FightingCompare.cleanStrategy(market, draft) : FightingCompare.profileDraft(market);
-    edit = toEdit(manual);
+    loadManual(currentSnapshot());
     run = r;
     selectedId = null;
     $hint.classList.add('hidden');
@@ -846,8 +892,8 @@ const FightingBuildTool = (() => {
     const el = document.getElementById('fb-search');
     if (!el) return;
     const m = evaluatedSoFar(), done = run.result?.metadata;
-    const label = run.initializing ? 'Preparing search…' : run.running ? run.replay ? 'Replaying…' : 'Searching…' : 'Search finished';
-    const count = m ? `${fmtNum(m.evaluated)} builds, depth ${m.depth}` : '';
+    const label = run.initializing ? 'Preparing search…' : run.running ? run.replay ? 'Replaying…' : 'Searching…' : run.stop ? 'Search stopped' : 'Search finished';
+    const count = m ? `${fmtNum(m.evaluated)} builds · Depth ${m.depth}` : '';
     renderDetails(done);
     if (run.replay) renderReplay();
     // The results wait for the search: dimmed while it runs, then drawn once.
@@ -863,20 +909,24 @@ const FightingBuildTool = (() => {
     el.innerHTML = `
       <div class="fb-search-bar fb-has-help">${helpHtml('The search', `Each search starts from its own seed on up to four spare cores and
         keeps the best builds found, in about 15 seconds. Search longer runs about two minutes more; Stop keeps every completed
-        round. The clock shows how old your data is: tap it to update your profile, company bonuses and market prices, then
-        start a new search.`)}
+        round. Refresh data reloads your profile, companies, employees and prices and starts
+        a new search. Data turns amber after 15 minutes and red after an hour.`)}
         <div class="fb-search-heading">
-          ${run.running ? '<span class="fb-spinner" aria-hidden="true"></span>' : ''}
+          ${run.running || run.initializing ? '<span class="fb-spinner" aria-hidden="true"></span>'
+            : `<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/>
+                <path d="${run.stop ? 'M9 9h6v6H9z' : 'M8 12l3 3 5-6'}"/></svg>`}
           <span id="fb-search-text" role="status"><strong>${label}</strong><span class="fb-search-count">${count}</span></span>
         </div>
-        <div class="fb-refresh-info">
-          <div class="fb-refresh-row">
-            <button id="fb-age" class="fb-age"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.3 1.5"/></svg><span></span></button>
-            <span class="fb-refresh-hint">Tap to refresh all data</span>
-          </div>
+        <div class="fb-search-actions">
+          <button type="button" id="fb-age" class="fb-age">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1.6 6"/></svg>
+            Refresh data<span></span>
+          </button>
+          ${run.running ? '<button id="fb-stop">Stop</button>'
+            : run.replay ? '' : `<button id="fb-longer" ${run.initializing ? 'disabled' : ''}>Search longer · ~2 min</button>`}
         </div>
-        ${run.running ? '<button id="fb-stop" class="secondary">Stop</button>'
-          : run.replay ? '' : `<button id="fb-longer" class="secondary" ${run.initializing ? 'disabled' : ''}>Search longer (~2 min)</button>`}
+        ${run.running && Number.isFinite(run.driveMs)
+          ? `<div class="fb-search-time" aria-hidden="true" style="--duration:${run.driveMs}ms"></div>` : ''}
       </div>
       ${run.running ? `<p class="fb-note">${run.result ? 'The builds below are from before this search; they update when it finishes.'
         : run.replay ? 'The builds appear when the replay finishes.' : 'The builds appear when the search finishes, in about 15 seconds.'}</p>` : ''}`;
@@ -940,7 +990,7 @@ const FightingBuildTool = (() => {
       replay = { ...FightingReplay.read(await f.text()), started: false };
       setStatus('');
       renderReplay();
-      $replay.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      scrollClear($replay);
     } catch (err) {
       setStatus(err.message, true);
     }
@@ -1014,9 +1064,7 @@ const FightingBuildTool = (() => {
     setStatus('');
     replay.started = true;
     market = file.snapshot; settings = {};
-    const draft = readManualStore()[market.profile.userId];
-    manual = draft ? FightingCompare.cleanStrategy(market, draft) : FightingCompare.profileDraft(market);
-    edit = toEdit(manual);
+    loadManual(currentSnapshot());
     selectedId = null;
     $hint.classList.add('hidden');
     const r = run = { id: null, replay: file, snapshot: file.snapshot, result: null, running: false, stop: false };
@@ -1461,7 +1509,7 @@ const FightingBuildTool = (() => {
     tip.fbFor = c;
     const f = c.result.figures;
     tip.innerHTML = `${c.entry ? `<strong>${escapeHtml(c.entry.name || 'Saved build')}</strong> (saved, at today's prices)<br>`
-      : c.manual ? '<strong>Your build</strong> (entered by hand)<br>' : ''}<strong>${dmg(f.dailyDamage)}</strong> damage/day${c.result.pilled ? ` · ${PILL_ICON}pilled` : ''}<br>
+      : c.manual ? '<strong>Your build</strong><br>' : ''}<strong>${dmg(f.dailyDamage)}</strong> damage/day${c.result.pilled ? ` · ${PILL_ICON}pilled` : ''}<br>
       ${f.dailyBalance >= 0 ? `earns ${coins(f.dailyBalance)}` : `loses ${coins(-f.dailyBalance)}`} a day<br>
       gear to buy up front ${coins(f.equipmentPurchasePrice, 0)}${c.overBudget ? ' (over budget)' : ''}<br>
       fighting cost ${coins(f.dailyFightingCost)} · ${coins(f.costPer1000Damage, 3)}/1,000 damage`;
@@ -1469,8 +1517,7 @@ const FightingBuildTool = (() => {
 
   // --- Saved builds on the chart ---
   // Every saved build is valued like the frontier's, at the current run's
-  // profile, settings and market prices. A gear roll with no recent sales
-  // has no price, so the build's figures are incomplete and say which.
+  // profile, settings and market prices, including closest-roll estimates.
   let savedCache = { snapshot: null, byId: new Map() };
   const overBudget = (result) => {
     const budget = run.snapshot.settings.equipmentBudget, price = result.figures.equipmentPurchasePrice;
@@ -1716,7 +1763,7 @@ const FightingBuildTool = (() => {
     const samples = result.equipment.find(e => e.slot === u.slot && e.code === u.code && FightingCore.sameStats(e.stats, u.stats))?.samples ?? 0;
     const detail = `Estimate from recent full-condition sales, not a live listing. ${BASIS_LABEL[p.taxBasis] || 'unknown basis'}, ${
       p.source || 'no source'}; fetched ${when(p.fetchedAt)}, last trade ${when(p.tradeDate)}${p.stale ? ' (stale)' : ''}.`;
-    const chip = `${fmtNum(samples)} sale${samples === 1 ? '' : 's'}${p.tradeDate ? ` · ${ago(p.tradeDate)}` : ''}`;
+    const chip = `${p.source === 'nearest' ? 'Similar roll · ' : ''}${fmtNum(samples)} sale${samples === 1 ? '' : 's'}${p.tradeDate ? ` · ${ago(p.tradeDate)}` : ''}`;
     return `<span class="fb-tag fb-shop-src${p.stale ? ' fb-tag-warn' : ''}" title="${escapeHtml(detail)}">${chip}</span>`;
   }
   // Rows in the order of Your build: gear by slot, then food, ammunition and
@@ -1967,7 +2014,7 @@ const FightingBuildTool = (() => {
       ${fold('shop', 'Shopping list', shopOverview(result, shop), shopping, { help: `Daily figures average wear out; here each
         worn-out item is a whole one bought. Period sets how many days to buy for; Already own leaves out the first set of
         gear. Gear prices are estimates from recent sales (hover the chip, or tap the row on a phone, for its source); a roll
-        with no recent sales uses the price you enter in Your build.` })}
+        without an exact sale uses your price or the closest sold roll of the same item.` })}
       ${fold('ledger', 'Daily ledger', { head: `${money(f.dailyBalance)} ${unit('/day')}`,
         detail: `income ${coins(income)} − fighting cost ${coins(f.dailyFightingCost)}` }, ledger,
         { help: `Enabled income minus daily fighting cost. Untick a stream to leave it out (the search reruns).<br><br>
@@ -2022,12 +2069,20 @@ const FightingBuildTool = (() => {
   // Gear slots are buttons showing what's in them; each opens the picker.
   // Food, ammunition and the pill are rows of tiles to tap.
   const optionsFor = (slot) => FightingCompare.manualOptions(market).slots[slot];
-  const rollPrice = (item, e) => item?.rolls.find(r => FightingCore.sameStats(r.stats, e.stats))?.price ?? null;
+  function editorSale(e) {
+    const sale = FightingCompare.closestSale(market, e);
+    if (!sale) return null;
+    return { stats: sale.stats, exact: FightingCore.sameStats(sale.stats, e.stats),
+      price: FightingCore.buyCost(market, { ...sale, value: sale.price }) };
+  }
   function slotButton(phase, slot) {
     const e = loadoutOf(phase).equipment[slot];
     const item = e && optionsFor(slot).find(i => i.code === e.code);
-    const sold = item ? item.rolls.some(r => FightingCore.sameStats(r.stats, e.stats)) : false;
-    const price = !item ? '' : sold ? coins(rollPrice(item, e)) : e.price != null ? `${coins(e.price)} <span class="fb-tag fb-tag-own">your price</span>` : '<span class="fb-tag fb-tag-warn" title="No recent sales of this roll: enter what you\'d pay, or the build can\'t be valued">no price</span>';
+    const sale = item && editorSale(e);
+    const price = !item ? '' : sale?.exact ? coins(sale.price)
+      : e.price != null ? `${coins(e.price)} <span class="fb-tag fb-tag-own">your price</span>`
+      : sale ? `≈${coins(sale.price)} <span class="fb-tag">similar roll</span>`
+      : '<span class="fb-tag fb-tag-warn">no price</span>';
     const gear = e && { ...e, slot, rarity: item?.rarity };
     const body = gear ? gearBeside(gear, `${statSpans(e.stats)}${price ? `<span class="fb-detail">${price}</span>` : ''}`)
       : `<span class="fb-slot fb-slot-empty"><img src="${emptySlotImage(slot)}" alt="" loading="lazy"></span>
@@ -2082,6 +2137,16 @@ const FightingBuildTool = (() => {
   }
 
   const editPoints = () => Object.values(edit.skills).reduce((t, l) => t + SkillRules.costToReachLevel(+l || 0), 0);
+  function importNote() {
+    if (!market.profile.equipped) return 'Equipped gear was unavailable at import.';
+    if (!manual.pill) return 'Current gear and ammo. Food is suggested within your daily loss allowance.';
+    const debuffed = market.profile.pillEffect?.phase === 'debuff';
+    if (settings.sameGearBothPhases ?? market.settings.sameGearBothPhases) return 'Both phases use your equipped gear. Food is suggested.';
+    if (debuffed) return 'Debuffed at import. Your equipped gear and ammo are in the debuff phase. '
+      + 'Buff gear is estimated at the same rarity or higher. Buff ammo and food are suggested.';
+    return 'Your equipped gear and ammo are in the buff phase. Debuff gear is capped at each equipped item’s rarity. Food is suggested for both phases.';
+  }
+
   function renderManual() {
     const el = document.getElementById('fb-manual');
     if (!el || !manual) return;
@@ -2095,6 +2160,7 @@ const FightingBuildTool = (() => {
       ${edit.debuff ? loadoutHtml('debuff', o) : ''}`;
     const pills = `<div class="fb-pick-label">Pill</div>${tileChoices('pill', '', o.pills, edit.pill, 'No pill')}`;
     const body = `
+      ${imported ? `<p class="fb-note">${importNote()}</p>` : ''}
       <h4 class="fb-manual-phase">Skills <span id="fb-manual-points" class="fb-detail"></span></h4>
       ${skillEditorHtml(o)}
       ${pills}
@@ -2109,7 +2175,7 @@ const FightingBuildTool = (() => {
       <div id="fb-manual-summary"></div>`;
     el.innerHTML = fold('manual', 'Your build', {}, body, { help: `The skills and gear you fight with, or any build you want
       to try. It starts from your current skill levels and the gear and ammunition you have equipped. Tap a skill's segments to
-      set its level, and a gear slot to choose its item and stats; a roll with no recent sales needs the price you'd pay.
+      set its level, and a gear slot to choose its item and stats. Without an exact sale, we use the closest sold roll of the same item unless you enter a price.
       Apply changes to value it like the search's builds, at the same
       settings and prices; it is then plotted on the chart as "Your build" and kept in this browser.` });
     renderEditState();
@@ -2146,8 +2212,10 @@ const FightingBuildTool = (() => {
     if (!c) return setFoldSummary('manual', { head: dirty });
     const f = c.result.figures;
     if (missing) return setFoldSummary('manual', { head: `no price for ${escapeHtml(missing)}`, detail: ['incomplete', dirty].filter(Boolean).join(' · ') });
-    setFoldSummary('manual', { head: dirty || `${money(f.dailyBalance)} ${unit('/day')}`, detail: [
+    setFoldSummary('manual', { head: dirty || `${estimatedGear(c.result) ? '≈' : ''}${money(f.dailyBalance)} ${unit('/day')}`, detail: [
       dirty ? net(f.dailyBalance) : '', `${dmg(f.dailyDamage)} damage/day`, `gear ${coins(f.equipmentPurchasePrice, 0)}`,
+      estimatedGear(c.result) ? 'estimated from similar rolls' : '',
+      imported && manual.pill && market.profile.pillEffect?.phase === 'debuff' ? 'wearing debuff gear' : '',
       c.result.pilled ? `${PILL_ICON}pilled` : '', hand ? `${hand} hand-entered price${hand === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ') });
   }
 
@@ -2160,6 +2228,7 @@ const FightingBuildTool = (() => {
     const tile = (label, value) => `<div class="fb-tile"><div class="fb-tile-label">${label}</div><div class="fb-tile-value">${value}</div></div>`;
     el.innerHTML = `
       <p class="fb-note">As applied: ${sp.spent} of ${sp.budget} ordinary skill points ${flags(c)}</p>
+      ${imported && f.dailyBalance != null && f.dailyBalance < -run.snapshot.settings.lossAllowance ? '<p class="fb-note">No setup found within your daily loss allowance. Showing the smallest loss found.</p>' : ''}
       ${c.result.issues.length ? `<div class="status error">${c.result.issues.map(escapeHtml).join('<br>')}</div>` : ''}
       <div class="fb-tiles">
         ${tile('Daily damage', dmg(f.dailyDamage))}
@@ -2176,8 +2245,9 @@ const FightingBuildTool = (() => {
 
   // Applying values the edited build: its point, the selection and the
   // comparison follow.
-  function applyManual() {
-    manual = editedStrategy();
+  function applyManual(reset = false) {
+    imported = reset;
+    manual = reset ? FightingCompare.importBuild(currentSnapshot()) : editedStrategy();
     edit = toEdit(manual);
     writeManual();
     renderManual();
@@ -2246,8 +2316,7 @@ const FightingBuildTool = (() => {
   // A dialog over the page (a sheet from the bottom on a phone). First the
   // slot's items, cheapest-first rarity order, each with its stat ranges and
   // cheapest recent sale; then the item's stats, set with a slider or typed,
-  // or taken from a roll sold recently. A roll nobody has sold recently has
-  // no market price, so it asks what you'd pay for it.
+  // or taken from a roll sold recently.
   let picker = null;   // { phase, slot, step: 'item' | 'roll' }
   const pickedGear = () => loadoutOf(picker.phase).equipment[picker.slot];
   const pickedItem = () => { const e = pickedGear(); return e && optionsFor(picker.slot).find(i => i.code === e.code); };
@@ -2317,24 +2386,20 @@ const FightingBuildTool = (() => {
       : '<p class="fb-note">None in the market data.</p>';
   }
 
-  // The price the build uses: a recent sale of exactly these stats, else
-  // what you'd pay. Redrawn only when that changes, so typing keeps focus.
+  // Leave the input in place while the player types a price.
   function renderPickerPrice(force = false) {
     const el = document.getElementById('fb-picker-price');
     if (!el) return;
-    const e = pickedGear(), item = pickedItem();
-    const sold = item.rolls.find(r => FightingCore.sameStats(r.stats, e.stats));
-    const state = sold ? `sold:${sold.price}` : 'own';
+    const e = pickedGear(), sale = editorSale(e);
+    const state = JSON.stringify(sale);
     if (!force && el.dataset.state === state) return;
     el.dataset.state = state;
-    // A suggestion: the cheapest sale at least as good in every stat.
-    const better = item.rolls.find(r => r.price != null && Object.entries(e.stats).every(([k, v]) => (r.stats[k] || 0) >= v));
-    el.innerHTML = sold
-      ? `<span>Price <b>${sold.price == null ? 'unknown' : coins(sold.price)}</b></span>
-         <span class="fb-detail">A roll with exactly these stats sold recently; the build is priced at that sale.</span>`
-      : `<label>You'd pay <input type="number" min="0" step="0.01" value="${e.price ?? ''}" placeholder="${better ? fmt(better.price, 2) : 'no sales'}" data-fb-m="price"></label>
-         <span class="fb-detail">Nobody has sold a roll with exactly these stats recently, so there's no market price for it.
-           Enter what it's worth to you; it prices the gear and its wear.${better ? ` The cheapest roll at least as good in every stat sold for ${coins(better.price)}.` : ''}</span>`;
+    el.innerHTML = sale?.exact
+      ? `<span>Price <b>${coins(sale.price)}</b></span><span class="fb-detail">Recent sales of this exact roll.</span>`
+      : `<label>You'd pay <input type="number" min="0" step="0.01" value="${e.price ?? ''}" placeholder="${sale ? sale.price.toFixed(2) : 'no sales'}" data-fb-m="price"></label>
+         <span class="fb-detail">${sale
+           ? `Leave blank to use ≈${coins(sale.price)} from the closest sold roll (${escapeHtml(statLine(sale.stats))}). Your stats stay the same.`
+           : 'No sales for this item. Enter a price to include its cost and wear.'}</span>`;
   }
 
   function pickItem(code) {
@@ -2385,20 +2450,10 @@ const FightingBuildTool = (() => {
     renderEditState();
   }
 
-  // Any build can start a manual one, its debuff companion included. A roll
-  // the market has no sales of keeps the price it was valued at, as what
-  // you'd pay.
+  // Keep the original strategy so estimates follow future market changes.
   function copyToManual(c) {
-    if (!c) return;   // a stale button: the search that drew it has been replaced
-    const draft = clone(c.strategy);
-    for (const equipment of [draft.equipment, draft.debuff?.equipment]) {
-      for (const ref of Object.values(equipment || {})) {
-        if (!ref || (market.equipment[ref.code] || []).some(t => FightingCore.sameStats(t.stats, ref.stats))) continue;
-        const e = c.result.equipment.find(x => x.code === ref.code && FightingCore.sameStats(x.stats, ref.stats));
-        if (e?.price != null) ref.price = e.price;
-      }
-    }
-    edit = toEdit(FightingCompare.cleanStrategy(market, draft));
+    if (!c) return;
+    edit = toEdit(FightingCompare.cleanStrategy(market, c.strategy));
     applyManual();
     flashFold('manual', { scroll: true });
   }
@@ -2787,7 +2842,7 @@ const FightingBuildTool = (() => {
           ? `<input class="fb-rename" data-fb-rename-input="${id}" value="${escapeHtml(e.name || '')}" maxlength="80" aria-label="Snapshot name">`
           : `${escapeHtml(e.name || 'Build')} <button class="fb-rename-btn" data-fb-rename="${id}" title="Rename" aria-label="Rename">✎</button>`}
           <div class="fb-saved-chips">${savedChip(e.savedAt)}</div>
-          <div class="fb-detail">${e.modelVersion}${e.manual ? ' · entered by hand' : ''}${
+          <div class="fb-detail">${e.modelVersion}${e.manual ? ' · your build' : ''}${
           e.shared ? ` · shared${e.shared.by ? ` by ${escapeHtml(e.shared.by)}` : ''}` : ''}</div></div>
           ${e.strategy.pill ? pilledTag : ''}</div>
         <div class="fb-saved-tiles">${tile('Damage/day', dmg(f.dailyDamage))}${tile('Balance/day', signed(f.dailyBalance))}${
@@ -2811,8 +2866,8 @@ const FightingBuildTool = (() => {
       </div>
       ${saved.length ? `<div class="fb-saved-list">${cards}</div>` : '<p class="fb-note">Nothing saved yet.</p>'}`, { help: `Saved
       builds keep their skills, gear and consumables, never prices. Each is valued with the market prices, production and
-      settings loaded on this page, so reloading brings them up to date. A gear roll with no recent sales leaves a build's
-      figures incomplete.` });
+      settings loaded on this page, so reloading brings them up to date. A missing roll uses the closest sold roll of the same item.
+      Without sales for that item, costs stay unknown.` });
   }
 
   function renameSaved(id, name) {
@@ -2929,6 +2984,12 @@ const FightingBuildTool = (() => {
   function changeSettings(patch) {
     settings = { ...settings, ...patch,
       ...(patch.incomeToggles ? { incomeToggles: { ...settings.incomeToggles, ...patch.incomeToggles } } : {}) };
+    if (imported) {
+      const dirty = editDirty();
+      manual = FightingCompare.importBuild(currentSnapshot());
+      if (!dirty) edit = toEdit(manual);
+      renderManual();
+    }
     startSearch();
     renderSettingFolds(FightingSnapshot.withSettings(market, settings).settings);
   }
@@ -2951,6 +3012,7 @@ const FightingBuildTool = (() => {
       compare = { a: document.getElementById('fb-compare-a').value, b: document.getElementById('fb-compare-b').value };
       return renderCompare();
     }
+    if (t.name === 'fb-pill-mode') return changeSettings({ pillMode: v });
     if (t.dataset.fbToggle) return changeSettings({ incomeToggles: { [t.dataset.fbToggle]: t.checked } });
     if (t.id === 'fb-import') return importFile(t.files?.[0]);
     if (t.matches('.fb-replay-file')) return openReplay(t);
@@ -2958,7 +3020,6 @@ const FightingBuildTool = (() => {
     const patch = {
       'fb-savings':         () => n == null ? null : { savingsTarget: n },
       'fb-loss':            () => n == null ? null : { lossAllowance: Math.max(0, n) },
-      'fb-pill-mode':       () => ({ pillMode: v }),
       'fb-include-stale':   () => ({ includeStale: t.checked }),
       'fb-same-gear':       () => ({ sameGearBothPhases: t.checked }),
       // Matching the profile (or blank) follows the profile through refreshes.
@@ -3025,12 +3086,7 @@ const FightingBuildTool = (() => {
       if (go.dataset.fbFocus) document.getElementById(go.dataset.fbFocus)?.focus({ preventScroll: true });
       // A brief outline marks where the jump landed.
       f.classList.remove('fb-flash'); void f.offsetWidth; f.classList.add('fb-flash');
-      // Clear of the pinned line, which shows once the cards scroll away;
-      // re-aimed when the scroll ends, as content loading in on the way shifts it.
-      const gap = () => f.getBoundingClientRect().top - document.getElementById('fb-pinned').offsetHeight - 8;
-      if (Math.abs(gap()) <= 2) return;
-      window.addEventListener('scrollend', () => { if (Math.abs(gap()) > 2) window.scrollBy(0, gap()); }, { once: true });
-      return window.scrollTo({ top: scrollY + gap(), behavior: 'smooth' });
+      return scrollClear(f);
     }
     const mb = t.closest?.('button[data-fb-m]');
     if (mb && mb.closest('#fb-manual, #fb-picker')) return clickManual(mb);
@@ -3071,12 +3127,12 @@ const FightingBuildTool = (() => {
     if (t.id === 'fb-save') return saveCandidate(findBuild(selectedId));
     if (t.id === 'fb-edit') return copyToManual(findBuild(selectedId));
     if (t.dataset?.fbEditSaved) return copyToManual(findBuild(`saved:${t.dataset.fbEditSaved}`));
-    if (t.id === 'fb-manual-show') { select('manual'); return document.getElementById('fb-build')?.scrollIntoView({ behavior: 'smooth' }); }
+    if (t.id === 'fb-manual-show') { select('manual'); return scrollClear(document.getElementById('fb-build')); }
     if (t.id === 'fb-manual-save') return saveCandidate(manualCandidate());
     if (t.id === 'fb-manual-apply') return applyManual();
     if (t.id === 'fb-manual-discard') { edit = toEdit(manual); return renderManual(); }
     if (t.id === 'fb-manual-clear-prices') return clearEditPrices();
-    if (t.id === 'fb-manual-reset') { edit = toEdit(FightingCompare.profileDraft(market)); return applyManual(); }
+    if (t.id === 'fb-manual-reset') return applyManual(true);
     if (t.id === 'fb-compare-swap') {
       compare = { a: document.getElementById('fb-compare-b').value, b: document.getElementById('fb-compare-a').value };
       return renderCompare();
@@ -3212,9 +3268,11 @@ const FightingBuildTool = (() => {
   }
 
   let loadToken = 0;
-  function playerDraft(source) {
+  function loadManual(source) {
     const stored = readManualStore()[source.profile.userId];
-    return stored ? FightingCompare.cleanStrategy(source, stored) : FightingCompare.profileDraft(source);
+    imported = !stored;
+    manual = stored ? FightingCompare.cleanStrategy(source, stored) : FightingCompare.importBuild(source);
+    edit = toEdit(manual);
   }
 
   // One unsaved search for the dashboard. Share the in-flight market load
@@ -3228,7 +3286,8 @@ const FightingBuildTool = (() => {
       const source = await job.load;
       if (preview !== job) return;
       const snapshot = FightingSnapshot.withSettings(source, { skillLocks: currentLocks(source) });
-      const draft = playerDraft(source);
+      const stored = readManualStore()[source.profile.userId];
+      const draft = stored ? FightingCompare.cleanStrategy(source, stored) : FightingCompare.importBuild(snapshot);
       const own = FightingCore.evaluateStrategy(ownPhaseGear(FightingCompare.withManualGear(snapshot, draft)), draft);
       const worker = job.worker = new Worker(WORKER_URL);
       worker.onerror = () => {
@@ -3282,11 +3341,10 @@ const FightingBuildTool = (() => {
       // Finish the preview at its latest round before using the full worker pool.
       shared?.worker?.postMessage({ stop: true });
       market = loaded;
-      manual = playerDraft(market);
-      edit = toEdit(manual);
       setStatus('');
       // A fresh load starts with the skills as they are; unlock any to let the search move points.
       settings = { skillLocks: currentLocks() };
+      loadManual(currentSnapshot());
       selectedId = null;
       steps.fadeOut(300);
       renderShell();
@@ -3306,10 +3364,18 @@ const FightingBuildTool = (() => {
   $username.addEventListener('keydown', e => { if (e.key === 'Enter') handleSubmit(); });
   RecentPlayers.mount(document.getElementById('fb-recent'), u => { $username.value = u; handleSubmit(); });
 
-  let restoredOnce = false;
+  let restoredOnce = false, noticeShown = false;
   return {
     previewBuilds,
     async activate(params, { refresh = false } = {}) {
+      if (!noticeShown) {
+        const notice = document.getElementById('fb-experiment');
+        try {
+          notice.open = !localStorage.getItem('fb-experiment-seen');
+          localStorage.setItem('fb-experiment-seen', '1');
+        } catch { notice.open = true; }
+        noticeShown = true;
+      }
       const u = (params && params.get && params.get('u')) || '';
       const b = params?.get?.('b');
       if (b) {
