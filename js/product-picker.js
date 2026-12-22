@@ -459,16 +459,8 @@ const ProductPickerTool = (() => {
    * priced (the shared self-work rule: a product that loses money isn't worked).
    */
   function selfWorkProjection(m) {
-    const energy = m.selfWorkEnergy, production = m.selfWorkProduction, cost = m.selfWorkEnergyCost;
-    if (![energy, production, cost].every(Number.isFinite) || energy < 0 || production < 0 || cost <= 0) return null;
-    const codes = [...new Set(m.companies.map(c => c.company.itemCode).filter(Boolean))];
-    const best = EconomyCore.bestProduct(codes, code => margin(m, code)?.perPP ?? null);
-    if (!best) return null;
-    const actions = Math.floor(energy / cost);
-    const { pp, income } = EconomyCore.selfWork({ works: actions, production, perPP: best.margin });
-    // Every company making the best product earns the same per self-work.
-    const companies = m.companies.map(c => c.company).filter(c => c.itemCode === best.item);
-    return { energy, cost, actions, pp, profit: income, company: companies[0], companies };
+    return EconomyCore.fullBarSelfWork({ energy: m.selfWorkEnergy, production: m.selfWorkProduction, cost: m.selfWorkEnergyCost,
+      companies: m.companies.map(c => c.company), perPP: code => margin(m, code)?.perPP ?? null });
   }
 
   function renderIncome() {
@@ -706,7 +698,7 @@ const ProductPickerTool = (() => {
     const current = c.company.itemCode;
     return `<details class="pp-spec"><summary>Specialisations · ${c.employees.length} employee${c.employees.length === 1 ? '' : 's'}</summary>
       <ul>${c.employees.map(emp => {
-        const saved = emp.specializations;
+        const saved = EmployeeAssignments.savedSpecializations(emp);
         const currentBonus = emp.productionBonus?.contributions?.find(b => b.source === 'specialization')?.percent;
         const products = [...new Set([current, ...Object.keys(saved || {})])];
         return `<li><strong>${escapeHtml(emp.name || 'Unnamed employee')}</strong>

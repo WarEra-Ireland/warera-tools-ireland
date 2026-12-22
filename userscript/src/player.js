@@ -1,0 +1,66 @@
+/*
+ *  THE PLAYER
+ *  Who is playing, as the game loaded them. The game loads the player once,
+ *  as its page starts, and the script can start after that (an extension
+ *  switched on or updated while the game is open): so the player is kept
+ *  from one page to the next, and stands in until the game loads them
+ *  again. Kept: the id, the name, the country, what is equipped and when a
+ *  pill's buff and debuff end, in the extension's storage on this browser.
+ */
+const Player = (() => {
+  const KEPT = 'player';
+  let kept = Bridge.get(KEPT, null);
+
+  // When a buff and a debuff end, as times, from the player's record: null for one the player does not have.
+  const time = (v) => { const t = typeof v === 'number' ? v : Date.parse(v); return Number.isFinite(t) ? t : null; };
+  const ends = (buffs) => ({ buffEnd: time(buffs?.buffEndAt), debuffEnd: time(buffs?.debuffEndAt) });
+
+  GameData.want('user.getMe');
+  GameData.want('inventory.equippedItems');
+  GameData.onChange(names => {
+    const me = names.includes('user.getMe') ? GameData.get('user.getMe') : null;
+    if (!me?._id) return;
+    kept = { _id: me._id, username: me.username, country: me.country, equipment: { ...me.equipment }, effects: ends(me.buffs) };
+    Bridge.set(KEPT, kept);
+  });
+
+  /** The player: { _id, username, country, equipment }, or null when the game has never been heard loading them. */
+  const me = () => GameData.get('user.getMe') || kept;
+
+  /**
+   * When the player's buff and debuff end: { buffEnd, debuffEnd }, each a
+   * time or null. A pill gives both, the debuff following the buff. The
+   * game loads the player again when a pill is taken.
+   */
+  const effects = () => (GameData.get('user.getMe') ? ends(GameData.get('user.getMe').buffs) : kept?.effects) || ends(null);
+
+  /** Whether the player is the one kept from an earlier page, not yet loaded on this one. */
+  const fromBefore = () => !GameData.get('user.getMe') && !!kept;
+
+  // The ids in a set of slots, each holding an item's id or its record.
+  const idsIn = (slots) => Object.values(slots || {}).map(v => v && typeof v === 'object' ? v._id : v).filter(Boolean);
+
+  /**
+   * The ids of the items the player has equipped: from whichever the game
+   * loaded last, the player or their equipped items, else as kept.
+   */
+  function equipped() {
+    const live = [['user.getMe', (me) => me.equipment], ['inventory.equippedItems', (slots) => slots]]
+      .filter(([name]) => GameData.get(name)).sort((a, b) => GameData.at(b[0]) - GameData.at(a[0]))[0];
+    return new Set(idsIn(live ? live[1](GameData.get(live[0])) : kept?.equipment));
+  }
+
+  /**
+   * Who may use a tool: { wait } until the game has loaded the player,
+   * then { ok } or { message }. A view passes this before it reads or
+   * asks for anything.
+   */
+  function gate() {
+    const player = me();
+    if (!player) return { wait: true };
+    try { enforceIrishOnly(player.country, player.username); } catch (e) { return { message: e.message }; }
+    return { ok: true };
+  }
+
+  return { me, effects, fromBefore, equipped, gate };
+})();

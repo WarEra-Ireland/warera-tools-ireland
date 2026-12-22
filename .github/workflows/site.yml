@@ -7,12 +7,14 @@ name: Site
 # ships. Then cargo test runs the crate's unit tests, so a change that fails
 # them never deploys. The build is cached on the model's sources and pins,
 # so a run that changes none of them restores it and skips the Rust steps.
-# Either way the model is started in Node from js/wasm/ (through
-# wasm/node.cjs), and .github/scripts/assemble-site.sh copies what ships
+# Either way the build is started in Node from js/wasm/
+# (through wasm/node.cjs), and .github/scripts/assemble-site.sh copies what ships
 # into _site/, at the paths the files have here, and stamps every ?v= cache
 # tag in index.html and the fighting workers' ?w= from the files' contents,
-# for the Pages artifact. Nobody bumps a tag by hand: the source's tags stay
-# as they are, so a local preview needs the browser cache off. On main,
+# for the Pages artifact, with the newest extension, a release's assets:
+# Firefox's signed file and Chrome's zip (.github/scripts/extension-release.sh). Nobody bumps a
+# tag by hand: the source's tags stay as they are, so a local preview needs
+# the browser cache off. On main,
 # js/wasm/ also goes up on its own with the list of its sources (the
 # employee-model-wasm artifact, kept 90 days), for wasm/fetch.sh: a checkout
 # gets the model without Rust.
@@ -128,6 +130,14 @@ jobs:
 
       - name: Start the model in Node
         run: node .github/scripts/smoke-model.cjs
+
+      # The extension is not built here: Mozilla signs each Firefox version
+      # (extension/sign.sh), which goes up as a release's asset with
+      # Chrome's zip of the same build.
+      - name: Fetch the extension
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/extension-release.sh extension/dist/release
 
       - name: Assemble the site
         run: .github/scripts/assemble-site.sh

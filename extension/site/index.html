@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Irish tools for Firefox and Chrome</title>
+<style>
+  :root { color-scheme: light dark; --page: #fff; --panel: #f4f7f8; --text: #1d2528; --soft: #5b6b70; --line: #d5dde0; --go: #1f7a4d; }
+  @media (prefers-color-scheme: dark) { :root { --page: #12191c; --panel: #182226; --text: #e3eaec; --soft: #93a6ab; --line: #2c3a3f; --go: #3fae74; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.55 system-ui, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { margin: 0 0 6px; font-size: 1.5rem; }
+  h2 { margin: 28px 0 8px; font-size: 1.1rem; }
+  h3 { margin: 18px 0 6px; font-size: 1rem; }
+  p, li { color: var(--soft); }
+  p { margin: 0 0 10px; }
+  ol { margin: 0 0 10px; padding-left: 22px; }
+  li { margin-bottom: 4px; }
+  b, strong { color: var(--text); }
+  a { color: var(--go); }
+  .get { margin: 20px 0; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  .get a.button { display: inline-block; padding: 8px 18px; border-radius: 6px; background: var(--go); color: #fff; font-weight: 600; text-decoration: none; }
+  .get p { margin: 10px 0 0; }
+  code { font: .9em ui-monospace, monospace; color: var(--text); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Irish tools for Firefox and Chrome</h1>
+  <p>The in-game tools as a browser extension: the Loot Advisor, Employee Training, the Fighting Build view, and the marks on your bars and in the Craft, Recruit and Train windows. They work on the site's own employee model.</p>
+  <p>Neither browser's add-on store lists it: you install it from here. <a href="#firefox">Firefox</a>, on a computer or an Android phone; <a href="#chrome">Chrome or Brave</a>, on a computer.</p>
+
+  <h2 id="firefox">Firefox</h2>
+  <p>Mozilla has checked and signed the file.</p>
+  <div class="get">
+    <a class="button" id="firefox-get" href="irish-tools.xpi" hidden>Install</a>
+    <p data-version="firefox">Looking for the newest version…</p>
+  </div>
+
+  <h3>On a computer</h3>
+  <ol>
+    <li>In Firefox, press <b>Install</b> above.</li>
+    <li>Firefox asks whether this site may install add-ons: <b>Continue to installation</b>, then <b>Add</b>.</li>
+    <li>Open the game, or reload its tab.</li>
+  </ol>
+  <p>Firefox looks for a new version once a day and updates the extension by itself.</p>
+
+  <h3>On an Android phone</h3>
+  <p>Firefox for Android installs add-ons from outside its store only from a file:</p>
+  <ol>
+    <li>In Firefox, press <b>Install</b> above. The file is downloaded.</li>
+    <li>Open <b>Settings → About Firefox</b> and tap the Firefox logo five times, until it says the debug menu is on.</li>
+    <li>Back in <b>Settings</b>, pick <b>Install extension from file</b>, choose the downloaded file, then <b>Add</b>.</li>
+    <li>Open the extension's page (<b>menu → Extensions → Irish tools</b>) and press <b>Allow</b> if it asks. Firefox on Android doesn't show when an extension is waiting for that.</li>
+  </ol>
+  <p>Whether Firefox on Android updates the extension by itself is not known yet. Check this page now and then, and install a newer version the same way.</p>
+
+  <h2 id="chrome">Chrome and Brave, on a computer</h2>
+  <p>Without a store, Chrome and Brave take an extension only as a folder you load yourself, in their developer mode.</p>
+  <div class="get">
+    <a class="button" id="chrome-get" href="irish-tools.zip" hidden>Download</a>
+    <p data-version="chrome">Looking for the newest version…</p>
+  </div>
+  <ol>
+    <li>Press <b>Download</b> above, and unzip the file. It holds one folder, <b>irish-tools</b>. Keep it somewhere it can stay, not in a folder you clear out.</li>
+    <li>Open <code>chrome://extensions</code> (in Brave, <code>brave://extensions</code>) and turn on <b>Developer mode</b>, top right.</li>
+    <li>Press <b>Load unpacked</b> and choose the <b>irish-tools</b> folder.</li>
+    <li>Open the game, or reload its tab.</li>
+  </ol>
+  <p>Good to know:</p>
+  <ul>
+    <li><b>It doesn't update itself.</b> When a newer version is out, the tools' tab in the game carries an amber dot, and the drawer says so. Download the new file, unzip it over the same folder (replace the files), then press the reload arrow on the extension in <code>chrome://extensions</code>. Your settings are kept.</li>
+    <li><b>It is switched off whenever Developer mode is off.</b> Turn Developer mode back on and it works again.</li>
+    <li>Chrome may show a notice about extensions in developer mode. It is about this kind of install, not about anything the extension does.</li>
+    <li>Chrome and Brave on Android have no extensions. On a phone, use Firefox.</li>
+  </ul>
+
+  <h2>Good to know</h2>
+  <ul>
+    <li>The tools are for Irish players, as on the site.</li>
+  </ul>
+</main>
+<script>
+  // The newest version, and the file of it for each browser.
+  const show = latest => {
+    for (const browser of ['firefox', 'chrome']) {
+      const file = latest?.[browser];
+      document.querySelector(`[data-version="${browser}"]`).textContent = file ? `Version ${latest.version}.` : 'No version is out yet.';
+      document.getElementById(`${browser}-get`).hidden = !file;
+    }
+  };
+  fetch('latest.json', { cache: 'no-cache' })
+    .then(res => res.ok ? res.json() : null)
+    .then(show, () => show(null));
+</script>
+</body>
+</html>

@@ -1,8 +1,9 @@
 /*
- *  FIGHTING INPUT SNAPSHOT  (the fighting build optimiser's only fetcher)
- *  load(username) fetches the profile and the player's unit, game config,
- *  country taxes, the economy (EconomySnapshot: companies, employees,
- *  managers, product prices) and market prices; buildSnapshot(raw) turns
+ *  FIGHTING INPUT SNAPSHOT
+ *  load(player) fetches the profile and the player's unit, game config,
+ *  country taxes, the economy (companies, employees, managers, product
+ *  prices) and market prices, all through FightingInputs, the fighting
+ *  build optimiser's only fetcher; buildSnapshot(raw) turns
  *  those raw responses into one frozen snapshot with fetch timestamps,
  *  the companies valued by the employee model. FightingCore evaluates
  *  builds against the snapshot and never fetches during a run.
@@ -16,6 +17,7 @@ const FightingSnapshot = (() => {
   // Companies, employees and trainings are valued by the employee model.
   const Economy = inNode ? require('./economy-snapshot.js') : EconomySnapshot;
   const Skills = inNode ? require('./skill-rules.js') : SkillRules;
+  const Inputs = inNode ? require('./fighting-inputs.js') : FightingInputs;
 
   const DEFAULT_SETTINGS = {
     // Shared battle conditions, applied alike to every candidate.
@@ -38,9 +40,6 @@ const FightingSnapshot = (() => {
     equipmentBudget: null,   // optional soft target for the full-loadout price
     skillLocks: {},          // { [skill]: final effective level }
   };
-  // Battle loot valued at market as estimated sale proceeds.
-  const LOOT_CODES = ['case1', 'case2', 'scraps'];
-  const TRADE_SAMPLES = 100;   // recent sales per equipment code, as the Gear Softcap tool reads
 
   const iso = (t) => t == null ? null : new Date(t).toISOString();
   const listOf = (data) => Array.isArray(data) ? data : (data?.items || []);
@@ -310,56 +309,9 @@ const FightingSnapshot = (() => {
     return deepFreeze({ ...snapshot, asOf: at, prices, equipment });
   }
 
-  const fs_trpc = (ep, input) => trpc(ep, input, { retry: true });
-  const stamped = (data) => ({ data, fetchedAt: new Date().toISOString() });
-  // { [key]: stamped value } for a batch's keys and results, skipping failures.
-  const stampedBy = (keys, values) => Object.fromEntries(keys
-    .map((key, i) => [key, values[i]]).filter(([, v]) => v != null).map(([key, v]) => [key, stamped(v)]));
-
   // Fetch everything a run needs for a resolved player (resolveUsername's
-  // result), then freeze it. step(n, state, info) drives a makeSteps()
-  // panel: 2 profile & config, 3 companies, employees & managers, 4 market
-  // prices (consumables and loot), product and equipment sales.
-  async function load(player, { step = () => {} } = {}) {
-    step(2, 'active', { sub: 'Profile, unit, league boards, equipped gear, game config and country taxes' });
-    let unit = null, unitLeague = null;
-    const [profile, gameConfig, countries, equipped, league] = await Promise.all([
-      fs_trpc('user.getUserById', { userId: player._id }).then(stamped).then(async (p) => {
-        if (p.data?.mu) [unit, unitLeague] = await Promise.all([
-          fs_trpc('mu.getById', { muId: p.data.mu }).then(stamped).catch(() => null),
-          fs_trpc('muLeague.getMuLeague', { muId: p.data.mu }).then(stamped).catch(() => null),
-        ]);
-        return p;
-      }),
-      fs_trpc('gameConfig.getGameConfig', {}).then(stamped),
-      fs_trpc('country.getAllCountries', {}).then(stamped),
-      fs_trpc('inventory.fetchCurrentEquipment', { userId: player._id }).then(stamped).catch(() => null),
-      fs_trpc('league.getUserLeague', { userId: player._id }).then(stamped).catch(() => null),
-    ]);
-    step(2, 'done');
-
-    step(3, 'active', { sub: 'Your companies, their employees and managers, product prices and manager pay' });
-    const economy = await Economy.load(player, { profile, gameConfig, countries });
-    step(3, 'done', { count: economy.companies ? `${economy.companies.data.length} companies` : 'unavailable' });
-
-    const items = Object.entries(gameConfig.data?.items || {});
-    const orderBookCodes = items.filter(([code, it]) => isFood(it) || isAmmo(it) || isPill(it) || LOOT_CODES.includes(code)).map(([code]) => code);
-    const gear = items.filter(([, it]) => isEquipment(it)).map(([code]) => code);
-    step(4, 'active', { sub: 'Consumable and loot order books, recent equipment sales' });
-    const [books, gamePrices, trades] = await Promise.all([
-      trpcManyValues('tradingOrder.getTopOrders', orderBookCodes.map(itemCode => ({ itemCode }))),
-      fs_trpc('itemTrading.getPrices', {}).then(stamped).catch(() => null),
-      trpcManyValues('transaction.getPaginatedTransactions',
-        gear.map(itemCode => ({ transactionType: 'itemMarket', itemCode, limit: TRADE_SAMPLES }))),
-    ]);
-    step(4, 'done', { count: `${new Set([...orderBookCodes, ...gear]).size} items` });
-
-    return buildSnapshot({
-      ...economy, equipped, unit, league, unitLeague, gamePrices,
-      orderBooks: stampedBy(orderBookCodes, books),
-      equipmentTrades: stampedBy(gear, trades),
-    });
-  }
+  // result), then freeze it. `step` is FightingInputs.load's.
+  const load = async (player, { step = () => {} } = {}) => buildSnapshot(await Inputs.load(player, { step, sample: Economy.priceSample }));
 
   // Re-fetch the market prices of a loaded snapshot: the order books behind
   // its untaxed prices and averages, the game's prices for empty books, and
@@ -367,15 +319,7 @@ const FightingSnapshot = (() => {
   // flagged stale.
   async function refreshPrices(snapshot) {
     const bookCodes = Object.entries(snapshot.prices).filter(([, p]) => refreshable(p)).map(([c]) => c);
-    const gear = Object.keys(snapshot.equipment);
-    const [books, gamePrices, trades] = await Promise.all([
-      trpcManyValues('tradingOrder.getTopOrders', bookCodes.map(itemCode => ({ itemCode }))),
-      fs_trpc('itemTrading.getPrices', {}).then(stamped).catch(() => null),
-      trpcManyValues('transaction.getPaginatedTransactions',
-        gear.map(itemCode => ({ transactionType: 'itemMarket', itemCode, limit: TRADE_SAMPLES }))),
-    ]);
-    return applyRefresh(snapshot, { orderBooks: stampedBy(bookCodes, books), gamePrices, equipmentTrades: stampedBy(gear, trades) },
-      new Date().toISOString());
+    return applyRefresh(snapshot, await Inputs.market(bookCodes, Object.keys(snapshot.equipment)), new Date().toISOString());
   }
 
   return { buildSnapshot, withSettings, applyRefresh, load, refreshPrices };

@@ -889,15 +889,17 @@ pub struct RosterInput {
     without: Option<usize>,
 }
 
-/// `{ alt, slots, rate }`: what 10 energy earns elsewhere (0 when unknown),
-/// the candidates in a set (3 when unknown) and the slot's rate, `'slot'`
-/// (taking the best of one hand, the default) or `'reroll'` (rerolling
-/// until a hand clears the bar; see `fresh::Rate`).
+/// `{ alt, slots, rate, management }`: what 10 energy earns elsewhere (0
+/// when unknown), the candidates in a set (3 when unknown), the slot's
+/// rate, `'slot'` (taking the best of one hand, the default) or `'reroll'`
+/// (rerolling until a hand clears the bar; see `fresh::Rate`), and
+/// Management levels added to the rarity odds (none when unknown).
 #[derive(Deserialize)]
 pub struct SetOptions {
     alt: Option<f64>,
     slots: Option<f64>,
     rate: Option<Rate>,
+    management: Option<f64>,
 }
 
 /// Who joins: `{ nationality, gender, production, luck, wage }`, the wage
@@ -1218,11 +1220,20 @@ impl Session {
         fresh::fresh_set_of(read, &options)
     }
 
-    /// `fresh_set` for the page.
+    /// `fresh_set` for the page. With `management` (levels, above 0), the
+    /// hands roll with that much more Management, each pick charged the
+    /// plain set's rate: the slot goes back to plain hands after this hire.
+    /// Not kept.
     pub fn fresh_set_for(&mut self, key: RosterKey, options: SetOptions) -> Rc<FreshSet> {
         let alt = options.alt.filter(|a| a.is_finite()).unwrap_or(0.0);
         let slots = options.slots.filter(|s| s.is_finite()).map_or(3, |n| n as u32);
-        self.fresh_set(key, alt, slots, matches!(options.rate, Some(Rate::Reroll)))
+        let plain = self.fresh_set(key, alt, slots, matches!(options.rate, Some(Rate::Reroll)));
+        match options.management.filter(|m| m.is_finite() && *m > 0.0) {
+            Some(management) => {
+                Rc::new(self.build_set(key, alt, slots, Rate::Fixed(plain.rate), management))
+            }
+            None => plain,
+        }
     }
 
     /// One step of building employee `employee`'s fresh set (the company

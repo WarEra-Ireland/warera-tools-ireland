@@ -157,10 +157,12 @@ const EmployeePlanner = (() => {
   //                   day before firing them later pays) and harm
   //                   [{ name, trait }] (the traits they hold back)
   // and in a company (by id), with all its employees or all but `without`:
-  //   freshSet(company, { alt, slots, rate, without })  { best, gross,
-  //                   days, rate, average, coworkers, beat(bar), bar(costs),
-  //                   run(costs) }
-  //                   (EmployeeCore.freshSetValue's; rate 'slot' or 'reroll')
+  //   freshSet(company, { alt, slots, rate, management, without })  { best,
+  //                   gross, days, rate, average, coworkers, beat(bar),
+  //                   bar(costs), run(costs) }
+  //                   (EmployeeCore.freshSetValue's; rate 'slot' or 'reroll';
+  //                   management: levels added to the rarity odds, each pick
+  //                   charged the plain set's rate)
   //   scout(company, { alt, costs, without })  what a Recruiter's scouted
   //                   Recruit adds to filling a slot there, rerolling at
   //                   `costs` to the bar, in PP
@@ -190,8 +192,8 @@ const EmployeePlanner = (() => {
       const i = place.get(id);
       while (!session.prepare(i)) yield;
     }
-    function freshSet(company, { alt, slots, rate, without = null } = {}) {
-      const set = session.freshSet(roster(company, without), { alt, slots, rate });
+    function freshSet(company, { alt, slots, rate, management, without = null } = {}) {
+      const set = session.freshSet(roster(company, without), { alt, slots, rate, management });
       const out = set.summary();
       out.beat = bar => set.beat(bar);
       out.bar = costs => set.bar(...EC.rerollCosts(costs));

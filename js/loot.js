@@ -7,28 +7,23 @@
  *  items and rolls under it, for any item held, crafted or out of a case.
  *  A switch turns the page to buying in: the ways to buy scraps or cases
  *  and come out ahead, ranked by the return on everything spent.
- *  The sums are LootCore's; this module reads the market (scrap, steel and
- *  case order books, each item's recent sales) and draws them. It reads no
- *  player data: the case counts are typed, and scraps are compared per
- *  scrap, with no amount.
+ *  The sums are LootCore's and the market is LootMarket's (scrap, steel and
+ *  case order books, each item's recent sales); this module draws them. It
+ *  reads no player data: the case counts are typed, and scraps are compared
+ *  per scrap, with no amount.
  */
 const LootAdvisorTool = (() => {
-  const LC = LootCore;
+  const LC = LootCore, LM = LootMarket;
+  const { CASES } = LM;
   const $out = document.getElementById('loot-out');
   const steps = makeSteps(document.getElementById('loot-steps'));
   const setStatus = makeStatus(document.getElementById('loot-status'));
 
   const STORE_KEY = 'warera:loot-advisor';
-  // Sales read per item: SALE_PAGES pages of PAGE.
-  const SALE_PAGES = 3, PAGE = 100;
-  // Batches spent on pages that failed before the load gives up.
-  const SALE_RETRIES = 2;
   // Selling more than this share of an item's daily sales is flagged.
   const DEPTH_SHARE = 0.2;
   // The two questions the page answers.
   const MODES = [['own', 'I have loot'], ['buy', "I'm buying"]];
-  // Crafts of one rarity shown beside its pick when they pay about the same.
-  const NEAR_ROWS = 2;
   // Armour as the game lists it.
   const SLOTS = ['helmet', 'chest', 'gloves', 'pants', 'boots'];
   // A roll map with more columns than this draws them without gaps.
@@ -37,8 +32,6 @@ const LootAdvisorTool = (() => {
   const MAP_ACROSS = 10;
   // A sell order this far above the buy orders is worth pointing out.
   const ASK_GAP = 0.02;
-  // The cases a player can sell or open: their names in the game.
-  const CASES = [{ code: 'case1', one: 'Case', many: 'Cases' }, { code: 'case2', one: 'Elite Case', many: 'Elite Cases' }];
   const STAT_LABEL = { attack: 'Attack', criticalChance: 'Critical chance', criticalDamages: 'Critical damage',
                        armor: 'Armor', dodge: 'Dodge', precision: 'Precision' };
 
@@ -62,7 +55,6 @@ const LootAdvisorTool = (() => {
   // craft's steel costs more than its rolls sell for.
   const worth = (value, scrapPrice, unit = '') => `${money(value, 3)}${unit} ${versus(value, scrapPrice)}`;
   const andList = (xs) => xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}` : xs.join('');
-  const listOf = (data) => Array.isArray(data) ? data : (data?.items || []);
   // Rolls' chances are summed, so every roll sold is 1 within rounding.
   const sellsAll = (o) => o.sellShare > 1 - 1e-9;
   const rarityName = (r, text = cap(r)) => `<span class="loot-rarity" style="color:${rarityColour(r)}">${text}</span>`;
@@ -77,9 +69,7 @@ const LootAdvisorTool = (() => {
   const CRAFT_PACE = 'sold a day: the market\'s sales of the items this craft sells, each counted as often as the craft sells it';
   const warn = (text, title) => `<span class="loot-warn"${title ? ` title="${escapeHtml(title)}"` : ''}>⚠ ${text}</span>`;
 
-  // The loaded market: { gear, items: { code: item }, grids, fastest (the
-  // most any item sells a day), scrapPrice, steelPrice, cases: { code:
-  // bookPrices }, at }.
+  // The loaded market, as LootMarket reads it.
   let market = null;
   // The question asked (MODES), and what the player typed, as text: each
   // case's count, and the prices that replace the market's (blank: none, or
@@ -109,65 +99,14 @@ const LootAdvisorTool = (() => {
 
   // --- Loading ---
 
-  // Each item's last sales, a page at a time: every item's next page goes
-  // in one batch, and a page that failed is asked for again in the next.
-  // An item left unread fails the load: its rolls would pass for unsold.
-  async function loadSales(items) {
-    const rows = items.map(() => []), cursors = items.map(() => null), pages = items.map(() => 0);
-    let open = items.map((_, i) => i);
-    for (let round = 0; round < SALE_PAGES + SALE_RETRIES && open.length; round++) {
-      const got = await trpcManyValues('transaction.getPaginatedTransactions', open.map(i => ({
-        transactionType: 'itemMarket', itemCode: items[i].code, limit: PAGE, ...(cursors[i] ? { cursor: cursors[i] } : {}),
-      })), { fresh: true });
-      open = open.filter((i, k) => {
-        const data = got[k];
-        if (!data) return true;
-        rows[i].push(...listOf(data));
-        cursors[i] = data.nextCursor || null;
-        return ++pages[i] < SALE_PAGES && cursors[i];
-      });
-    }
-    if (open.length) throw new Error("Couldn't read every item's recent sales. Try again in a minute.");
-    return rows;
-  }
-
   async function load({ fresh = false } = {}) {
     const token = ++loadToken;
     setStatus('');
     steps.reset();
     try {
-      steps.setStep(1, 'active', { sub: 'The scrap, steel and case order books, and the gear a craft can make' });
-      const [config, books] = await Promise.all([
-        trpc('gameConfig.getGameConfig', {}, { retry: true }),
-        trpcManyValues('tradingOrder.getTopOrders', ['scraps', 'steel', ...CASES.map(c => c.code)].map(itemCode => ({ itemCode })), { fresh }),
-      ]);
+      const read = await LM.load({ fresh, step: (...step) => { if (token === loadToken) steps.setStep(...step); } });
       if (token !== loadToken) return;
-      const gear = LC.gearOf(config);
-      if (!gear.length) throw new Error("The game's item list names no craftable gear.");
-      const scraps = LC.bookPrices(books[0]), steel = LC.bookPrices(books[1]);
-      steps.setStep(1, 'done');
-
-      const items = gear.flatMap(g => g.items);
-      steps.setStep(2, 'active', { sub: `The last ${SALE_PAGES * PAGE} sales of each item` });
-      const rows = await loadSales(items);
-      if (token !== loadToken) return;
-      const grids = {};
-      const now = Date.now();
-      items.forEach((item, i) => { grids[item.code] = LC.priceGrid(item, LC.salesOf(item, rows[i]), { now }); });
-      steps.setStep(2, 'done', { count: `${items.length} items` });
-
-      market = {
-        gear, grids, items: Object.fromEntries(items.map(it => [it.code, it])),
-        fastest: Math.max(1, ...items.map(it => grids[it.code]?.perDay || 0)),
-        // Scraps are sold, so the highest buy order; steel is bought, so
-        // the lowest sell order. An empty side leaves the price to type.
-        scrapPrice: scraps.sell, steelPrice: steel.buy, at: new Date(now),
-        // What a buyer pays for scraps: the lowest sell order.
-        scrapBuy: scraps.buy,
-        // A case is sold to the highest buy order, or bought to open at the
-        // lowest sell order. Order-book trades carry no market tax.
-        cases: Object.fromEntries(CASES.map((c, i) => [c.code, LC.bookPrices(books[2 + i])])),
-      };
+      market = read;
       steps.fadeOut(400);
       render();
     } catch (e) {
@@ -186,44 +125,19 @@ const LootAdvisorTool = (() => {
   const craftName = (o) => o.code ? `${cap(o.rarity)} ${itemName(market.items[o.code])}` : `Random ${cap(o.rarity)}`;
   const craftLabel = (o) => o.code ? `Craft ${itemName(market.items[o.code])}` : 'Craft Random';
 
-  /**
-   * Everything drawn, at the prices typed or the market's: { p, opts, top
-   * (the craft to go for, null when selling scraps beats them all), worth
-   * (of a scrap), paceOf (a craft's sales a day), groups (each rarity's
-   * pick, then its crafts that pay about the same), cases }. Each case: its count
-   * (0 when blank, the figures then for one case), price, opened value,
-   * and plan. Null without a scrap or steel price.
-   */
+  // Everything drawn, at the prices typed or the market's: LootMarket's
+  // figures, null without a scrap or steel price.
   function figures() {
-    const p = { scrapPrice: typedNumber('scrap') ?? market.scrapPrice, steelPrice: typedNumber('steel') ?? market.steelPrice };
-    if (!(p.scrapPrice > 0) || !(p.steelPrice > 0)) return null;
-    const opts = LC.options({ gear: market.gear, grids: market.grids, ...p, reroll: view.reroll });
-    const paces = new Map(opts.map(o => [o, LC.pace(o, market.items, market.grids)]));
-    const paceOf = (o) => paces.get(o);
-    const choice = LC.pick(opts, paceOf);
-    const top = choice.value > p.scrapPrice ? choice : null;
-    const worth = top ? top.value : p.scrapPrice;
-    const groups = market.gear.map(g => {
-      const mine = opts.filter(o => o.rarity === g.rarity), first = LC.pick(mine, paceOf);
-      const near = mine.filter(o => o !== first && o.value >= mine[0].value - Math.abs(mine[0].value) * LC.NEAR);
-      return [first, ...near.slice(0, NEAR_ROWS)];
-    });
-    const cases = CASES.map(c => {
-      const book = market.cases[c.code], price = typedNumber('p' + c.code) ?? book.sell, n = Math.floor(typedNumber(c.code) ?? 0);
-      const open = LC.openCase(c.code, { gear: market.gear, grids: market.grids, scrapWorth: worth });
-      if (!(price > 0)) return { ...c, book, price: null, n, open };
-      const plan = LC.casePlan(open, n || 1, price);
-      return { ...c, book, price, n, open, plan, opens: plan.gain > 0 };
+    const f = LM.figures(market, {
+      scrapPrice: typedNumber('scrap'), steelPrice: typedNumber('steel'), reroll: view.reroll,
+      cases: Object.fromEntries(CASES.map(c => [c.code, { n: typedNumber(c.code), price: typedNumber('p' + c.code) }])),
     });
     // The rolls open on the craft to go for.
-    if (!market.gear.some(g => g.rarity === view.rarity)) view.rarity = (top || groups[groups.length - 1][0]).rarity;
-    return { p, opts, top, worth, paceOf, groups, cases };
+    if (f && !market.gear.some(g => g.rarity === view.rarity)) view.rarity = (f.top || f.groups[f.groups.length - 1][0]).rarity;
+    return f;
   }
 
-  // The price from which an item of the rarity is worth selling: what its
-  // scraps are worth in the best craft. One rule for any item held, crafted
-  // or out of a case.
-  const lineFor = (f, g) => g.scraps * f.worth;
+  const lineFor = LM.lineFor;
   // What the squares and meters of a roll map stand for.
   const KEY = '<span class="loot-key"><span><i class="loot-sell"></i>Sell it</span><span><i></i>Dismantle</span><span><i class="loot-key-pace"></i>sold a day</span></span>';
 

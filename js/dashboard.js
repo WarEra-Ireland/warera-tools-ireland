@@ -707,99 +707,92 @@ const DashboardTool = (() => {
 
   const TRAIN_ROWS = 3;   // rows a group lists before "more"
   function renderTraining(s, v) {
-    const u = encodeURIComponent(s.username);
-    const link = (q = '') => `#training?u=${u}${q}`;
+    // What the card lists, in which order and where each row leads: the summary's own card (EmployeeSummaryCard).
+    const c = EmployeeSummaryCard.of(s, { rows: TRAIN_ROWS });
     const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
-    if (!s.employees) { v.setNote('training', ''); v.setBody('training', lead('No employees', 'Hire into one of your companies to start training.')); return; }
-    v.setNote('training', plural(s.employees, 'employee'));
+    if (!c.employees) { v.setNote('training', ''); v.setBody('training', lead('No employees', 'Hire into one of your companies to start training.')); return; }
+    v.setNote('training', plural(c.employees, 'employee'));
 
     const money = (n, dp = 3) => `${n < 0 ? '−' : '+'}₿${Math.abs(n).toFixed(dp)}`;
     const dur = ms => escapeHtml(formatDuration(ms));
     const b = text => `<strong>${escapeHtml(text)}</strong>`;
-    const waiting = { plan: 'Comparing assignments', values: 'Valuing trainings', keep: 'Checking who is worth keeping' }[s.pending];
 
     // What there is to gain, and where it comes from.
-    const sources = !s.gain ? [] : [
-      ['asg', 'Assignments', s.gain.assignments, '&tab=assignments'],
-      ['train', 'Training', s.gain.training, ''],
-      ['hire', 'Hiring', s.gain.hiring, ''],
-    ].filter(x => x[2] >= 0.0005);
-    const total = sources.reduce((sum, x) => sum + x[2], 0);
-    const earning = s.profit == null ? '' : `₿${s.profit.toFixed(2)} a day`;
-    const figure = !s.gain ? `<div class="dash-tr-figure flat"><b>Gains unavailable</b></div><p>Product prices didn't load, so nothing here can be valued.</p>`
+    const { sources, total, waiting } = c.gain;
+    const earning = c.gain.earning == null ? '' : `₿${c.gain.earning.toFixed(2)} a day`;
+    const figure = !c.gain.priced ? `<div class="dash-tr-figure flat"><b>Gains unavailable</b></div><p>Product prices didn't load, so nothing here can be valued.</p>`
       : total ? `<div class="dash-tr-figure" title="Extra profit a day at today's prices, averaged over each employee's remaining career: the planner's assignments, and the trainings, hires and replacements your energy pays for before 00:00 UTC."><b>${money(total, 2)}</b> a day to gain</div>
-          <p>${earning ? `On top of the ${earning} your employees earn now. ` : ''}Averaged over ${s.plan?.steps && s.plan.horizon !== 'career' ? `the planner's ${plural(s.plan.days, 'day')} and ` : ''}their careers.</p>`
+          <p>${earning ? `On top of the ${earning} your employees earn now. ` : ''}Averaged over ${c.gain.days != null ? `the planner's ${plural(c.gain.days, 'day')} and ` : ''}their careers.</p>`
       : `<div class="dash-tr-figure flat"><b>${waiting ? 'Working out what there is to gain' : 'Nothing to gain right now'}</b></div>${earning ? `<p>Your employees earn ${earning}.</p>` : ''}`;
-    const split = sources.length > 1 ? `<div class="dash-tr-split" aria-hidden="true">${sources.map(([cls, , n]) => `<i class="${cls}" style="flex:${(n / total).toFixed(4)}"></i>`).join('')}</div>` : '';
-    const keys = sources.length ? `<div class="dash-tr-keys">${sources.map(([cls, label, n, q]) =>
-      `<a class="dash-tr-key" href="${link(q)}"><i class="${cls}"></i>${sources.length > 1 ? `${label} <b>${money(n, 2)}</b>` : `All from ${label.toLowerCase()}`}</a>`).join('')}</div>` : '';
+    const split = sources.length > 1 ? `<div class="dash-tr-split" aria-hidden="true">${sources.map(x => `<i class="${x.key}" style="flex:${(x.value / total).toFixed(4)}"></i>`).join('')}</div>` : '';
+    const keys = sources.length ? `<div class="dash-tr-keys">${sources.map(x =>
+      `<a class="dash-tr-key" href="${x.href}"><i class="${x.key}"></i>${sources.length > 1 ? `${x.label} <b>${money(x.value, 2)}</b>` : `All from ${x.label.toLowerCase()}`}</a>`).join('')}</div>` : '';
     const status = waiting ? `<div class="dash-tr-status" role="status"><span class="dash-spinner"></span>${waiting}… the figures may change.</div>` : '';
 
     // Energy, and today's trainings.
-    const share = (n, of) => of > 0 ? Math.max(0, Math.min(100, n / of * 100)).toFixed(1) : 0;
+    const share = x => x == null ? 0 : x.toFixed(1);
     const meter = (label, value, bar, note) => `<div class="dash-tr-meter">
         <div class="dash-tr-meter-h"><span>${label}</span><b>${value}</b></div>
         <div class="dash-tr-bar" aria-hidden="true">${bar}</div>
         <div class="dash-tr-meter-s">${note}</div>
       </div>`;
-    const full = escapeHtml(s.energyFull.replace(/^./, c => c.toLowerCase()));
-    const energy = s.energy == null ? meter('Energy', '–', '', 'unavailable')
-      : meter('Energy', `${s.energy}${s.energyMax ? `<small> / ${s.energyMax}</small>` : ''}`,
-        `<i class="energy" style="width:${share(s.energy, s.energyMax || s.energy)}%"></i>`,
-        s.actions > 0 ? `${plural(s.actions, 'action')} · ${full}` : s.tenIn != null ? `10 more in ${dur(s.tenIn)}` : full);
-    const trained = !s.trainable ? meter('Trained today', '–', '', 'no trainings left')
-      : meter('Trained today', `${s.trained}<small> / ${s.trainable}</small>`,
-        `<i class="done" style="width:${share(s.trained, s.trainable)}%"></i><i class="hand" style="width:${share(s.hands, s.trainable)}%"></i>`,
-        `${s.hands ? `${plural(s.hands, 'hand')} waiting · ` : ''}resets in ${dur(s.untilReset)}`);
+    const full = c.energy ? escapeHtml(c.energy.full.replace(/^./, ch => ch.toLowerCase())) : '';
+    const energy = !c.energy ? meter('Energy', '–', '', 'unavailable')
+      : meter('Energy', `${c.energy.value}${c.energy.max ? `<small> / ${c.energy.max}</small>` : ''}`,
+        `<i class="energy" style="width:${share(c.energy.share)}%"></i>`,
+        c.energy.actions > 0 ? `${plural(c.energy.actions, 'action')} · ${full}` : c.energy.tenIn != null ? `10 more in ${dur(c.energy.tenIn)}` : full);
+    const trained = !c.trained ? meter('Trained today', '–', '', 'no trainings left')
+      : meter('Trained today', `${c.trained.done}<small> / ${c.trained.of}</small>`,
+        `<i class="done" style="width:${share(c.trained.share)}%"></i><i class="hand" style="width:${share(c.trained.handsShare)}%"></i>`,
+        `${c.trained.hands ? `${plural(c.trained.hands, 'hand')} waiting · ` : ''}resets in ${dur(c.trained.untilReset)}`);
 
     // Next actions, in the Training page's groups.
     const at = a => `<span class="dash-tr-co">${iconHtml(a.itemCode)}${escapeHtml(a.company)}</span>`;
-    const row = ({ icon, what, sub = '', value = '', q = '' }) => `<a class="dash-tr-row" href="${link(q)}">
+    const row = ({ icon, what, sub = '', value = '', href }) => `<a class="dash-tr-row" href="${href}">
         <span class="dash-tr-ic" aria-hidden="true">${icon}</span>
         <span class="dash-tr-main">${what}${sub ? `<small>${sub}</small>` : ''}</span>${value ? `<span class="dash-tr-v">${value}</span>` : ''}</a>`;
-    const more = (n, word, q, many) => n > 0 ? `<a class="dash-tr-more" href="${link(q)}">${plural(n, `more ${word}`, `more ${many || `${word}s`}`)}</a>` : '';
+    const more = ({ n, href }, word, many) => n > 0 ? `<a class="dash-tr-more" href="${href}">${plural(n, `more ${word}`, `more ${many || `${word}s`}`)}</a>` : '';
     const group = (title, meta, rows, cls = '') => rows ? `<h4 class="dash-tr-h${cls}">${title}${meta ? `<span>${meta}</span>` : ''}</h4>${rows}` : '';
     const perDay = n => `<span class="${n < 0 ? 'dash-neg' : 'dash-pos'}">${money(n)}</span><small>/day</small>`;
 
-    const nowRow = a => a.kind === 'hand' ? row({ icon: '🃏', what: `Pick a card for ${b(a.name)}`, sub: `${escapeHtml(a.detail)} · ${at(a)}`, q: `&tab=train&emp=${encodeURIComponent(a.emp)}` })
-      : a.kind === 'move' ? row({ icon: '🧭', what: `Move ${b(a.name)} to ${escapeHtml(a.to)}`, sub: `Instead of ${a.detail} them: moving is free · ${at(a)}`, q: '&tab=assignments' })
-      : row({ icon: '✂️', what: `Fire ${b(a.name)}`, sub: `${escapeHtml(a.detail.replace(/^./, c => c.toUpperCase()))} · ${at(a)}`, q: `&tab=keep&emp=${encodeURIComponent(a.emp)}` });
-    const now = s.now.slice(0, TRAIN_ROWS).map(nowRow).join('') + more(s.now.length - TRAIN_ROWS, 'to do now', '', 'to do now');
+    const nowRow = a => a.kind === 'hand' ? row({ icon: '🃏', what: `Pick a card for ${b(a.name)}`, sub: `${escapeHtml(a.detail)} · ${at(a)}`, href: a.href })
+      : a.kind === 'move' ? row({ icon: '🧭', what: `Move ${b(a.name)} to ${escapeHtml(a.to)}`, sub: `Instead of ${a.detail} them: moving is free · ${at(a)}`, href: a.href })
+      : row({ icon: '✂️', what: `Fire ${b(a.name)}`, sub: `${escapeHtml(a.detail.replace(/^./, ch => ch.toUpperCase()))} · ${at(a)}`, href: a.href });
+    const now = c.now.rows.map(nowRow).join('') + more(c.now.more, 'to do now', 'to do now');
 
-    // Self-work sits where the page puts it: after the actions.
-    const selfRow = s.selfWork ? row({ icon: '🛠️', what: `Self-work ${plural(s.selfWork.times, 'time')} in ${b(s.selfWork.company)}`,
-      sub: `${iconHtml(s.selfWork.itemCode)}${s.selfWork.energy} energy, so the bar isn't full at 00:00 UTC` }) : '';
+    // Self-work comes after the actions.
     const spendRow = a => {
+      if (a.kind === 'self') return row({ icon: '🛠️', what: `Self-work ${plural(a.times, 'time')} in ${b(a.company)}`,
+        sub: `${iconHtml(a.itemCode)}${a.energy} energy, so the bar isn't full at 00:00 UTC`, href: a.href });
       const value = a.perDay != null ? perDay(a.perDay) : `≈ ${a.pp < 0 ? '−' : '+'}${Math.abs(a.pp).toFixed(1)}<small> PP</small>`;
-      return (a.kind === 'hire' ? row({ icon: '➕', what: `Recruit in ${b(a.company)}`, sub: `${iconHtml(a.itemCode)}${escapeHtml(a.detail)}`, value, q: '&tab=hire' })
-        : a.kind === 'train' ? row({ icon: '🎓', what: `Train ${b(a.name)}`, sub: `${at(a)} · ${escapeHtml(a.detail)}`, value, q: `&tab=train&emp=${encodeURIComponent(a.emp)}` })
-        : row({ icon: '🔁', what: `Replace ${b(a.name)}`, sub: `${at(a)} · ${escapeHtml(a.detail)}`, value, q: `&tab=keep&emp=${encodeURIComponent(a.emp)}` }));
+      return a.kind === 'hire' ? row({ icon: '➕', what: `Recruit in ${b(a.company)}`, sub: `${iconHtml(a.itemCode)}${escapeHtml(a.detail)}`, value, href: a.href })
+        : a.kind === 'train' ? row({ icon: '🎓', what: `Train ${b(a.name)}`, sub: `${at(a)} · ${escapeHtml(a.detail)}`, value, href: a.href })
+        : row({ icon: '🔁', what: `Replace ${b(a.name)}`, sub: `${at(a)} · ${escapeHtml(a.detail)}`, value, href: a.href });
     };
-    const spend = s.spend.map(spendRow).join('') + selfRow + more(s.ready - s.spend.length, 'action', '');
-    const covers = s.actions == null || !s.ready ? '' : s.actions > 0 ? `energy for ${Math.min(s.actions, s.ready)} of ${s.ready}` : 'no energy yet';
+    const spend = c.spend.rows.map(spendRow).join('') + more(c.spend.more, 'action');
+    const covers = !c.spend.covers ? '' : c.spend.covers.actions > 0 ? `energy for ${c.spend.covers.actions} of ${c.spend.covers.of}` : 'no energy yet';
 
     const part = p => p.kind === 'move' ? `Move ${b(p.who)} to ${escapeHtml(p.to)}`
       : p.kind === 'swap' ? `Swap ${b(p.who)}`
       : p.kind === 'switch' ? `Switch ${b(p.who)} to ${escapeHtml(p.to)}`
       : p.kind === 'give' ? `Give ${b(p.who)} a tool` : `Remove ${b(p.who)}'s tool`;
     const stepIcon = { move: '🧭', swap: '🔀', switch: '🏭', give: '🔧', remove: '🔧' };
-    const stepRow = x => row({ icon: stepIcon[x.parts[0].kind], what: part(x.parts[0]), q: '&tab=assignments', value: perDay(x.perDay),
+    const stepRow = x => row({ icon: stepIcon[x.parts[0].kind], what: part(x.parts[0]), href: x.href, value: perDay(x.perDay),
       sub: [...x.parts.slice(1).map(p => `with: ${part(p)}`), ...x.parts.filter(p => p.tool).map(p => escapeHtml(p.tool))].join(' · ') });
-    const steps = s.plan?.steps || [];
-    const plan = s.plan?.running ? `<div class="dash-tr-wait"><span class="dash-spinner"></span>The planner is comparing assignments…</div>`
-      : steps.slice(0, TRAIN_ROWS).map(stepRow).join('') + more(steps.length - TRAIN_ROWS, 'step', '&tab=assignments');
-    const planMeta = steps.length ? `${plural(steps.length, 'step')} · ${money(s.plan.gain, 2)} ${s.plan.horizon === 'career' ? 'over their careers' : `over ${plural(s.plan.days, 'day')}`}${s.plan.cancelled ? ', search cut short' : ''}` : '';
+    const plan = c.plan.running ? `<div class="dash-tr-wait"><span class="dash-spinner"></span>The planner is comparing assignments…</div>`
+      : c.plan.rows.map(stepRow).join('') + more(c.plan.more, 'step');
+    const planMeta = c.plan.steps ? `${plural(c.plan.steps, 'step')} · ${money(c.plan.gain, 2)} ${c.plan.horizon === 'career' ? 'over their careers' : `over ${plural(c.plan.days, 'day')}`}${c.plan.cancelled ? ', search cut short' : ''}` : '';
 
-    const checkRow = a => a.kind === 'disabled' ? row({ icon: '⏸', q: '&tab=assignments',
+    const checkRow = a => a.kind === 'disabled' ? row({ icon: '⏸', href: a.href,
         what: a.companies === 1 ? `${b(a.company)} is disabled` : `${b(`${a.companies} companies`)} are disabled`,
         sub: `${plural(a.idle, 'employee')} idle there: no work, training or pay${a.moving ? ` · the planner moves ${a.moving === a.idle ? (a.idle === 1 ? 'them' : 'all of them') : a.moving} out` : ''}` })
-      : a.kind === 'nohire' ? row({ icon: '🚫', what: `Don't hire into ${b(a.company)}`, sub: `${iconHtml(a.itemCode)}A new hire there would lose money`, q: '&tab=hire' })
-      : row({ icon: '⚠️', what: a.to ? `Move ${b(a.name)} to ${escapeHtml(a.to)}` : `Check ${b(a.name)}'s company`, sub: `${escapeHtml(a.why)} · ${at(a)}`, q: '&tab=assignments' });
-    const check = s.check.slice(0, TRAIN_ROWS).map(checkRow).join('') + more(s.check.length - TRAIN_ROWS, 'to check', '', 'to check');
+      : a.kind === 'nohire' ? row({ icon: '🚫', what: `Don't hire into ${b(a.company)}`, sub: `${iconHtml(a.itemCode)}A new hire there would lose money`, href: a.href })
+      : row({ icon: '⚠️', what: a.to ? `Move ${b(a.name)} to ${escapeHtml(a.to)}` : `Check ${b(a.name)}'s company`, sub: `${escapeHtml(a.why)} · ${at(a)}`, href: a.href });
+    const check = c.check.rows.map(checkRow).join('') + more(c.check.more, 'to check', 'to check');
 
     const list = group('Do now', '', now, ' now') + group('Spend energy', covers, spend) + group('Assignments', planMeta, plan) + group('Check', '', check);
     v.setBody('training', `
-      ${s.reload ? `<div class="dash-note"><span>A training choice was recorded on the Training page. <a href="${link()}">Reload your employees there</a> for fresh recommendations.</span></div>` : ''}
+      ${c.reload ? `<div class="dash-note"><span>A training choice was recorded on the Training page. <a href="${c.href()}">Reload your employees there</a> for fresh recommendations.</span></div>` : ''}
       <div class="dash-tr-gain">${figure}${split}${keys}${status}</div>
       <div class="dash-tr-meters">${energy}${trained}</div>
       <div class="dash-tr-list">${list || '<p class="dash-tr-none">Nothing to do right now.</p>'}</div>`);

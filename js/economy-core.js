@@ -74,6 +74,25 @@ const EconomyCore = (() => {
   }
 
   /*
+   *  One full energy bar spent on self-work, on the best-margin product
+   *  among `companies` (company records) that has a price. `energy` is the
+   *  bar's size, `production` the Production skill's value, `cost` the
+   *  energy a work takes, `perPP(code)` a product's margin per PP or null.
+   *  { energy, cost, actions, pp, profit, company, companies }: every
+   *  company making that product earns the same per work, `company` is the
+   *  first of them. null when a figure is missing or nothing has a price.
+   */
+  function fullBarSelfWork({ energy, production, cost, companies, perPP }) {
+    if (![energy, production, cost].every(Number.isFinite) || energy < 0 || production < 0 || cost <= 0) return null;
+    const best = bestProduct([...new Set(companies.map(c => c.itemCode).filter(Boolean))], perPP);
+    if (!best) return null;
+    const actions = Math.floor(energy / cost);
+    const { pp, income } = selfWork({ works: actions, production, perPP: best.margin });
+    const making = companies.filter(c => c.itemCode === best.item);
+    return { energy, cost, actions, pp, profit: income, company: making[0], companies: making };
+  }
+
+  /*
    *  Where energy goes: trainings come first while each is worth more than
    *  a self-work, best first, as many as the actions pay for; the rest is
    *  self-worked. `actions` is the energy actions available (a fraction
@@ -302,7 +321,7 @@ const EconomyCore = (() => {
   }
 
   return { HOURS_PER_DAY, MIN_COMPANIES, MANAGEMENT_PCT_PER_POINT, AMOUNTS, managementPct, marginPerPP, engineDailyProd,
-           bestProduct, selfWork, spendEnergy, prepare, companies, managerJob, day };
+           bestProduct, selfWork, fullBarSelfWork, spendEnergy, prepare, companies, managerJob, day };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = EconomyCore;

@@ -1,0 +1,48 @@
+# The parts of the extension's content script, in this order: each uses
+# what the ones before it declare. The extension's build
+# (extension/build.sh) puts them one after another inside a single
+# function. Three lines are the build's own:
+#   @host          what the script runs in: the extension's link to its
+#                  frame (extension/src/frame-link.js), which starts reading
+#                  the settings, and in Chrome its link to its script in the
+#                  page's own world (extension/src/page-link.js)
+#   @settled       where the settings must have been read: GameData
+#                  listening and holding the game's first answers, then the
+#                  wait for the settings (extension/src/settled.js)
+#   @model-worker  where the model worker comes from, the extension's frame
+#                  (MODEL_WORKER), and what its self-check should answer
+@host
+userscript/src/bridge.js
+userscript/src/page-probes.js
+js/shared.js
+js/loot-core.js
+js/loot-market.js
+js/employee-team.js
+js/employee-summary-card.js
+js/economy-inputs.js
+js/fighting-inputs.js
+userscript/src/game-data.js
+@settled
+userscript/src/game-look.js
+userscript/src/player.js
+userscript/src/dock.js
+userscript/src/item-tiles.js
+userscript/src/craft-rules.js
+userscript/src/craft-window.js
+userscript/src/bar-rules.js
+userscript/src/bar-marks.js
+userscript/src/loot-view.js
+userscript/src/page-sketch.js
+userscript/src/model-check.js
+@model-worker
+userscript/src/model-worker.js
+userscript/src/training-view.js
+userscript/src/hire-rules.js
+userscript/src/candidate-cards.js
+userscript/src/hire-marks.js
+userscript/src/train-rules.js
+userscript/src/train-window.js
+userscript/src/train-marks.js
+userscript/src/fighting-view.js
+userscript/src/diagnostics.js
+userscript/src/main.js

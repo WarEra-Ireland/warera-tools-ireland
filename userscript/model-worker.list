@@ -1,0 +1,22 @@
+# The modules the employee model's worker runs after the site's planner
+# worker, in this order: the Employee Training summary's (the site's, then
+# what hears its messages), then the fighting build search's. The
+# extension's build (extension/build.sh) puts them in the package as they
+# are, and its worker loads them with importScripts. Each uses what the ones
+# before it declare, and the two files from userscript/src/ each take over
+# the worker's onmessage from the one before.
+js/economy-core.js
+js/skill-rules.js
+js/manager-core.js
+js/employee-assignments.js
+js/economy-inputs.js
+js/economy-snapshot.js
+js/employee-summary.js
+userscript/src/summary-worker.js
+js/fighting-core.js
+js/fighting-inputs.js
+js/fighting-snapshot.js
+js/fighting-search.js
+js/fighting-compare.js
+userscript/src/fighting-brief.js
+userscript/src/fighting-worker.js

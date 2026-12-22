@@ -979,7 +979,8 @@ impl KeepSession {
     pub fn row(&mut self, employee: usize, feed: Js<keep::Feed>) -> Result<Js<keep::Row>, JsValue> {
         Js::new(&self.0.row(employee, feed.decode()?).map_err(js_error)?)
     }
-    /// A paid hand in `roster`: `options` is `{ alt, slots, rate }`.
+    /// A paid hand in `roster`: `options` is `{ alt, slots, rate,
+    /// management }`, management levels added to the rarity odds.
     #[wasm_bindgen(js_name = freshSet)]
     pub fn fresh_set(
         &mut self,

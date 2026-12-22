@@ -1,0 +1,79 @@
+/*
+ *  ITEM TILES
+ *  The game's item tiles on the page, and small marks on them. The game
+ *  draws every item with one component, which is given the item's record
+ *  (a weapon or a piece of equipment) or its code alone (scraps, a case).
+ *  That is read from the component, not from what the tile shows, so a mark
+ *  belongs to the very item the game drew, whatever skin its picture wears.
+ *  An action icon or a craft percentage sits in the empty top left corner
+ *  of the picture and lets clicks through to the tile.
+ */
+const ItemTiles = (() => {
+  const MARK = 'data-irish-mark';
+  const ICONS = {
+    Craft: 'M4 20 15 9l-2-2L2 18zm5-17 1-2q11 3 13 14l-2 1-5-7-1 1-3-3 1-1z',
+    Open: 'M2 10h20v11H2Zm9 2v3h2v-3ZM2 9V7a4 4 0 0 1 4-4h12a4 4 0 0 1 4 4v2Z',
+    Sell: 'M2 3h10l10 10-9 9L2 11Zm5 3a2 2 0 1 0 0 4 2 2 0 1 0 0-4',
+    Dismantle: 'M4 3l4 4-1 2-2 1-4-4a6 6 0 0 0 8 7l9 9 4-4-9-9A6 6 0 0 0 4 3',
+  };
+
+  function actionIcon(action) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', action);
+    svg.style.cssText = 'display:block;width:14px;height:14px;fill:currentColor;pointer-events:none;';
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', ICONS[action]);
+    path.setAttribute('fill-rule', 'evenodd');
+    svg.append(path);
+    return svg;
+  }
+
+  /**
+   * Every item tile drawn now, as the game's component that draws it was
+   * given the item: { box (the picture's box, where a mark goes), id, code,
+   * record, equipped }. A weapon or a piece of equipment comes with its
+   * record ({ _id, code, skills, state, maxState }) and whether the game
+   * marks it equipped; scraps, a case and the like have a code alone. A
+   * tile too small for a mark is left out.
+   */
+  function all() {
+    try {
+      const { data, els } = PageProbes.read('items', document, 'img', MARK);
+      return data.map(({ at, ...item }) => ({ box: els[at].parentElement, ...item }));
+    } catch { return []; }
+  }
+
+  // Inventory actions get a fixed-size icon. The craft window's options
+  // keep their numeric badges, including the random option.
+  function mark(box, m) {
+    let el = box.querySelector(`:scope > [${MARK}]`);
+    if (!m || getComputedStyle(box).position === 'static') { el?.remove(); return; }
+    const sign = m.action || `${m.go ? 1 : 0}|${m.text}`;
+    if (el?.getAttribute(MARK) === sign) return;
+    el?.remove();
+    el = document.createElement('span');
+    el.setAttribute(MARK, sign);
+    const corner = 'position:absolute;top:0;left:0;z-index:3;pointer-events:none;';
+    if (m.action) {
+      const colors = m.action === 'Dismantle' ? 'color:#ACC4C9;background:linear-gradient(115deg,#203033,#172225);'
+        : 'color:#9FCCAA;background:linear-gradient(115deg,#20462D,#102616);';
+      el.style.cssText = corner + colors + 'display:grid;place-items:center;width:18px;height:18px;border-radius:50%;box-shadow:0 0 0 1px #090E0F;';
+      el.append(actionIcon(m.action));
+    } else {
+      el.style.cssText = corner + GameLook.badge(m.go ? 'green' : 'gray', true);
+      el.textContent = m.text;
+    }
+    box.append(el);
+  }
+
+  /** Takes every mark off the page. */
+  function clear() {
+    for (const el of document.querySelectorAll(`[${MARK}]`)) el.remove();
+  }
+
+  const marks = () => document.querySelectorAll(`[${MARK}]`).length;
+
+  return { all, mark, clear, marks };
+})();

@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Irish tools</title>
+<style>
+  :root { color-scheme: light dark; --page: #fff; --text: #1d2528; --soft: #5b6b70; --line: #d5dde0; --go: #1f7a4d; }
+  @media (prefers-color-scheme: dark) { :root { --page: #12191c; --text: #e3eaec; --soft: #93a6ab; --line: #2c3a3f; --go: #3fae74; } }
+  body { margin: 0; padding: 16px; min-width: 260px; max-width: 480px; background: var(--page); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+  h1 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 1rem; }
+  h1 img { width: 24px; height: 16px; }
+  p { margin: 0 0 10px; color: var(--soft); }
+  ul { margin: 0 0 12px; padding: 0; list-style: none; }
+  li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  li b { font-weight: 600; }
+  li span[data-yes] { color: var(--go); }
+  button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--go); background: var(--go); color: #fff; cursor: pointer; }
+</style>
+<h1><img src="icon-48.png" alt="">Irish tools</h1>
+<p>The tools run inside the game's pages, and read your game data through the tools' server. The extension needs to be allowed on both.</p>
+<ul id="sites"></ul>
+<button type="button" id="allow" hidden>Allow</button>
+<p id="done" hidden>All set. Open the game, or reload its tab.</p>
+<script src="sites.js"></script>
+<script src="options.js"></script>

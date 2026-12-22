@@ -186,10 +186,16 @@ function premiumFailures(text) {
  *  ALLOWED_ORIGINS is a comma-separated list. A request with no Origin
  *  (curl, the GitHub Actions log scripts) is allowed through - CORS only
  *  constrains browsers, and blocking it would break the data logs.
+ *
+ *  A browser extension's origin is allowed too: the in-game tools'
+ *  requests are sent from their extension's own frame, whose origin
+ *  differs by browser and, in Firefox, by install, so it can't be listed.
  */
+const EXTENSION_ORIGIN = /^(?:chrome|moz|safari-web)-extension:\/\//;
 function allowedOrigin(request, env) {
   const origin = request.headers.get('Origin');
   if (!origin) return null;
+  if (EXTENSION_ORIGIN.test(origin)) return origin;
   const list = (env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
   return list.includes(origin) ? origin : false;
 }

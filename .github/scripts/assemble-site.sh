@@ -9,6 +9,13 @@
 #   .github/              CI config and these scripts
 #   wasm/                 the model's Rust sources: its build ships in js/wasm/
 #   worker/               the Cloudflare Worker, deployed with wrangler
+#   userscript/           the in-game tools' sources, which the browser
+#                         extension is built from
+#   extension/            the browser extension's sources: what ships is its
+#                         install page (extension/site/index.html) and, once
+#                         .github/scripts/extension-release.sh has fetched it
+#                         into extension/dist/release/, the signed Firefox
+#                         extension, all under extension/
 #   *.py                  the data bots' scripts, run in Actions
 #   README.md             the repo's docs
 #   CNAME                 a deployment from Actions ignores it: the custom
@@ -35,10 +42,15 @@ done
 # The one thing this deletes: its own previous output, at a fixed path.
 rm -rf -- _site
 mkdir -- _site
-git ls-files -z -- . ':!.github/' ':!wasm/' ':!worker/' ':!*.py' ':!README.md' ':!CNAME' ':!.gitignore' ':!.nojekyll' ':!js/wasm/' |
+git ls-files -z -- . ':!.github/' ':!wasm/' ':!worker/' ':!userscript/' ':!extension/' ':!*.py' ':!README.md' ':!CNAME' ':!.gitignore' ':!.nojekyll' ':!js/wasm/' |
   tar -cf - --null -T - | tar -xf - -C _site
 mkdir -p -- _site/js/wasm
 cp -- "${model[@]}" _site/js/wasm/
 node .github/scripts/stamp-tags.cjs _site
+mkdir -- _site/extension
+cp -- extension/site/index.html _site/extension/
+if [[ -d extension/dist/release ]]; then
+  cp -- extension/dist/release/* _site/extension/
+fi
 
 echo "assemble-site: $(find _site -type f | wc -l) files, $(du -sh --apparent-size -- _site | cut -f1), in $PWD/_site"

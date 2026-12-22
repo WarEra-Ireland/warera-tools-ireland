@@ -17,3 +17,6 @@ _site/
 # The employee model's build (wasm/build.sh, or wasm/fetch.sh without Rust).
 # The Site workflow builds it for the deploy.
 js/wasm/
+
+# The extension as extension/build.sh assembles it.
+extension/dist/
