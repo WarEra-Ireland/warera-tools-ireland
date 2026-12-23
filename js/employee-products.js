@@ -11,14 +11,17 @@
  *           above the game's average (EmployeeModel.SPIKE_RATIO)
  *   hold    it would pay at today's prices only, without a spike
  *   stay    no other good clears both prices
- *   off     the planner left the company out (plan.excluded) */
+ *   off     the planner left the company out (plan.excluded)
+ *   closes  the plan disables the company
+ *   disabled  it is disabled, and stays so under the plan */
 const EmployeeProducts = (() => {
   const EP = typeof module !== 'undefined' ? require('./employee-planner.js') : EmployeePlanner;
   const TOP = 3;
 
   /* companies: [{ id, product, disabled }] in getCompanies order.
    * plan: the page's planner result (EmployeeAssignments onResult): its
-   * `products` ({ switches, holds }) and `excluded`.
+   * `products` ({ switches, holds }), `excluded` and `companies` (those it
+   * turns on, judged as working, and off).
    * market: { list, gameMargin }, for each good's margin at both prices.
    * Each row: { id, product, verdict, report, hold, now and target (the
    * current and the switched-to or held good's margins), alternatives: the TOP other goods by worse-of-two margin, each
@@ -31,10 +34,11 @@ const EmployeeProducts = (() => {
       const report = products.switches.find(w => w.company === c.id) || null;
       const hold = report ? null : products.holds.filter(h => h.company === c.id).sort((a, b) => b.live - a.live)[0] || null;
       const excluded = (plan?.excluded || []).find(x => x.company === c.id) || null;
-      const verdict = report ? 'switch' : c.disabled ? 'disabled' : excluded ? 'off' : hold ? (hold.spike ? 'spike' : 'hold') : 'stay';
+      const closes = !!plan?.companies?.disabled.includes(c.id), opens = !!plan?.companies?.enabled.includes(c.id);
+      const verdict = closes ? 'closes' : report ? 'switch' : c.disabled && !opens ? 'disabled' : excluded ? 'off' : hold ? (hold.spike ? 'spike' : 'hold') : 'stay';
       const alternatives = codes.filter(code => code !== c.product).map(margin).sort((a, b) => b.worse - a.worse || (a.code < b.code ? -1 : 1)).slice(0, TOP);
       const to = report?.to || hold?.to;
-      return { id: c.id, product: c.product, disabled: !!c.disabled, verdict, report, hold, excluded, now: margin(c.product), target: to ? margin(to) : null, alternatives };
+      return { id: c.id, product: c.product, disabled: !!c.disabled, opens, verdict, report, hold, excluded, now: margin(c.product), target: to ? margin(to) : null, alternatives };
     });
   }
 
@@ -45,6 +49,7 @@ const EmployeeProducts = (() => {
     stay: ['Stay', 'tr-badge-stay'],
     off: ['Not planned', 'tr-badge-stay'],
     disabled: ['Disabled', 'tr-badge-stay'],
+    closes: ['Plan disables it', 'tr-badge-close'],
   };
   const pct = v => `${Math.round(v * 100)}%`;
   const days = v => !Number.isFinite(v) ? 'never' : v <= 0 ? 'none' : v < 1 ? 'under a day' : `${Math.ceil(v)} day${Math.ceil(v) === 1 ? '' : 's'}`;
@@ -92,6 +97,8 @@ const EmployeeProducts = (() => {
         detail = `<small>${r.verdict === 'spike' ? `Today's margin is ${ratio != null ? `${ratio.toFixed(2)}×` : 'far above'} the game's average.` : 'Pays at today\'s prices only.'} At the game's prices it doesn't clear the minimum gain.</small>`;
       } else if (r.verdict === 'disabled') {
         detail = '<small>It makes nothing while disabled, so no product pays here.</small>';
+      } else if (r.verdict === 'closes') {
+        detail = '<small>Nobody works there under the plan, so no product pays.</small>';
       } else if (r.verdict === 'off') {
         detail = `<small>${h.esc(r.excluded.reason.replace(/^Not planned: /, ''))}</small>`;
       } else {
@@ -103,7 +110,7 @@ const EmployeeProducts = (() => {
       return `<tr style="--co:${h.colour(r.id)}">
         <td data-label="Company"><strong>${h.company(r.id)}</strong><small>${good(r.product)}</small>
           <small>Today ${h.today(r.id) == null ? '—' : h.perDay(h.today(r.id))}</small>${now}</td>
-        <td data-label="Verdict" class="tr-prod-verdict"><span class="tr-badge ${cls}">${label}</span>${to ? ` <span class="tr-prod-to">→ ${good(to)}</span>` : ''}${detail}</td>
+        <td data-label="Verdict" class="tr-prod-verdict"><span class="tr-badge ${cls}">${label}</span>${to ? ` <span class="tr-prod-to">→ ${good(to)}</span>` : ''}${r.opens ? '<small>With the company enabled, as the plan does.</small>' : ''}${detail}</td>
         <td data-label="Gain / day" class="num">${gain}</td>
         <td data-label="Payback" class="num">${w ? days(w.payback) : dash}</td>
         <td data-label="Break-even" class="num">${be}</td>

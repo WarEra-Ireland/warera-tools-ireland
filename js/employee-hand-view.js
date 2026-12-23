@@ -9,6 +9,8 @@
  *  handPick. `on` says who the hand was dealt to:
  *    id, who        the employee's id and name
  *    team           the loaded team, companyName(company) its names
+ *    place          the company (by id) the hand counts them in, when a plan
+ *                   counted as done says so (countedAt's), else null
  *    coworker(id)   a coworker's name
  *    subject()      the employee as the rules read them, for Long shot's odds
  *    disabled       whether their company is
@@ -19,7 +21,7 @@ const EmployeeHandView = (() => {
   const node = typeof module !== 'undefined' && typeof require === 'function';
   const EC = node ? require('./employee-core.js') : EmployeeCore;
   const Summary = node ? require('./employee-summary.js') : EmployeeSummary;
-  const { cardTitle, traitName, signedPP, RARITY_NAME } = Summary;
+  const { cardTitle, traitName, signedPP, RARITY_NAME, countedText } = Summary;
 
   const STAT = { production: 'Production', responsibility: 'Happiness', luck: 'Luck' };
   const STAT_SHORT = { production: 'Prod', responsibility: 'Happiness', luck: 'Luck' };
@@ -73,10 +75,10 @@ const EmployeeHandView = (() => {
   }
   // Why a careers' figure counts a plan of the card's own: the moves it
   // makes, less what they cost the rest of the team.
-  function planTagText(x) {
+  function planTagText(x, counted) {
     const moves = (x.outcomes?.length > 1 ? x.outcomes : [x]).map(o => o.plan?.description).filter(d => d && !d.startsWith('stay'));
     const which = x.outcomes?.length > 1 ? `the moves the trait it gives calls for (${[...new Set(moves)].join(' / ')})` : `these moves: ${moves[0]}`;
-    return `Taking this card changes the assignment plan. This figure plays the careers with ${which}, made today, less what they cost the rest of your team. Without the moves it is worth less.`;
+    return `Taking this card changes the assignment plan. This figure plays the careers with ${which}, made ${counted ? 'once you follow the plan' : 'today'}, less what they cost the rest of your team. Without the moves it is worth less.`;
   }
   // The Long contract card's note when its value counts moving them to
   // company `to` (EmployeeSummary.contractMove's) first: { text, title }.
@@ -87,18 +89,26 @@ const EmployeeHandView = (() => {
   }
 
   // --- The card to take ---
+  // Why a hand is valued where its employee works now (`kept`, withQuotes'), or ''.
+  const keptText = (hand, who) => hand.kept === 'plan' ? `The plan moves ${who} into a disabled company, so these count only while ${who} works.`
+    : hand.kept === 'closed' ? `The plan disables ${who}'s company, so these count only while ${who} works. Pick the card first: the game doesn't let you pick one in a disabled company.`
+    : hand.kept ? `These count ${who} staying ${hand.counted ? 'where the plan puts them' : 'where they work now'}.` : '';
+  // The same with, for a hand valued with the plan done, what that counts.
+  const basisText = (hand, who) => [countedText(hand.counted, who), keptText(hand, who)].filter(Boolean).join(' ');
   /**
    * The card to take (EmployeeSummary.handPick: each card's figure, the
-   * careers' once they are in, `career()` the hand's), with `notes`: when
-   * the pick is a gamble against a sure card, what a pair's value leaves
-   * out, a Long contract's move, and which cards were left out because they
-   * can't be priced. { pick, best, notes }; best null while there is none.
+   * careers' once they are in, `career()` the hand's), with `notes`: that
+   * the hand counts the plan done, or the employee where they work now (basisText), when the
+   * pick is a gamble against a sure card, what a pair's value leaves out, a
+   * Long contract's move, and which cards were left out because they can't
+   * be priced. { pick, best, notes }; best null while there is none.
    */
   function verdict(hand, career, on) {
     const pick = Summary.handPick(hand, career);
-    if (!pick.best) return { pick, best: null, notes: pick.none ? ['None of these cards can be priced. Pick by the traits.'] : [] };
+    const kept = pick.pending ? '' : basisText(hand, on.who);
+    if (!pick.best) return { pick, best: null, notes: pick.none ? ['None of these cards can be priced. Pick by the traits.'] : kept && pick.figures ? [kept] : [] };
     const { best, next, gamble, unpriced } = pick;
-    const notes = [], name = x => cardName(x.c, on);
+    const notes = kept ? [kept] : [], name = x => cardName(x.c, on);
     // The outcomes are compared price to price: the careers give a card's average alone.
     if (gamble) notes.push(`${name(best)} has the highest average, but it's a gamble: by price, ${Math.round(100 * gamble.worse)}% of its outcomes are worth less than ${name(next)}.`);
     const names = [...new Set(unpriced.map(traitName))];
@@ -108,12 +118,12 @@ const EmployeeHandView = (() => {
       notes.push(`${name(x)} counts only ${traitName(kept)}. ${traitName(x.leftOut)}${effect ? ` (${effect})` : ''} would add to that${x === best ? '' : ', so weigh it yourself if the cards are close'}.`);
     }
     if (best.c.card === 'longContract') {
-      const to = Summary.contractMove(best, on.id, on.team, pick.figures.get(best)), days = EC.CFG.cards.longContractDays;
+      const to = Summary.contractMove(best, on.id, on.team, pick.figures.get(best), on.place), days = EC.CFG.cards.longContractDays;
       notes.push(to ? `Move ${on.who} to ${on.companyName(to)}, then take ${name(best)}: once it's taken they can't be moved or fired for ${days} days.`
         : `${name(best)} keeps them where they are: they can't be moved or fired for ${days} days.`);
     }
     // The careers ran and no card changed anything in them: they can't rank the hand.
-    if (pick.unseen) notes.push(`The careers find that none of these cards changes anything for ${on.who} where the plan puts them, so they can't rank them: the figures are prices.`);
+    if (pick.unseen) notes.push(`The careers find that none of these cards changes anything for ${on.who} where ${hand.kept && !hand.counted ? 'they work now' : 'the plan puts them'}, so they can't rank them: the figures are prices.`);
     for (const x of pick.unpricedRows) {
       notes.push(`${name(x)} is left out. ${(x.note || 'This tool can\'t price it').replace(/\.$/, '')}. Weigh it yourself.`);
     }
@@ -135,10 +145,11 @@ const EmployeeHandView = (() => {
     const pending = hand.pricing?.status === 'pending';
     if (!pending && !planning) {
       if (careers) return { busy: true, text: `Running ${careers} careers… The pick may still change.` };
-      const final = tools ? 'Final values, with tools placed by the assignment plan.' : 'Final values.';
+      const final = tools && (!hand.kept || hand.kept === 'price') ? 'Final values, with tools placed by the assignment plan.' : 'Final values.';
       const staying = hand.pricing?.status === 'done' ? [] : pick.figures ? Summary.stayingFigures(pick) : null;
-      return { busy: false, text: !staying || staying.length === pick.figures.size ? 'Current-company values.'
-        : staying.length ? `${final} ${staying.map(x => cardTitle(x.c)).join(', ')}: current-company value${staying.length === 1 ? '' : 's'}.` : final };
+      const where = hand.counted ? 'planned-company' : 'current-company';
+      return { busy: false, text: !staying || staying.length === pick.figures.size ? `${where[0].toUpperCase()}${where.slice(1)} values.`
+        : staying.length ? `${final} ${staying.map(x => cardTitle(x.c)).join(', ')}: ${where} value${staying.length === 1 ? '' : 's'}.` : final };
     }
     const wait = hand.provisional ? 'The pick may still change.' : 'Wait before you pick.';
     return { busy: true, text: pending && planning ? `Valuing the cards… ${wait}`
@@ -205,7 +216,7 @@ const EmployeeHandView = (() => {
       const leftOut = x.leftOut ? `${esc(traitName(x.leftOut))} not counted` : '';
       const idle = esc(recruiterNote(x, on));
       // A Long contract's move, where its figure counts it.
-      const moveTo = f && (!f.careers || f.onPlan) ? Summary.contractMove(x, on.id, on.team, f.careers ? f : null) : null;
+      const moveTo = f && (!f.careers || f.onPlan) ? Summary.contractMove(x, on.id, on.team, f.careers ? f : null, on.place) : null;
       const moveNote = moveTo && contractMoveNote(moveTo, on);
       const groups = x.c.card === 'wildCard' && x.spread?.length ? polarityGroups(x.spread) : rollGroups(x.outcomes);
       const rolled = (x.outcomes.length || x.spread?.length || 0) > 1;
@@ -219,7 +230,7 @@ const EmployeeHandView = (() => {
         ? `Average over ${pick.careers.toLocaleString()} careers against taking nothing${f.ci == null ? '' : `; 95% sampling range ${signedPP(f.value - f.ci)} to ${signedPP(f.value + f.ci)} PP`}.`
         : `${x.detail ? `${x.detail} ` : ''}The price: today's change over the working days left. ${f.priceKept
           ? 'Reroll keeps it: each card of a new hand would be played with its own moves, which the careers can\'t do.'
-          : f.unseen ? `The careers found that no card of this hand changes anything for ${on.who} where the plan puts them, so the price stands.`
+          : f.unseen ? `The careers found that no card of this hand changes anything for ${on.who} where ${hand.kept && !hand.counted ? 'they work now' : 'the plan puts them'}, so the price stands.`
           : 'The careers\' figure replaces it once they are in.'}`;
       const range = !f ? '' : `<div class="tr-gc-range" aria-hidden="true"><i class="tr-gc-zero" style="left:${pct(0)}"></i>
         <i class="tr-gc-fill${f.value < 0 ? ' neg' : ''}${running && !f.careers ? ' muted' : ''}" style="left:${pct(Math.min(0, f.value))};width:${(Math.abs(at(f.value) - at(0))).toFixed(2)}%"></i>
@@ -235,8 +246,8 @@ const EmployeeHandView = (() => {
                ${range}${odds}
                ${leftOut ? `<div class="tr-gc-note">${leftOut}</div>` : ''}
                ${idle ? `<div class="tr-gc-note">${idle}</div>` : ''}
-               ${f.newPlan ? `<div><span class="tr-gc-tag" title="${esc(`Taking this card changes the assignment plan, for what it does to coworkers' training or Luck, which the careers don't play. They play this card without that plan, so this figure leaves it out.`)}">new plan not counted</span></div>` : ''}
-               ${f.onPlan && !moveTo ? `<div><span class="tr-gc-tag" title="${esc(planTagText(x))}">counts a new plan</span></div>` : ''}
+               ${f.newPlan ? `<div><span class="tr-gc-tag" title="${esc(`Taking this card changes the assignment plan, for what it does to coworkers' training or Luck or by moving ${on.who} into a disabled company, which the careers don't play. They play this card without that plan, so this figure leaves it out.`)}">new plan not counted</span></div>` : ''}
+               ${f.onPlan && !moveTo ? `<div><span class="tr-gc-tag" title="${esc(planTagText(x, hand.counted))}">counts a new plan</span></div>` : ''}
                ${moveNote ? `<div class="tr-gc-note tr-warn" title="${esc(moveNote.title)}">${esc(moveNote.text)}</div>` : ''}
                ${footer(x)}`}
         </div>
@@ -245,6 +256,6 @@ const EmployeeHandView = (() => {
     }).join('')}</div>`;
   }
 
-  return { STAT, STAT_SHORT, statGainText, longShotPct, effectText, verdict, refineLine, cards, perDayText };
+  return { STAT, STAT_SHORT, statGainText, longShotPct, effectText, basisText, verdict, refineLine, cards, perDayText };
 })();
 if (typeof module !== 'undefined') module.exports = EmployeeHandView;

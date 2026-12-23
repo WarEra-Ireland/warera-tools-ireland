@@ -427,7 +427,7 @@ pub fn candidate_value(candidate: &Candidate, options: &CandidateOptions) -> Can
             let e = first_hand(&expected, potential);
             let memo = Memo::default();
             let outlook = (working_days(&e) != 0.0 && potential != 0.0).then(|| {
-                model_only(training_outlook(&e, context, &Price::Model, 1.0, &memo)).value
+                model_only(training_outlook(&e, context, &Price::Model, 1.0, &memo)).worth()
             });
             (p, potential_value(&e, context, potential, alt, outlook, &memo))
         })
@@ -555,6 +555,9 @@ pub struct OwnTables {
     /// At each of `OUTLOOK_POTENTIALS`, by Production: the typical hire's
     /// training outlook per working day.
     outlook_per_day: [[f64; STAT_COUNT]; 2],
+    /// The share of the typical hire's outlook that is a Health kick's
+    /// (`Apart::whole`), at `RATIO_PRODUCTION`.
+    whole_share: f64,
     /// At each of `OUTLOOK_POTENTIALS`, by Luck: what it adds to the typical
     /// hire's outlook per working day over their own Luck (Luck moves the
     /// rarity of training hands).
@@ -598,7 +601,9 @@ impl OwnTables {
             * self.wage_ratio_at(wage - self.happiness_wage[r])
             * self.age_ratio[age];
         let days = self.working_days[age];
-        (0..potential).fold(0.0, |a, k| a + (per_day * (days - k as f64).max(0.0) - alt).max(0.0))
+        // A Health kick's day is worth as much whenever it is taken.
+        let left = |k: f64| if k < days { days - k * (1.0 - self.whole_share) } else { 0.0 };
+        (0..potential).fold(0.0, |a, k| a + (per_day * left(k as f64) - alt).max(0.0))
     }
 
     /// The outlook per working day at wage expectation `wage` against the
@@ -706,6 +711,8 @@ pub struct OwnTablesBuilder {
     /// `OUTLOOK_POTENTIALS`: at each of `OUTLOOK_STATS`, then at each of
     /// `OUTLOOK_LUCKS`, as far as worked out.
     outlooks: [Vec<f64>; 2],
+    /// `OwnTables::whole_share`.
+    whole_share: f64,
     /// The outlook per working day at each of `OUTLOOK_WAGES`, then at
     /// `OUTLOOK_AGE`, as far as worked out.
     ratio_outlooks: Vec<f64>,
@@ -763,6 +770,7 @@ impl OwnTablesBuilder {
             hours_left: hours,
             working_days: days,
             outlooks: Default::default(),
+            whole_share: 0.0,
             ratio_outlooks: Vec::new(),
             shared: Rc::default(),
             trait_rows: Default::default(),
@@ -795,9 +803,12 @@ impl OwnTablesBuilder {
                     1.0,
                     &Memo::default(),
                 ))
-                .value
             });
-            self.outlooks[i].push(outlook / typical_days);
+            self.outlooks[i].push(outlook.value / typical_days);
+            if i == 1 && OUTLOOK_STATS.get(point) == Some(&RATIO_PRODUCTION) && outlook.value > 0.0
+            {
+                self.whole_share = outlook.apart.whole / outlook.value;
+            }
             if i == 1 {
                 // The next stat's employee shares none of them.
                 self.shared = Rc::default();
@@ -922,6 +933,7 @@ impl OwnTablesBuilder {
             hours_left: std::mem::take(&mut self.hours_left),
             working_days: std::mem::take(&mut self.working_days),
             outlook_per_day: [low, high],
+            whole_share: self.whole_share,
             luck_gain_per_day: [low_luck, high_luck],
             wage_ratio,
             age_ratio,
@@ -1111,11 +1123,14 @@ fn best_of_chance(k: usize, draws: u32, slots: u32) -> f64 {
 }
 
 /// The mulberry32 generator.
-struct Mulberry32 {
+pub struct Mulberry32 {
     state: u32,
 }
 impl Mulberry32 {
-    fn next(&mut self) -> f64 {
+    pub fn new(seed: u32) -> Self {
+        Mulberry32 { state: seed }
+    }
+    pub fn next(&mut self) -> f64 {
         self.state = self.state.wrapping_add(0x6d2b79f5);
         let s = self.state;
         let mut t = (s ^ (s >> 15)).wrapping_mul(1 | s);
@@ -1741,6 +1756,9 @@ mod tests {
                 / days
         };
         let (low, high) = (per_day(5.0), per_day(8.0));
+        // Part of it is a Health kick's day, at the end whenever
+        // the card is taken.
+        assert!(tables.whole_share > 0.001 && tables.whole_share < 0.1, "{}", tables.whole_share);
         assert!(high > low * 1.01, "the outlook rises with the potential: {low} to {high}");
         let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs().max(1.0);
         // At Production 3 and the typical Luck, the tables hold those two
@@ -1751,7 +1769,8 @@ mod tests {
             (6, low + (high - low) / 3.0),
             (10, low + (high - low) * 5.0 / 3.0),
         ] {
-            let want_total = (0..k).fold(0.0, |a, j| a + want * (days - j as f64));
+            let worked = 1.0 - tables.whole_share;
+            let want_total = (0..k).fold(0.0, |a, j| a + want * (days - worked * j as f64));
             // At expectation 1 with no happiness (its wage is what the
             // happiness adds) and at their age, nothing moves the outlook.
             let r = typical.responsibility as usize;
@@ -1897,7 +1916,7 @@ mod tests {
                 1.0,
                 &Memo::default(),
             ))
-            .value;
+            .worth();
             let want =
                 potential_value(&e, &options.context, k, options.alt, Some(per), &Memo::default());
             let got = known(k).potential;

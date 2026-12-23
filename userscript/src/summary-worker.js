@@ -5,7 +5,8 @@
  *  only fetches (EmployeeTeam) and everything the site does with the
  *  answers happens here, in the site's own modules: the team and prices
  *  are shaped (EconomySnapshot, EmployeeSummary.marketOf), the planner
- *  searches (EmployeePlanner.recommend, told as EmployeeAssignments.planBrief
+ *  searches (EmployeePlanner.recommend, then what follows it on the site,
+ *  EmployeeKeptPlan.carryOn; told as EmployeeAssignments.planBrief
  *  tells it), and the trainings, hires and keep verdicts are valued and
  *  summed up (EmployeeSummary). The build puts this file under the site's
  *  planner worker, in the same scope, so it uses that worker's own pricing
@@ -18,7 +19,7 @@
  *    { kind: 'summary:toolCodes', n, codes }
  *        → { type: 'summary:toolCodes', n, tools }: which of the item
  *          codes are tools, by the model's own reader
- *    { kind: 'summary', id, team, market }
+ *    { kind: 'summary', id, team, market, rerolls, kept, longer }
  *        `team`: { user, companies (EmployeeTeam.entries), homeIncomeTax,
  *        tools ({ rows, complete } from EmployeeTeam.readToolLog, or null) }; `market`:
  *        EmployeeTeam.market's answer.
@@ -26,9 +27,15 @@
  *          known: first with the planner still searching, then with its
  *          steps, then as the values land; done with the last
  *        → { type: 'summary:progress', id, round, comparisons } as the
- *          planner searches
+ *          planner searches, with `longer` once it tries other ways
+ *        → { type: 'summary:kept', id, kept } when the plans to keep changed
  *        → { type: 'summary:error', id, error } when it cannot be made
- *        `rerolls`: hands rerolled today, as the page counted them.
+ *        `rerolls`: hands rerolled today, as the page counted them; `kept`:
+ *        the plans kept from earlier summaries, as the last 'summary:kept'
+ *        gave them; `longer`: whether to try other ways after the quick
+ *        search, for about 2 s.
+ *    { kind: 'summary:hurry' }  someone waits for the summary: it goes on with the best
+ *                               plan found so far, and tries no other ways
  *    { kind: 'summary:stop' }   gives up the summary being worked out
  *    { kind: 'summary:hand', n, company, slots, boost, scoutKept, rerolls }
  *        → { type: 'summary:hand', n, hand }: a paid hand in `company` (by
@@ -63,6 +70,8 @@
     try { piece?.(); } finally { next(); }
   };
   const later = piece => { waiting.push(piece); next(); };
+  // Ahead of what waits already: valuing a company can take seconds.
+  const soon = piece => { waiting.unshift(piece); next(); };
 
   // What the card pricer takes for a planner worker (EmployeeAssignments.
   // createCardPricer): its jobs are priced here, by the planner worker's
@@ -100,18 +109,20 @@
   // judged on them. `rerolls` follows the page's count; `team` takes a hand
   // dealt after the read (trainOf); `ready` settles once the summary is done
   // or given up, and `waiters` look again each time card values land.
+  // `planned` settles once its plan is there; hurry() has it take the best so far.
   let held = null;
-  function summarise({ id, team: rawTeam, market: rawMarket, rerolls = 0 }) {
+  function summarise({ id, team: rawTeam, market: rawMarket, rerolls = 0, kept: plans = null, longer = false }) {
     current?.stop();
     held?.abandon();
-    let live = true, plan = { running: true }, due = false, done;
+    let live = true, plan = { running: true }, due = false, done, settled, hurried = !longer;
     const market = EmployeeSummary.marketOf(rawMarket), team = teamOf(rawTeam, rawMarket.config, market);
     const settings = EmployeeAssignments.sanitize(null).settings;
     const refuse = error => { if (live) { stop(); self.postMessage({ type: 'summary:error', id, error: error?.message || String(error) }); } };
     const waiters = new Set();
-    const kept = { rerolls, team, waiters, ready: new Promise(resolve => { done = resolve; }),
+    const kept = { rerolls, team, waiters, ready: new Promise(resolve => { done = resolve; }), planned: new Promise(resolve => { settled = resolve; }),
+      hurry() { hurried = true; },
       // A newer summary takes over: what waits on this one is told so.
-      abandon() { kept.gone = true; done(); for (const look of [...waiters]) look(); } };
+      abandon() { kept.gone = true; done(); settled(); for (const look of [...waiters]) look(); } };
     const actions = EmployeeSummary.create({
       get team() { return kept.team; }, get market() { return market; }, get plan() { return plan; },
       taken: new Map(), cardSettings: () => settings, workerFactory: pricingHere, workers: 1,
@@ -119,7 +130,7 @@
       onPriced: () => { report(); for (const look of [...waiters]) look(); }, onKept: () => report(),
     });
     held = Object.assign(kept, { actions, market });
-    function stop() { live = false; actions.dropPricing(); done(); if (current?.stop === stop) current = null; }
+    function stop() { live = false; actions.dropPricing(); done(); settled(); if (current?.stop === stop) current = null; }
     // The summary as it stands, once per turn however many values landed in it.
     function report() {
       if (due || !live) return;
@@ -136,20 +147,46 @@
     }
     current = { stop };
     report();
+    // The longer search, on this one thread: a run each turn, so that what
+    // the page asks meanwhile waits for one run at most, and before any
+    // valuing, as its time runs out.
+    function longerOver(snapshot) {
+      return async ({ plan, wanted = null, ms = 0 }) => {
+        // The quick search's memory is freed on a timer: before more is taken.
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const session = EmployeePlanner.longerSession(snapshot), began = performance.now(), cut = () => !live || hurried;
+        try {
+          const found = await EmployeePlanner.searchLonger(plan, { wanted, more: () => !wanted && !cut() && performance.now() - began < ms,
+            sessions: [(from, n, wanted) => new Promise((resolve, reject) => soon(() => {
+              try { resolve(wanted ? session.takeUp(from, wanted) : cut() ? null : session.run(from, n)); } catch (error) { reject(error); }
+            }))] });
+          return { ...found, stopped: !live || !wanted && hurried };
+        } finally { session.free(); }
+      };
+    }
     // The planner's search, as the site's Assignments tab asks for it; no plan when it cannot be made.
-    later(() => {
+    later(async () => {
       if (!live) return;
       try {
         const prepared = EmployeeAssignments.snapshotOf(team, market, settings);
-        const result = prepared.errors.length ? null : EmployeePlanner.recommend(prepared.snapshot, {
+        const quick = prepared.errors.length ? null : EmployeePlanner.recommend(prepared.snapshot, {
           onProgress: partial => self.postMessage({ type: 'summary:progress', id, round: partial.search?.rounds ?? null, comparisons: partial.search?.candidates ?? null }) });
+        // The page keeps the plans, as the texts storage would hold.
+        const texts = new Map(Object.entries(plans || {}).filter(([, text]) => typeof text === 'string')), before = JSON.stringify([...texts]);
+        const shelf = EmployeeKeptPlan.shelf(() => ({ getItem: key => texts.get(key) ?? null, setItem: (key, text) => texts.set(key, text), removeItem: key => texts.delete(key) }), team.userId);
+        const result = quick && (await EmployeeKeptPlan.carryOn({ quick, snapshot: prepared.snapshot, items: EmployeeAssignments.toolItems(team, settings), shelf,
+          setting: EmployeeKeptPlan.settingOf(settings), search: longerOver(prepared.snapshot), whole: !team.companies.some(x => x.rosterMissing), longer: !hurried,
+          onStage: () => self.postMessage({ type: 'summary:progress', id, round: null, comparisons: null, longer: true }) })).plan;
+        if (!live) return;
+        if (JSON.stringify([...texts]) !== before) self.postMessage({ type: 'summary:kept', id, kept: Object.fromEntries(texts) });
         const named = companyId => { const entry = team.companies.find(x => x.company._id === companyId); return entry ? actions.companyName(entry.company) : null; };
         plan = result?.valid ? EmployeeAssignments.planBrief(result, prepared.snapshot, { horizon: settings.horizon, companyName: named,
-          tiers: EmployeeAssignments.toolTiers(team, settings) }) : null;
+          tiers: EmployeeAssignments.toolTiers(team, settings), range: EmployeeAssignments.runRange(team) }) : null;
       } catch (error) {
         console.warn('[summary] the planner failed', error);
         plan = null;
       }
+      settled();
       report();
     });
   }
@@ -198,13 +235,14 @@
     const started = performance.now();
     const h = held;
     if (!h) return { error: 'Your employees have not been read yet.' };
+    h.hurry();
     await h.ready;
     if (h.gone) return held && held !== h ? trainOf(data) : { error: 'Your employees have not been read yet.' };
     const { actions, market } = h, pp = market.ppValue;
     const found = actions.findEmployee(data.employee);
     if (!found) return { error: "This employee isn't among yours as last read." };
     if (!EmployeeSummary.canAct(found.emp, found.entry)) {
-      return { error: `${found.emp.name}'s company, ${actions.companyName(found.entry.company)}, is disabled, so they don't work, age, train or get paid there.` };
+      return { error: `${found.emp.name}'s company, ${actions.companyName(found.entry.company)}, is disabled, so they don't work, age, train or get paid there. Their hand waits: the game lets you pick a card once they're in a working company.` };
     }
     if (!(pp > 0)) return { error: "Prices didn't load, so nothing can be valued." };
     // The hand on the record as the window shows it: one dealt after the read changes the team.
@@ -251,14 +289,17 @@
       simMs = performance.now() - began;
     }
     const pick = EmployeeSummary.handPick(rows, () => career);
-    // The moves a card's figure counts, by name ([[who, where]]), or null
-    // when its outcomes take different ones (a Wild card's traits).
+    // The moves a card's figure counts, by name ([[who, where, stays]]), or
+    // null when its outcomes take different ones (a Wild card's traits).
+    // `stays`: they are there now, where the plan the values count would
+    // move them away.
     const planMoves = x => {
       if (x.outcomes?.length > 1 && new Set(x.outcomes.map(o => o.plan?.key)).size > 1) return null;
       const moved = (x.outcomes?.length ? x.outcomes[0].plan : x.plan)?.changes || [];
       return moved.flatMap(([id, to]) => {
         const who = actions.findEmployee(id), where = h.team.companies.find(e => e.company._id === to)?.company;
-        return who && where && who.entry.company._id !== to ? [[who.emp.name, actions.companyName(where)]] : [];
+        const stays = who?.entry.company._id === to;
+        return who && where && (!stays || rows.counted) ? [[who.emp.name, actions.companyName(where), stays]] : [];
       });
     };
     const days = rows.days > 0 ? rows.days : null;
@@ -272,10 +313,14 @@
         random: (x.outcomes?.length || 0) > 1 || (x.spread?.length || 0) > 1, leftOut: x.leftOut ? EmployeeSummary.traitName(x.leftOut) : null,
         note: x.value == null ? x.note || null : null, idle: !!x.idle };
     };
-    const to = pick.best ? EmployeeSummary.contractMove(pick.best, emp._id, h.team, pick.figures.get(pick.best)) : null;
+    const to = pick.best ? EmployeeSummary.contractMove(pick.best, emp._id, actions.planTeam(), pick.figures.get(pick.best), actions.countedAt(emp._id)) : null;
     return {
       name: emp.name, rarity: hand.rarity, days, pricing: batch.status, reason: batch.status === 'done' ? null : batch.reason || null,
       cards: rows.map(card), best: pick.best ? pick.best.slot : null, closes: (pick.closes || []).map(x => x.slot), none: !!pick.none, unseen: !!pick.unseen,
+      // Why the hand counts them where they work now (handRows, withQuotes): 'plan', 'closed', 'price' or null.
+      kept: rows.kept || null,
+      // What the values count when they go by a plan that turns companies on or off, as text.
+      counted: EmployeeSummary.countedText(rows.counted, emp.name) || null,
       gamble: pick.gamble ? { worse: pick.gamble.worse, next: pick.next.slot } : null,
       unpriced: pick.best ? pick.unpriced.map(EmployeeSummary.traitName) : [],
       contract: pick.best?.c.card === 'longContract' ? { to: to ? actions.companyName(to) : null, days: EmployeeModel.CFG.cards.longContractDays } : null,
@@ -285,15 +330,17 @@
 
   function answer(data) {
     if (data.kind === 'summary:stop') { current?.stop(); return; }
+    if (data.kind === 'summary:hurry') { if (current) held.hurry(); return; }
     if (data.kind === 'summary:train') {
       trainOf(data).catch(error => ({ error: error?.message || String(error) }))
         .then(train => self.postMessage({ type: 'summary:train', n: data.n, train }));
       return;
     }
     if (data.kind === 'summary:hand') {
-      let hand;
-      try { hand = handOf(data); } catch (error) { hand = { error: error?.message || String(error) }; }
-      self.postMessage({ type: 'summary:hand', n: data.n, hand });
+      // Judged with the plan: a search under way ends with the best it has.
+      held?.hurry();
+      Promise.resolve(held?.planned).then(() => handOf(data)).catch(error => ({ error: error?.message || String(error) }))
+        .then(hand => self.postMessage({ type: 'summary:hand', n: data.n, hand }));
       return;
     }
     if (data.kind === 'summary:tables') {

@@ -9,6 +9,7 @@ js/economy-core.js
 js/skill-rules.js
 js/manager-core.js
 js/employee-assignments.js
+js/employee-kept-plan.js
 js/economy-inputs.js
 js/economy-snapshot.js
 js/employee-summary.js

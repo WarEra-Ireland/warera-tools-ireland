@@ -311,6 +311,7 @@ impl Roster {
                 worth: self.output_per_margin[m.employee] * c.margin,
                 extra: self.tool_trait_bonus[m.employee],
                 watched: false,
+                away: self.people[m.employee].away_hours,
             })
         };
         handoffs::handoffs(end, &members, |t| self.tools[t].tool, spares, need).lines
@@ -1894,7 +1895,8 @@ impl Pricer<'_> {
             record.climber_raise = raise;
         }
         let days = day_count(self.session.projection_end);
-        let shares = (0..days).map(|d| rules::path_share(&hands, rate, d as f64)).collect();
+        let away = rules::away_days(forecast);
+        let shares = (0..days).map(|d| rules::path_share(&hands, rate, d as f64, away)).collect();
         let base = self.base_variant(record);
         Some(Rc::new(PricePath { employee, base, shares, step, count, stops }))
     }
@@ -2201,7 +2203,8 @@ impl Pricer<'_> {
 
     /// `counted_from` over the subject's working days.
     fn counted_from(&self, stay: f64, daily: Option<&[f64]>, at: f64) -> f64 {
-        counted_from(rules::working_days(self.forecast_employee), stay, daily, at)
+        let e = self.forecast_employee;
+        counted_from((rules::working_days(e), rules::away_days(e)), stay, daily, at)
     }
 
     /// A card's quote where the subject stays. The feed prices every pool
@@ -2767,26 +2770,28 @@ impl Pricer<'_> {
 }
 
 /// A stay quote `stay` (made by day: `daily`) counted from day `at` of the
-/// subject's `days` on: the days from then, and the rest (the training
-/// values, what it does to later hands) discounted to the working days left
-/// then. A quote not worked out by day is discounted as a whole. The last
+/// subject's `days` on, the first `away` of which they don't work: the days
+/// from then, and the rest (the training values, what it does to later
+/// hands) discounted to the days of work left then. A quote not worked out by day is discounted as a whole. The last
 /// working day is as long as the subject works on it; from when they retire
 /// on, no hand is dealt and the card is worth nothing, the days a Health
 /// kick would add included.
-fn counted_from(days: f64, stay: f64, daily: Option<&[f64]>, at: f64) -> f64 {
+fn counted_from((days, away): (f64, f64), stay: f64, daily: Option<&[f64]>, at: f64) -> f64 {
     if at <= 0.0 {
         return stay;
     }
     if at >= days {
         return 0.0;
     }
-    let left = (days - at) / days;
+    let left = if days <= away { 0.0 } else { (days - at.max(away)) / (days - away) };
     let Some(daily) = daily else { return stay * left };
     let mut whole = 0.0;
     let mut then = 0.0;
     for (day, v) in daily.iter().enumerate() {
         let start = day as f64;
         let end = if days > start { days.min(start + 1.0) } else { start + 1.0 };
+        // On the day they return, the work starts then.
+        let start = if away < end { start.max(away) } else { start };
         whole += v;
         then += v * ((end - at) / (end - start)).clamp(0.0, 1.0);
     }
@@ -3016,17 +3021,26 @@ mod tests {
     fn a_card_counts_the_days_from_its_hand() {
         let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} against {b}");
         let daily = [100.0, 50.0];
-        near(counted_from(1.5, 150.0, Some(&daily), 0.0), 150.0);
-        near(counted_from(1.5, 150.0, Some(&daily), 0.5), 100.0);
-        near(counted_from(1.5, 150.0, Some(&daily), 1.25), 25.0);
-        near(counted_from(1.5, 150.0, Some(&daily), 1.5), 0.0);
+        near(counted_from((1.5, 0.0), 150.0, Some(&daily), 0.0), 150.0);
+        near(counted_from((1.5, 0.0), 150.0, Some(&daily), 0.5), 100.0);
+        near(counted_from((1.5, 0.0), 150.0, Some(&daily), 1.25), 25.0);
+        near(counted_from((1.5, 0.0), 150.0, Some(&daily), 1.5), 0.0);
         // What isn't made by day is discounted to the days left.
-        near(counted_from(1.5, 180.0, Some(&daily), 0.5), 100.0 + 30.0 * 2.0 / 3.0);
-        near(counted_from(4.0, 80.0, None, 1.0), 60.0);
+        near(counted_from((1.5, 0.0), 180.0, Some(&daily), 0.5), 100.0 + 30.0 * 2.0 / 3.0);
+        near(counted_from((4.0, 0.0), 80.0, None, 1.0), 60.0);
         // The day a Health kick adds: whole for a hand in the working days,
         // nothing for one after them.
-        near(counted_from(1.0, 120.0, Some(&[0.0, 120.0]), 0.5), 120.0);
-        near(counted_from(1.0, 120.0, Some(&[0.0, 120.0]), 1.0), 0.0);
+        near(counted_from((1.0, 0.0), 120.0, Some(&[0.0, 120.0]), 0.5), 120.0);
+        near(counted_from((1.0, 0.0), 120.0, Some(&[0.0, 120.0]), 1.0), 0.0);
+        // Back in the middle of day 1 of 4, making 10 then and 20 a day after:
+        // a hand before that loses nothing, one at 1.75 half of the 10, and
+        // the rest of the quote (25) is spread over the 2.5 days worked.
+        let daily = [0.0, 10.0, 20.0, 20.0];
+        near(counted_from((4.0, 1.5), 75.0, Some(&daily), 1.0), 75.0);
+        near(counted_from((4.0, 1.5), 75.0, Some(&daily), 1.75), 45.0 + 25.0 * 0.9);
+        near(counted_from((4.0, 1.5), 75.0, None, 3.0), 30.0);
+        // Never back: what the days hold is the coworkers'.
+        near(counted_from((2.0, 2.0), 40.0, Some(&[20.0, 20.0]), 0.5), 30.0);
     }
 
     // A Trainer kept one more day: their coworker (4 working days left)

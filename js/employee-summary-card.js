@@ -27,9 +27,14 @@
  *              'self', … }); covers: { actions, of } the energy on hand
  *              pays for, or null
  *    plan      { running } while the planner searches, else { rows, more,
- *              steps, gain, days, horizon, cancelled }
+ *              steps, gain, days, horizon, cancelled, fewer: when the plan
+ *              has to run fewer companies than today, { on, today (how many
+ *              run under it and now), cost (what that costs a day, 0 when
+ *              it earns more all the same) }, else null }
  *    scouts    today's Recruiter scouts, { left, perDay }
  *  `more` is { n, href }, n 0 when the rows are all there are.
+ *  A row about someone away has `away`, which awayText puts in words; so
+ *  has each of a plan step's `people` who is, in a part with someone away.
  *  A player without employees gives { href, employees: 0 }.
  *
  *  Runs in the browser and in Node (module.exports).
@@ -44,6 +49,19 @@ const EmployeeSummaryCard = (() => {
   function fullText(full, duration = formatDuration) {
     return full?.state === 'full' ? 'Energy full' : full?.state === 'still' ? 'Not regenerating'
       : full?.state === 'filling' ? `Full in ${duration(full.ms)}` : 'Full time unavailable';
+  }
+
+  // Someone away, in the game's words, from { until } (EmployeeCore's awayOf):
+  // { text, a tag's; title, what it means; back, when they return (null when
+  // the game gives no end) }. Null for nobody, and once they are back.
+  function awayText(away, now = Date.now()) {
+    if (!away) return null;
+    const goesOn = 'Their coworkers keep the effects of their traits, and they can still train and move to another company.';
+    if (away.until == null) return { text: 'Away', title: `No work and no wage. The game didn't say until when. ${goesOn}`, back: null };
+    const minutes = Math.ceil((away.until - now) / 6e4);
+    if (!(minutes > 0)) return null;
+    const at = new Date(away.until).toISOString(), back = `${at.slice(5, 10).replace('-', '/')} ${at.slice(11, 16)} UTC`;
+    return { text: `Away, ${minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h`} left`, title: `Back ${back}. No work and no wage until then. ${goesOn}`, back };
   }
 
   function of(s, { rows = ROWS, duration } = {}) {
@@ -79,13 +97,14 @@ const EmployeeSummaryCard = (() => {
     const plan = s.plan?.running ? { running: true, rows: [], more: { n: 0, href: href('&tab=assignments') }, steps: 0 } : {
       running: false, rows: steps.slice(0, rows).map(x => ({ ...x, href: href('&tab=assignments') })),
       more: { n: Math.max(0, steps.length - rows), href: href('&tab=assignments') },
-      steps: steps.length, gain: s.plan?.gain ?? null, days: s.plan?.days ?? null, horizon: s.plan?.horizon ?? null, cancelled: !!s.plan?.cancelled };
+      steps: steps.length, gain: s.plan?.gain ?? null, days: s.plan?.days ?? null, horizon: s.plan?.horizon ?? null, cancelled: !!s.plan?.cancelled,
+      fewer: s.plan?.companies?.fewer ? { on: s.plan.companies.on, today: s.plan.companies.today, cost: Math.max(0, -s.plan.gain / s.plan.days) } : null };
 
     const check = listed(s.check, a => a.kind === 'nohire' ? '&tab=hire' : '&tab=assignments');
     return { href, employees: s.employees, reload: !!s.reload, gain, energy, trained, now, spend, plan, check, scouts: s.scouts || { left: 0, perDay: 0 } };
   }
 
-  return { of, fullText, ROWS };
+  return { of, fullText, awayText, ROWS };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = EmployeeSummaryCard;

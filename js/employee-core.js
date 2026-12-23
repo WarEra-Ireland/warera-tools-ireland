@@ -85,6 +85,15 @@ const EmployeeCore = (() => {
 
   // Days left to retirement: from retireInDays, else the age; NaN with neither.
   const workingDays = e => api().workingDays(e) ?? NaN;
+  // Someone away on an event (no work, no wage) by the game's record: { until },
+  // the latest end of their absences as a time, null when one has no end
+  // that can be read. Null for someone at work, or back already.
+  const awayOf = (emp, now = Date.now()) => {
+    const ends = (emp.eventModifiers || []).filter(x => x.kind === 'away').map(x => Date.parse(x.until));
+    if (!ends.every(Number.isFinite)) return { until: null };
+    const until = Math.max(...ends);
+    return until > now ? { until } : null;
+  };
   // The Production the wage is paid on. Assumed never below 1, like the
   // stat; NaN when the Production is unknown.
   const paidProduction = e => api().paidProduction(e) ?? NaN;
@@ -191,6 +200,9 @@ const EmployeeCore = (() => {
   const wildCardOutcomes = (e, ctx = {}) => via(e, ctx, h => h.wildCardOutcomes());
   const cardPool = (e, ctx = {}, { price = null, depth = 1 } = {}) => via(e, ctx, h => h.cardPool(price, depth));
   const trainingOutlook = (e, ctx = {}, { price = null, depth = 1 } = {}) => via(e, ctx, h => h.trainingOutlook(price, depth));
+  // What a hand trainingOutlook gave is worth dealt `at` days from now: less
+  // the days gone, but for a Health kick's, whose day comes at the end.
+  const outlookOn = (e, outlook, at) => via(e, {}, h => h.outlookOn(outlook.value, outlook.team, outlook.whole, at));
   const secondWindValue = (e, c, ctx, depth, price = null) => via(e, ctx, h => h.secondWindValue(Number(c.gain), depth, price));
   const futureLuckValue = (e, delta, ctx = {}) => via(e, ctx, h => h.futureLuckValue(delta));
   const expectedTrainingValue = (e, ctx, depth = 0, price = null) => via(e, ctx, h => h.expectedTrainingValue(depth, price));
@@ -276,11 +288,11 @@ const EmployeeCore = (() => {
 
   const EC = {
     toolboxRate, RARITIES, currentTraits, ownTraitProduction, paidProduction, engineShare, subject, inputs,
-    cardPool, cardOutcomes, gameDailyProfit, gameMargins, tradePrice, PRICE_TRADES, wildCardOutcomes, secondWindValue, energyOn, trainingOutlook, rolledTraitValue, futureLuckValue,
+    cardPool, cardOutcomes, gameDailyProfit, gameMargins, tradePrice, PRICE_TRADES, wildCardOutcomes, secondWindValue, energyOn, trainingOutlook, outlookOn, rolledTraitValue, futureLuckValue,
     potentialValue, candidateValue, freshSetValue, rerollCosts,
     comparisonProduction, productionStanding, peerProduction, nationalitySituation, locationSituation, eligibleTraits, wildCardRisk, canNegotiate, longShotChance, traitValue,
     drill, neg, wind, cardValue, rarityOdds,
-    expectedTrainingValue, marginPerPoint, hourlyProfit, careerBonus, workingDays,
+    expectedTrainingValue, marginPerPoint, hourlyProfit, careerBonus, workingDays, awayOf,
   };
   // The module's tables, read once it is ready.
   for (const k of ['CFG', 'NUMERIC_CARDS', 'EXCLUSIVE']) Object.defineProperty(EC, k, { enumerable: true, get: () => M[k] });

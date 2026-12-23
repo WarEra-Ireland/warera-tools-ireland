@@ -54,43 +54,54 @@ const TrainingCard = (() => {
       <div class="sec-head tv-head"><h3>${title}</h3><span class="grow"></span>${meta}</div>
       <div class="tv-acts">${rows}</div>${tail}</section>`;
 
+  // Someone away, until they are back.
+  function awayTag(away) {
+    const x = EmployeeSummaryCard.awayText(away);
+    return x ? ` <span class="tag warn" title="${esc(x.title)}">${x.text}</span>` : '';
+  }
+
   // A row: the verb to act on, who or what it is about, a line under it, and what it is worth
   // (a day, or in production points), with a bar for its share of the group's best.
-  function act({ verb, tone = 'go', who, sub = '', title = '', href, perDay = null, pp = null }, best = 0) {
+  // `people`: who it is about one by one, each with their own `away`.
+  function act({ verb, tone = 'go', who, away = null, people = [{ name: who, away }], sub = '', title = '', href, perDay = null, pp = null }, best = 0) {
     const value = perDay != null ? `<span class="tv-val${perDay < 0 ? ' neg' : ''}">${money(perDay)}<small> a day</small></span>`
       : pp != null ? `<span class="tv-val${pp < 0 ? ' neg' : ''}">${pp < 0 ? '−' : '+'}${Math.abs(pp).toFixed(1)}<small> PP</small></span>` : '';
     const worth = perDay != null && best > 0 ? `<span class="track tv-worth" aria-hidden="true"><b class="tv-fill" style="width:${(Math.max(0, perDay) / best * 100).toFixed(1)}%"></b></span>` : '';
-    const inner = `<b class="verb ${tone}">${esc(verb)}</b><span class="tv-main"><span class="tv-who">${esc(who)}</span>${sub ? `<span class="tv-sub">${esc(sub)}</span>` : ''}</span>${value}${worth}`;
+    const inner = `<b class="verb ${tone}">${esc(verb)}</b><span class="tv-main"><span class="tv-who">${people.map((x, i) => (!i ? '' : i < people.length - 1 ? ', ' : ' and ') + esc(x.name) + awayTag(x.away)).join('')}</span>${sub ? `<span class="tv-sub">${esc(sub)}</span>` : ''}</span>${value}${worth}`;
     return `<a class="tv-act" href="${Dock.site}${href}" target="_blank" rel="noopener"${title ? ` title="${esc(title)}"` : ''}>${inner}</a>`;
   }
   const bestOf = rows => Math.max(0, ...rows.map(r => r.perDay ?? 0));
 
-  const nowRow = a => a.kind === 'hand' ? { verb: 'Pick card', who: a.name, sub: `${a.detail} · ${a.company}`, href: a.href }
-    : a.kind === 'move' ? { verb: 'Move', who: a.name, sub: `to ${a.to}`, title: `Instead of ${a.detail} them`, href: a.href }
-    : { verb: 'Fire', tone: 'stop', who: a.name, sub: a.company, title: a.detail, href: a.href };
+  const nowRow = a => a.kind === 'hand' ? { verb: 'Pick card', who: a.name, away: a.away, sub: `${a.detail} · ${a.company}`, href: a.href }
+    : a.kind === 'move' ? { verb: 'Move', who: a.name, away: a.away, sub: `to ${a.to}`, title: `Instead of ${a.detail} them`, href: a.href }
+    : { verb: 'Fire', tone: 'stop', who: a.name, away: a.away, sub: a.company, title: a.detail, href: a.href };
 
   function spendRow(a, best) {
     if (a.kind === 'self') return act({ verb: 'Self-work', tone: 'hold', who: a.company, sub: `${plural(a.times, 'time')} · ${a.energy} energy`, href: a.href });
     const worth = a.perDay != null ? { perDay: a.perDay } : { pp: a.pp };
     return act(a.kind === 'hire' ? { verb: 'Recruit', who: a.company, sub: a.detail, href: a.href, ...worth }
-      : a.kind === 'train' ? { verb: 'Train', who: a.name, sub: `${a.company} · ${a.detail}`, href: a.href, ...worth }
-      : { verb: 'Replace', who: a.name, sub: a.company, title: a.detail, href: a.href, ...worth }, best);
+      : a.kind === 'train' ? { verb: 'Train', who: a.name, away: a.away, sub: `${a.company} · ${a.detail}`, href: a.href, ...worth }
+      : { verb: 'Replace', who: a.name, away: a.away, sub: a.company, title: a.detail, href: a.href, ...worth }, best);
   }
 
-  // A planner's step by its first part; the parts that go with it are counted under it.
+  // A planner's step by the company it turns on or off, else by its first
+  // part; the parts that go with it are counted under it.
   const PART = { move: 'Move', swap: 'Swap', switch: 'Switch', give: 'Give tool', remove: 'Remove tool' };
-  const partText = p => `${PART[p.kind]} ${p.who}${p.kind === 'move' ? ` to ${p.to}` : p.kind === 'switch' ? ` to ${productName(p.product, p.to)}` : p.tool ? `: ${p.tool}` : ''}`;
+  // A step's part: the verb, who or what it is about, and where to or how.
+  const partOf = p => p.kind === 'run' ? { verb: p.disable ? 'Disable' : 'Enable', who: p.disable || p.enable, more: p.disable && p.enable ? `then enable ${p.enable}` : '' }
+    : { verb: PART[p.kind], who: p.who, more: p.swaps || (p.kind === 'move' ? `to ${p.to}` : p.kind === 'switch' ? `to ${productName(p.product, p.to)}` : p.tool || '') };
+  const partText = p => { const { verb, who, more } = partOf(p); return `${verb} ${who}${!more ? '' : p.swaps ? ` (${more})` : p.tool ? `: ${more}` : p.kind === 'run' ? `, ${more}` : ` ${more}`}`; };
   function stepRow(x, best) {
-    const [p, ...rest] = x.parts;
-    const where = p.kind === 'move' ? `to ${p.to}` : p.kind === 'switch' ? `to ${productName(p.product, p.to)}` : p.tool || '';
-    return act({ verb: PART[p.kind], who: p.who, sub: [where, rest.length ? `with ${plural(rest.length, 'more change')}` : ''].filter(Boolean).join(' · '),
+    const p = x.parts.find(part => part.kind === 'run') || x.parts[0], rest = x.parts.filter(part => part !== p);
+    const { verb, who, more: where } = partOf(p);
+    return act({ verb, who, people: p.people, sub: [where, rest.length ? `with ${plural(rest.length, 'more change')}` : ''].filter(Boolean).join(' · '),
       title: x.parts.map(partText).join(', then '), href: x.href, perDay: x.perDay }, best);
   }
 
   const checkRow = a => a.kind === 'disabled' ? { verb: 'Disabled', tone: 'mind', who: a.companies === 1 ? a.company : plural(a.companies, 'company', 'companies'),
-      sub: `${plural(a.idle, 'employee')} idle${a.moving ? ` · planner moves ${a.moving === a.idle ? 'all' : a.moving} out` : ''}`, href: a.href }
+      sub: `${plural(a.idle, 'employee')} idle${a.enabling ? ` · planner enables ${a.companies === 1 ? 'it' : a.enabling}` : ''}${a.moving ? ` · planner moves ${a.moving === a.idle ? 'all' : a.moving} out` : ''}`, href: a.href }
     : a.kind === 'nohire' ? { verb: "Don't hire", tone: 'mind', who: a.company, sub: 'A hire would lose money', href: a.href }
-    : { verb: a.to ? 'Move' : 'Check', tone: 'mind', who: a.name, sub: a.to ? `to ${a.to} · ${a.why}` : `${a.why} · ${a.company}`, href: a.href };
+    : { verb: a.to ? 'Move' : 'Check', tone: 'mind', who: a.name, away: a.away, sub: a.to ? `to ${a.to} · ${a.why}` : `${a.why} · ${a.company}`, href: a.href };
 
   function gainSection({ gain }) {
     const head = `<div class="sec-head tv-head"><h3>Profit to gain</h3><span class="grow"></span>${gain.earning == null ? '' : tag(`Earning ₿${gain.earning.toFixed(2)} a day`)}</div>`;
@@ -128,7 +139,7 @@ const TrainingCard = (() => {
       // Each Recruiter at work scouts one hand a day; the game's own words.
       + (c.scouts.perDay ? tag(c.scouts.left ? `${c.scouts.left}/${c.scouts.perDay} scouts left today` : 'No scout left today') : '');
     const planMeta = !c.plan.steps ? ''
-      : tag(plural(c.plan.steps, 'step')) + tag(`${money(c.plan.gain, 2)} over ${c.plan.horizon === 'career' ? 'careers' : plural(c.plan.days, 'day')}${c.plan.cancelled ? ', cut short' : ''}`, 'up');
+      : tag(plural(c.plan.steps, 'step')) + (c.plan.fewer ? tag(`${c.plan.fewer.on} of ${c.plan.fewer.today} companies`) : '') + (c.plan.fewer?.cost ? tag(`Costs ₿${c.plan.fewer.cost.toFixed(2)} a day`, 'warn') : tag(`${money(c.plan.gain, 2)} over ${c.plan.horizon === 'career' ? 'careers' : plural(c.plan.days, 'day')}${c.plan.cancelled ? ', cut short' : ''}`, 'up'));
     const list = section('Do now', '', c.now.rows.map(a => act(nowRow(a))).join(''), more(c.now.more, 'to do now', 'to do now'))
       + section('Spend energy', covers, c.spend.rows.map(a => spendRow(a, spendBest)).join(''), more(c.spend.more, 'action'))
       + section('Assignments', planMeta, c.plan.rows.map(x => stepRow(x, planBest)).join(''), more(c.plan.more, 'step'))

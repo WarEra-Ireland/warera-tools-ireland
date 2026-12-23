@@ -34,9 +34,11 @@ use crate::model::{
     Situation, ToolStretch,
 };
 use crate::pricing::{Kept, Retention, Roster};
-use crate::project::{Scouting, intern_optional, string, truthy_string};
-use crate::rules::{Memo, comparison_production, potential_value, trait_value, working_days};
-use crate::snapshot::Snapshot;
+use crate::project::{Scouting, intern_optional, runs_out, string, truthy_string};
+use crate::rules::{
+    Apart, Memo, Worth, comparison_production, potential_value, trait_value, working_days,
+};
+use crate::snapshot::{Snapshot, vacant_bonus};
 use crate::traits::Trait;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -78,7 +80,10 @@ fn ending_bonus(
             crate::rules::tool_events(tool.map(|t| t.bonus), line, handy, bare)
         }
         None => tool
-            .map(|t| ProductionEvent { delta: t.bonus, hours_left: t.hours })
+            .map(|t| ProductionEvent {
+                delta: t.bonus,
+                hours_left: runs_out(t.hours, e.record.away_hours),
+            })
             .into_iter()
             .collect(),
     };
@@ -322,12 +327,14 @@ impl Data {
                     ..RulesEmployee::default()
                 };
                 // Coworkers' Lucky Charm and Jinx read their Luck: their own,
-                // and the total the game reports.
+                // and the total the game reports; what a trait does for them
+                // counts from their return.
                 let compared = RulesEmployee {
                     production,
                     luck: or(r.luck, d.luck),
                     training_luck: r.training_luck.or(r.observed_luck),
                     traits: Some(e.held.clone()),
+                    away_hours: r.away_hours,
                     ..listed.clone()
                 };
                 // The model. The API's `base` includes trained points; the
@@ -405,6 +412,8 @@ impl Data {
                     study_buddy_gain: e.study_buddy_gain,
                     training_boost: e.training_boost,
                     contract_days: e.contract_days,
+                    away_hours: r.away_hours,
+                    missed_days: r.missed_days,
                     training_luck: r.training_luck.or(r.observed_luck),
                     study_buddy_given: Rc::new([]),
                 };
@@ -741,10 +750,8 @@ impl Data {
             situation: Rc::new(situation),
             ..Context::default()
         };
-        // A core region of the owner's country, whoever holds it now.
-        let core = truthy_string(self.owner_country) && c.core_country == self.owner_country;
         let bonus = if employees.is_empty() {
-            self.management_pct + c.manager_pct + if core { 5.0 } else { 0.0 }
+            vacant_bonus(self.management_pct, c.manager_pct, self.owner_country, c.core_country)
         } else {
             c.bonus
         };
@@ -886,9 +893,11 @@ struct Warming {
     row: usize,
 }
 
-/// The keep step's feed: `{ alt, trainingValue, energyValue, costs, day }`,
+/// The keep step's feed: `{ alt, trainingValue, trainingApart, energyValue,
+/// costs, day }`,
 /// what 10 energy earns elsewhere now, the employee's next training's value
-/// in the feed (the model's own when unknown), by day (`energyCurve`), and
+/// in the feed (the model's own when unknown) and the parts of it a later
+/// day takes from in their own way (`Apart`), by day (`energyCurve`), and
 /// what each 10 energy of a replacement's Recruit and rerolls would earn
 /// otherwise today, the Recruit's first (`[alt]` when unknown), and on a
 /// whole day when known (see `fresh::Costs`).
@@ -897,6 +906,7 @@ struct Warming {
 pub struct Feed {
     alt: Option<f64>,
     training_value: Option<f64>,
+    training_apart: Option<Apart>,
     energy_value: Option<Energy>,
     costs: Option<Vec<f64>>,
     day: Option<Vec<f64>>,
@@ -1414,8 +1424,10 @@ impl Session {
         };
         let e = RulesEmployee { potential_max: m.potential_max, ..m.employee.clone() };
         let left = m.potential_left;
-        let training_value = feed.training_value.filter(|v| v.is_finite());
-        let potential = potential_value(&e, &context, left, alt, training_value, &Memo::default());
+        let training = feed.training_value.filter(|v| v.is_finite());
+        let training =
+            training.map(|value| Worth { value, apart: feed.training_apart.unwrap_or_default() });
+        let potential = potential_value(&e, &context, left, alt, training, &Memo::default());
         let days = working_days(&e);
         let slots = crate::cfg::CFG.recruiting.candidate_slots as u32;
         let fresh = self.fresh_set((company, Some(employee)), alt, slots, true);

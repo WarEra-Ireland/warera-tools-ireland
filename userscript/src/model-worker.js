@@ -31,11 +31,16 @@
  *    tables()                           what the page needs of the model's tables
  *                                       to fetch with: { priceSample }
  *    toolCodes(codes)                   which of the item codes are tools
- *    summary(raw, { onUpdate, onProgress })     the summary of a player's
+ *    summary(raw, { onUpdate, onProgress, onKept })     the summary of a player's
  *                                       employees, from what EmployeeTeam fetched
  *                                       ({ team, market }); onUpdate(summary) each
  *                                       time more of it is known, onProgress({
- *                                       round, comparisons }) as the planner searches
+ *                                       round, comparisons, longer }) as the planner
+ *                                       searches. `raw.longer`: it then tries
+ *                                       other ways for about 2 s. onKept(kept):
+ *                                       the plans to give the next one as `raw.kept`
+ *    hurry()                            the summary being worked out goes on with
+ *                                       the best plan found so far
  *    stopSummary()                      gives up the summary being worked out
  *    hand({ company, slots, … })        a paid hand judged on the last summary's team
  *    train({ employee, offers, … })     a dealt hand priced and picked from on it
@@ -122,6 +127,11 @@ const ModelWorker = (() => {
     else if (type === 'summary:toolCodes') settle(`toolCodes:${data.n}`, data.tools, data.error ? Error(data.error) : null);
     else if (type === 'summary:hand') settle(`hand:${data.n}`, data.hand, data.error ? Error(data.error) : null);
     else if (type === 'summary:train') settle(`train:${data.n}`, data.train, data.error ? Error(data.error) : null);
+    else if (type === 'summary:kept') {
+      asked.get(`summary:${data.id}`)?.onKept?.(data.kept);
+      // A new worker, told this summary again, goes on from them too.
+      for (const { message } of told) if (message.kind === 'summary' && message.id === data.id) message.kept = data.kept;
+    }
     else if (type === 'summary:progress') asked.get(`summary:${data.id}`)?.onProgress?.(data);
     else if (type === 'summary') {
       asked.get(`summary:${data.id}`)?.onUpdate?.(data.summary);
@@ -238,13 +248,15 @@ const ModelWorker = (() => {
   // one it was making for a newer.
   let wanted = 0;
   const REPLACED = 'A newer summary replaced the one this was asked of.', GIVEN_UP = 'The summary was given up.';
-  async function summary(raw, { onUpdate = null, onProgress = null } = {}) {
+  async function summary(raw, { onUpdate = null, onProgress = null, onKept = null } = {}) {
     const id = wanted = next++;
     await start();
     if (wanted !== id) throw Error(wanted ? REPLACED : GIVEN_UP);
     refuseAll(Error(REPLACED), job => job.summary);
-    return ask(`summary:${id}`, { kind: 'summary', id, team: raw.team, market: raw.market, rerolls: raw.rerolls ?? 0 }, { summary: true, keeps: 'summary', onUpdate, onProgress });
+    return ask(`summary:${id}`, { kind: 'summary', id, team: raw.team, market: raw.market, rerolls: raw.rerolls ?? 0, kept: raw.kept ?? null, longer: !!raw.longer },
+      { summary: true, keeps: 'summary', onUpdate, onProgress, onKept });
   }
+  function hurry() { worker?.postMessage({ kind: 'summary:hurry' }); }
 
   // A paid hand judged on the last summary's team (the worker's handOf):
   // `company` its id, `slots` the candidates as the game has them, `boost`
@@ -302,7 +314,7 @@ const ModelWorker = (() => {
   }
 
   return {
-    model: given.model, start, plan, beginCards, career, post, tables, toolCodes, summary, stopSummary, hand, train, fighting, fightingOwn, stopFighting,
+    model: given.model, start, plan, beginCards, career, post, tables, toolCodes, summary, hurry, stopSummary, hand, train, fighting, fightingOwn, stopFighting,
     cards: (generation, job, index) => priced('cards', generation, job, index),
     keep: (generation, job, index) => priced('keep', generation, job, index),
     cancelCareer,

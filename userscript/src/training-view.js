@@ -41,6 +41,8 @@ const TrainingView = (() => {
   let asked = null;
   // While reading or working out: { stage, note }.
   let busy = null;
+  // Whether a hand in one of the game's windows waits for the summary: the planner then makes its quick search only.
+  let hurried = false;
   // How long the last summary took, in milliseconds: reading, then until the planner's steps, then until whole.
   let timing = null;
 
@@ -71,7 +73,8 @@ const TrainingView = (() => {
     return { user, homeIncomeTax: incomeTax[user.country], companies: EmployeeTeam.entries(companies, staff, incomeTax), tools: await tools };
   }
 
-  async function load() {
+  async function load({ hurry = false } = {}) {
+    hurried = hurry;
     const token = ++loadToken, began = performance.now(), mine = () => token === loadToken;
     const at = (stage, note = '') => { if (mine()) { busy = { stage, note }; render(); } };
     const username = asked = Player.me().username;
@@ -88,9 +91,12 @@ const TrainingView = (() => {
       const readAt = Date.now(), readMs = performance.now() - began;
       let planned = null;
       at('plan');
+      // The better plans the planner found on earlier reads, kept with the extension.
+      const plans = `kept-plans:${team.user._id}`;
       // The hands rerolled today make the next reroll dearer.
-      const last = await ModelWorker.summary({ team, market, rerolls: HireMarks.rerollsToday() }, {
-        onProgress: p => at('plan', p.round ? `round ${p.round}` : ''),
+      const last = await ModelWorker.summary({ team, market, rerolls: HireMarks.rerollsToday(), kept: Bridge.get(plans, null), longer: !hurried }, {
+        onKept: kept => Bridge.set(plans, kept),
+        onProgress: p => at('plan', p.longer ? 'trying other ways' : p.round ? `round ${p.round}` : ''),
         onUpdate: s => {
           if (!mine()) return;
           if (s.pending !== 'plan') planned ??= performance.now() - began;
@@ -152,8 +158,9 @@ const TrainingView = (() => {
     readAt: () => whole && whole.username === Player.me()?.username ? whole.at : null,
     /** Reads the employees (and works out the summary) unless that is under way or fresh: for the hire marks. */
     ensure() {
-      if (busy || !Player.gate().ok) return;
-      if (!whole || whole.username !== Player.me().username || Date.now() - whole.at > STALE_MS) load();
+      if (busy) { hurried = true; ModelWorker.hurry(); return; }
+      if (!Player.gate().ok) return;
+      if (!whole || whole.username !== Player.me().username || Date.now() - whole.at > STALE_MS) load({ hurry: true });
     },
     /** How long the last summary took to read, to plan and to finish, in words; for the diagnostics. */
     timing: () => !timing ? 'not worked out on this page yet'

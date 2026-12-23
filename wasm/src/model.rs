@@ -164,6 +164,15 @@ pub struct RulesEmployee {
     /// (the game's `contractUntil`, as days from now).
     #[serde(skip_serializing_if = "is_zero")]
     pub contract_days: f64,
+    /// Hours they are still away on an event, 0 for someone at work: no
+    /// output, no wage and no toolboxes until they return. They still
+    /// train, and their traits still reach their coworkers.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub away_hours: f64,
+    /// The days of that absence that give no specialization, counted from
+    /// today: -1 when they return today with today's day still to come.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub missed_days: f64,
     /// Luck as the game reports it: their own with their traits' and
     /// coworkers' effects (the reported total, `trainingLuck`). A fresh
     /// hand's rarity, Long shot's chance and toolbox finds read it; None is
@@ -216,6 +225,8 @@ impl Default for RulesEmployee {
             study_buddy_gain: 0.0,
             training_boost: false,
             contract_days: 0.0,
+            away_hours: 0.0,
+            missed_days: 0.0,
             training_luck: None,
             study_buddy_given: Rc::new([]),
         }
@@ -251,6 +262,8 @@ struct EmployeeInput {
     study_buddy_gain: Option<f64>,
     training_boost: Option<bool>,
     contract_days: Option<f64>,
+    away_hours: Option<f64>,
+    missed_days: Option<f64>,
     training_luck: Option<f64>,
 }
 
@@ -264,6 +277,7 @@ impl From<EmployeeInput> for RulesEmployee {
     fn from(input: EmployeeInput) -> RulesEmployee {
         let d = RulesEmployee::default();
         let or = |value: Option<f64>, default: f64| known(value).unwrap_or(default);
+        let away_hours = or(input.away_hours, 0.0).max(0.0);
         RulesEmployee {
             age: or(input.age, d.age),
             retire_in_days: known(input.retire_in_days),
@@ -313,6 +327,8 @@ impl From<EmployeeInput> for RulesEmployee {
             study_buddy_gain: known(input.study_buddy_gain).unwrap_or(0.0).max(0.0),
             training_boost: input.training_boost.unwrap_or(false),
             contract_days: known(input.contract_days).unwrap_or(0.0).max(0.0),
+            away_hours,
+            missed_days: if away_hours > 0.0 { or(input.missed_days, 0.0) } else { 0.0 },
             training_luck: known(input.training_luck),
             study_buddy_given: Rc::new([]),
         }

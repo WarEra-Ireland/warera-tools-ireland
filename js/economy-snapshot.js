@@ -51,7 +51,7 @@ const EconomySnapshot = (() => {
    *  `homeIncomeTax` is the owner's own country's employee tax.
    */
   function teamOf({ user, companies, homeIncomeTax, toolLog }) {
-    const energy = user.skills?.energy;
+    const energy = user.skills?.energy, slots = user.skills?.companies;
     return {
       userId: user._id,
       username: user.username,
@@ -59,6 +59,8 @@ const EconomySnapshot = (() => {
       // Management points with strategic resources, which set the owner's bonus.
       managementPoints: user.skills?.management?.total ?? 0,
       country: user.country || null,
+      // The most companies that may run at once; null when the skill didn't load.
+      companyLimit: slots ? Economy.companyLimit(slots.total ?? slots.value) : null,
       homeIncomeTax,
       energy: energy?.total ?? null,
       // The bar as read now; Employee Training adds what regenerates after.
@@ -220,27 +222,25 @@ const EconomySnapshot = (() => {
     if (!prepared.snapshot) return { ...out, reason: prepared.errors.join(' ') };
     const s = { ...prepared.snapshot, ppValue: market.ppValue };
     for (const c of EP.withExclusions(s).companies) out.companies[c.id] = { notPlanned: c.excluded || null, days: null };
-    // The same team with every company working: a disabled company's
-    // employees report no manager bonus, so it's added back.
-    const working = { ...team, companies: team.companies.map(x => !x.company.disabledAt && !x.employees.some(e => e.companyDisabled) ? x : {
-      ...x, company: { ...x.company, disabledAt: null },
-      employees: x.employees.map(e => {
-        const list = e.productionBonus?.contributions;
-        const add = Array.isArray(list) && x.managerPct && !list.some(c => c.source === 'manager');
-        return { ...e, companyDisabled: false,
-                 ...(add ? { productionBonus: { ...e.productionBonus, contributions: [...list, { source: 'manager', percent: x.managerPct }] } } : {}) };
-      }) }) };
+    // The same team with every company working.
+    const working = { ...team, companies: team.companies.map(EA.turnedOn) };
     const turnedOn = new Set(team.companies.filter((x, i) => x !== working.companies[i]).map(x => x.company._id));
     const on = turnedOn.size ? EA.snapshotOf(working, market, settings, now) : prepared;
     const nowPct = Economy.managementPct(team.managementPoints);
     const entries = new Map(team.companies.map(x => [x.company._id, x]));
     const contractOf = id => entries.get(id)?.manager || null;
     const hasActive = id => { const m = contractOf(id); return !!m && !m.isInactive; };
+    // A normal day: someone away works in it like everyone else, and has the
+    // days left the game gives, not those the absence leaves.
+    const daysLeft = new Map(team.companies.flatMap(x => x.employees || []).map(e => [e._id, e.retireInDays]));
     const strip = (snapshot) => ({ ...snapshot, ppValue: market.ppValue, days: 1, trainingQuota: 0,
-      companies: snapshot.companies.map(({ excluded, ...c }) => c) });
+      companies: snapshot.companies.map(({ excluded, ...c }) => c),
+      employees: snapshot.employees.map(({ awayHours, missedDays, ...e }) => ({ ...e, retireInDays: daysLeft.get(e.id) })) });
     const steady = (snapshot) => ({ ...snapshot, companies: snapshot.companies.map(({ scoutValue, ...c }) => c) });
     const base = strip(on.snapshot || s);
-    const membersOf = new Map(base.companies.map(c => [c.id, base.employees.filter(e => e.company === c.id)]));
+    // Someone on their last day has no working days left: the model has no
+    // row for them, and a steady day is without them.
+    const membersOf = new Map(base.companies.map(c => [c.id, base.employees.filter(e => e.company === c.id && !(EC.workingDays(e) <= 0))]));
     // Without its manager's contract a company's bonus can't be charged for.
     const valued = base.companies.map((c, i) => ({ c, i })).filter(({ c }) => !c.disabled
       && !entries.get(c.id)?.rosterMissing && entries.get(c.id)?.manager !== undefined);

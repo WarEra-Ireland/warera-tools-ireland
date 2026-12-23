@@ -20,6 +20,7 @@
 //! interchangeable). Employees, companies and tools go in snapshot order,
 //! and ties break on it: the earlier candidate, tool or employee.
 //!
+//! Searching longer from a finished plan is in planner/longer.rs.
 //! `recommend`'s output-only comparison is here too (`output_only`, or a
 //! `Comparison` searched alongside the main search in another worker). The
 //! input checks are in check.rs; what stays JS is their text, the notes,
@@ -34,7 +35,7 @@ use crate::project::{
     RetoolMember, Retooling, Row, Segment, Tool, ToolSource, Who, good_production_of, intern,
     string, working_days,
 };
-use crate::snapshot::{Observed, SavedDays, Snapshot, Truthy};
+use crate::snapshot::{Observed, SavedDays, Snapshot, Truthy, vacant_bonus};
 use crate::sort::{sort_list, sort_places};
 use crate::switch::{SwitchContext, SwitchInput, payback, saved_specialization};
 use crate::traits::Trait;
@@ -42,6 +43,9 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use std::cell::RefCell;
 use std::rc::Rc;
+
+mod longer;
+pub use longer::PlanInput;
 
 /// `CHURN`: the minimum gain.
 pub mod churn {
@@ -114,6 +118,10 @@ pub struct PlanCompany {
     /// `switch.cost` (None: null) and `switch.concrete`.
     pub cost: Option<f64>,
     pub concrete: f64,
+    /// Its bonus once it runs, for a disabled one, and what its manager is
+    /// paid a day while it runs.
+    on_bonus: f64,
+    manager_pay: f64,
 }
 impl PlanCompany {
     /// `company.switch?.cost || 0`.
@@ -133,6 +141,8 @@ pub struct Plan {
     pub quota: f64,
     pub management: f64,
     pub toolbox: f64,
+    /// The most companies that may run, when the plan picks which do.
+    pub running_limit: Option<f64>,
     pub people: Vec<EmployeeRecord>,
     pub employee_ids: Vec<Rc<str>>,
     /// The employee's company (first with its id), if any.
@@ -177,6 +187,15 @@ impl Plan {
                 from_type: c.switch_from_type,
                 cost: c.record.switched.then_some(c.record.switch_cost),
                 concrete: 0.0,
+                on_bonus: c.on_bonus.unwrap_or_else(|| {
+                    vacant_bonus(
+                        s.management_pct,
+                        c.manager_pct,
+                        s.owner_country,
+                        c.record.core_country,
+                    )
+                }),
+                manager_pay: c.manager_pay,
             })
             .collect();
         let mut class_tools: Vec<usize> = Vec::new();
@@ -216,6 +235,7 @@ impl Plan {
             quota: s.training_quota,
             management: s.management,
             toolbox: s.toolbox_value,
+            running_limit: s.running_limit,
             people: Vec::with_capacity(employee_count),
             employee_ids: Vec::with_capacity(employee_count),
             company_of: Vec::with_capacity(employee_count),
@@ -406,6 +426,24 @@ pub struct Mismatch {
     pub employee: usize,
 }
 
+/// A place's company while it runs and while it is disabled (indexes in
+/// `plan.companies`): one is the snapshot's record, the other made from it.
+#[derive(Clone, Copy)]
+struct OnOff {
+    on: usize,
+    off: usize,
+}
+
+/// Which companies run, when the plan picks them (`Env::pick_running`).
+struct Running {
+    /// The most that may run, and how many of them the planner leaves as
+    /// they are.
+    limit: usize,
+    not_planned: usize,
+    /// Per place; None for one that isn't planned.
+    records: Vec<Option<OnOff>>,
+}
+
 /// The snapshot as a plan sees it, and the projector.
 pub struct Env {
     pub plan: Plan,
@@ -427,6 +465,9 @@ pub struct Env {
     pub priced_count: f64,
     work: CallProjector,
     last_company: Option<usize>,
+    /// Whether totals count each company's `base`.
+    counts_base: bool,
+    running: Option<Running>,
 }
 
 /// A tool a member takes over after hour 0, and when.
@@ -496,6 +537,109 @@ impl Env {
             priced_count: 0.0,
             work: CallProjector::default(),
             last_company: None,
+            counts_base: false,
+            running: None,
+        }
+    }
+
+    /// Has the totals count what a company makes and costs whoever works
+    /// there (`base`): what weighs one good, or one company, against another.
+    pub fn count_base(&mut self) {
+        self.counts_base = true;
+    }
+
+    /// Lets the plan pick which companies run, when the snapshot has a
+    /// limit: each planned company gets its other record (`OnOff`).
+    pub fn pick_running(&mut self) {
+        let Some(limit) = self.plan.running_limit else { return };
+        let count = self.plan.company_count;
+        let runs = |c: &PlanCompany| !c.record.disabled;
+        let not_planned =
+            (0..count).filter(|&s| !self.is_planned[s] && runs(&self.plan.companies[s])).count();
+        let mut records = vec![None; count];
+        for &slot in &self.planned {
+            let mut other = self.plan.companies[slot].clone();
+            other.record.disabled = !other.record.disabled;
+            let disabled = other.record.disabled;
+            if !disabled {
+                other.record.bonus = other.on_bonus;
+            }
+            self.plan.companies.push(other);
+            let made = self.plan.companies.len() - 1;
+            records[slot] = Some(if disabled {
+                OnOff { on: slot, off: made }
+            } else {
+                OnOff { on: made, off: slot }
+            });
+        }
+        self.running = Some(Running { limit: limit.max(0.0) as usize, not_planned, records });
+    }
+
+    fn on_off(&self, slot: usize) -> Option<OnOff> {
+        self.running.as_ref().and_then(|r| r.records[slot])
+    }
+
+    /// The record place `slot` has on its own good while it runs: what
+    /// other goods are re-tooled from.
+    fn home(&self, slot: usize) -> usize {
+        self.on_off(slot).map_or(slot, |r| r.on)
+    }
+
+    /// Whether the company at `slot` runs, as it is now.
+    fn runs(&self, slot: usize) -> bool {
+        !self.plan.companies[self.company_at[slot]].record.disabled
+    }
+
+    /// `company`, or for a disabled record the one it has while it runs.
+    fn runs_on(&self, company: usize) -> usize {
+        let c = &self.plan.companies[company];
+        if c.record.disabled { self.home(c.slot) } else { company }
+    }
+
+    /// Whether `company`'s record has it on where it is off today, or off
+    /// where it is on.
+    fn toggled(&self, company: usize) -> bool {
+        let c = &self.plan.companies[company];
+        c.record.disabled != self.plan.companies[c.slot].record.disabled
+    }
+
+    /// How many of the planned companies run now, and the most that may.
+    fn running_count(&self) -> usize {
+        self.planned.iter().filter(|&&s| self.runs(s)).count()
+    }
+    fn running_most(&self) -> usize {
+        self.running.as_ref().map_or(usize::MAX, |r| r.limit.saturating_sub(r.not_planned))
+    }
+
+    /// What `company` makes whoever works there: its engine's output on its
+    /// good, less its manager's pay (which the snapshot gives only when the
+    /// plan picks which companies run: it is the same in every plan
+    /// otherwise). Nothing when disabled, or not counted (`count_base`).
+    fn base(&self, company: usize) -> Valuation {
+        let c = &self.plan.companies[company];
+        if !self.counts_base || c.record.disabled {
+            return Valuation { value: 0.0, production_points: 0.0 };
+        }
+        let days = self.end / 24.0;
+        let pp = c.record.engine_daily_prod * (1.0 + c.record.engine_bonus) * days;
+        Valuation { value: pp * c.record.margin - c.manager_pay * days, production_points: pp }
+    }
+
+    /// The planned companies' `base` together, on their records in the
+    /// snapshot.
+    pub fn bases(&self) -> f64 {
+        self.planned.iter().map(|&s| self.base(s).value).sum()
+    }
+
+    /// A company's projection with its `base`.
+    fn whole(&self, company: usize, v: Valuation) -> Valuation {
+        if !self.counts_base {
+            return v;
+        }
+        let base = self.base(company);
+        Valuation {
+            value: v.value + base.value,
+            production_points: v.production_points + base.production_points,
         }
     }
 
@@ -506,6 +650,8 @@ impl Env {
         self.priced.clear();
         self.misses = 0.0;
         self.priced_count = 0.0;
+        // The place may hold another record by now (`switch::InPlace`).
+        self.last_company = None;
     }
 
     /// `e.specializations[product] || 0`.
@@ -565,6 +711,7 @@ impl Env {
                 worth: needs.output_per_margin * c.record.margin,
                 extra: needs.tool_trait_bonus,
                 watched: Some(c.slot) == watch,
+                away: plan.people[m.employee].away_hours,
             })
         };
         handoffs::handoffs(end, members, tool, spares.iter().copied(), need)
@@ -587,9 +734,15 @@ impl Env {
         const PLUS: u64 = 4;
         const MINUS: u64 = 5;
         const END: u64 = 6;
+        // Marks a company on or off unlike today; a good's words start with
+        // 0 or 1.
+        const TOGGLED: u64 = 2;
         let c = &self.plan.companies[company];
         words.clear();
         words.push(c.record.id as u64);
+        if self.toggled(company) {
+            words.push(TOGGLED);
+        }
         // goodKey
         if !c.record.switched {
             words.extend([0, c.record.product as u64]);
@@ -789,15 +942,14 @@ impl Env {
             // The class's key starts with its members, so the sample has the
             // same ones, in the same order.
             debug_assert_eq!(terms.members.len(), members.len());
-            for (i, (m, &RetoolMember { saved: was, rate })) in
+            for (i, (m, &RetoolMember { saved: was, rate, missed })) in
                 members.iter().zip(&terms.members).enumerate()
             {
                 let saved = self.saved_days(m.employee, c.record.product);
                 if saved != was {
                     for (d, &qd) in terms.base_output(i).iter().enumerate() {
-                        let d = d as f64;
-                        pp += qd * ((saved + d * rate).min(20.0) - (was + d * rate).min(20.0))
-                            / 100.0;
+                        let gained = d as f64 * rate - missed;
+                        pp += qd * ((saved + gained).min(20.0) - (was + gained).min(20.0)) / 100.0;
                     }
                 }
             }
@@ -943,11 +1095,19 @@ impl Env {
             for (sum, &v) in daily.iter_mut().zip(&r.daily) {
                 *sum += v;
             }
-            value += r.value;
+            let whole = self.whole(g.company, r.valuation());
+            if self.counts_base {
+                // The engine's and the manager's share of each day.
+                let hourly = self.base(g.company).value / self.end;
+                for (d, sum) in daily.iter_mut().enumerate() {
+                    *sum += hourly * (self.end - d as f64 * 24.0).clamp(0.0, 24.0);
+                }
+            }
+            value += whole.value;
             by_company.push(CompanyValue {
                 id: self.plan.companies[g.company].id.clone(),
-                value: r.value,
-                production_points: r.production_points,
+                value: whole.value,
+                production_points: whole.production_points,
             });
         }
         Totals { value, daily, employees, by_company }
@@ -1121,17 +1281,42 @@ struct Change {
     tool: Option<usize>,
 }
 
-#[derive(Clone)]
+/// What the player does for a plan (`Search::steps`): nobody is in two.
 pub enum Step {
-    Move { employee: usize, to: usize },
-    Swap { a: usize, b: usize },
-    Switch { slot: usize, from: u32, to: u32 },
+    /// The first goes to a company, and each other takes the place of the one
+    /// before: one person, unless a disabled company they leave takes
+    /// someone in, which the game allows only as a swap.
+    Move {
+        people: Vec<usize>,
+        to: usize,
+    },
+    /// Each takes the next one's place and the last the first's: two people
+    /// swapped, or more moved round.
+    Swap {
+        ring: Vec<usize>,
+    },
+    Switch {
+        slot: usize,
+        from: u32,
+        to: u32,
+    },
+    /// A company disabled, then one enabled in its place, or either alone.
+    Run {
+        off: Option<usize>,
+        on: Option<usize>,
+    },
+}
+
+/// What a plan would lose without one of its steps, and that by good.
+struct StepShare {
+    gain: f64,
+    by_product: Vec<ProductMoney>,
 }
 
 // --- The search (`recommend`) ---
 
-/// A place re-tooled: the company it holds instead (a variant of its
-/// record, or the record itself to switch back).
+/// A place with another company record: re-tooled (a variant of its record,
+/// or the record itself to switch back), or turned on or off (`OnOff`).
 #[derive(Clone, Copy)]
 struct Retool {
     slot: usize,
@@ -1151,6 +1336,14 @@ impl Serialize for LiveAndGame {
         m.serialize_entry("game", &self.game)?;
         m.end()
     }
+}
+
+/// What a company makes whoever works there (`Search::base_of`).
+#[derive(Clone, Copy, Default)]
+struct Base {
+    live: f64,
+    game: f64,
+    production_points: f64,
 }
 
 /// The re-tooled company as a score saw it: what a remembered score, and a
@@ -1211,6 +1404,9 @@ enum CandidateKey {
     Product { company: usize, product: u32, equip: bool, follow_up: Option<Rc<CandidateKey>> },
     /// A switch's follow-up made without the switch.
     Alone { company: usize, follow_up: Rc<CandidateKey> },
+    /// A place disabled and one enabled, or either alone, with the moves
+    /// that go with it (`resettle`).
+    Run { off: Option<usize>, on: Option<usize> },
 }
 
 /// A swap's tools: each keeps theirs, each takes the other's, or one takes
@@ -1220,6 +1416,28 @@ enum SwapTools {
     Keep,
     Stay,
     Give { employee: usize, class: usize },
+}
+
+/// A move `Search::resettle` weighs: `e` goes to place `to`, for `f`'s place
+/// there when it is a swap. `forced`: whatever it gains, since the disabled
+/// company they are in has too many people.
+#[derive(Clone, Copy)]
+struct Offer {
+    gain: f64,
+    e: usize,
+    to: usize,
+    f: Option<usize>,
+    forced: bool,
+}
+
+/// An offer made: `leaving` the people where `e` is, `joining` those there.
+fn trade(leaving: &mut Vec<usize>, joining: &mut Vec<usize>, x: Offer) {
+    leaving.retain(|&y| y != x.e);
+    joining.push(x.e);
+    if let Some(f) = x.f {
+        joining.retain(|&y| y != f);
+        leaving.push(f);
+    }
 }
 
 /// A follow-up made without the switch (`unswitched`), and its key.
@@ -1239,10 +1457,9 @@ struct ProductMoney {
 struct Candidate {
     changes: Rc<Vec<Change>>,
     key: CandidateKey,
-    /// The steps it takes, after a switch's own (`switch_step`): shared by
-    /// a switch's siblings.
-    steps: Option<Rc<[Step]>>,
     retool: Option<Retool>,
+    /// The places turned on or off.
+    toggles: Vec<Retool>,
     /// Its scores, for its siblings to read: kept by the first sibling only,
     /// since only theirs is read.
     state: Option<Rc<RefCell<CandidateState>>>,
@@ -1260,12 +1477,12 @@ struct Candidate {
     game_gain: f64,
 }
 impl Candidate {
-    fn new(changes: Rc<Vec<Change>>, key: CandidateKey, steps: Option<Rc<[Step]>>) -> Candidate {
+    fn new(changes: Rc<Vec<Change>>, key: CandidateKey) -> Candidate {
         Candidate {
             changes,
             key,
-            steps,
             retool: None,
+            toggles: Vec::new(),
             state: None,
             sibling_state: None,
             follow_up: None,
@@ -1281,7 +1498,7 @@ impl Candidate {
     /// A stand-in for a candidate taken out of its queue.
     fn taken() -> Candidate {
         let key = CandidateKey::Tool { employee: usize::MAX, class: None, from: None };
-        Candidate::new(Rc::default(), key, None)
+        Candidate::new(Rc::default(), key)
     }
     /// Writes to its state, if it keeps one.
     fn note(&self, write: impl FnOnce(&mut CandidateState)) {
@@ -1363,7 +1580,8 @@ struct CompanySwitch {
 }
 
 pub struct Accepted {
-    key: CandidateKey,
+    /// None for a step of a plan told anew (`Search::look`).
+    key: Option<CandidateKey>,
     changes: Rc<Vec<Change>>,
     gain: f64,
     exposure: Option<f64>,
@@ -1374,6 +1592,7 @@ pub struct Accepted {
 }
 
 /// A switch's break-even margin, and its ratio to the old margin.
+#[derive(Clone)]
 struct BreakEven {
     margin: f64,
     ratio: Option<f64>,
@@ -1387,8 +1606,9 @@ impl Serialize for BreakEven {
     }
 }
 
-/// A member's specialization on the new good: from, to, the days it takes
-/// to make up, and whether they moved in.
+/// A member's specialization on their good today and on the new one, the
+/// days it takes to make up, and whether they moved in.
+#[derive(Clone)]
 struct Ramp {
     employee: usize,
     from: f64,
@@ -1399,6 +1619,7 @@ struct Ramp {
 
 /// A member whose traits make them produce differently on the new good:
 /// those traits, and their production alone before and after.
+#[derive(Clone)]
 struct TraitShift {
     employee: usize,
     codes: Vec<&'static str>,
@@ -1406,6 +1627,7 @@ struct TraitShift {
     to: f64,
 }
 
+#[derive(Clone)]
 pub struct Report {
     slot: usize,
     from: u32,
@@ -1418,18 +1640,17 @@ pub struct Report {
     break_even: Option<BreakEven>,
     spike: bool,
     ratio: Option<f64>,
-    ramp: Vec<Ramp>,
-    traits: Vec<TraitShift>,
-    moves: Vec<usize>,
     follow_up: Option<Rc<CandidateKey>>,
     spares: Vec<usize>,
+    /// Who works there under the plan (`Search::report_members`).
+    ramp: Vec<Ramp>,
+    traits: Vec<TraitShift>,
 }
 
 /// A company's earlier switch report, carried into its next one.
 struct PriorSwitch {
     live: f64,
     game: f64,
-    moves: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -1634,7 +1855,9 @@ pub struct Search {
     /// Per place: the employees there.
     roster: Vec<Vec<usize>>,
     /// Per place: the key, value, money and game value now, and how often
-    /// they changed.
+    /// they changed. The employees' alone: what a company makes whoever works
+    /// there (`Env::base`) comes in where a change gives a place another
+    /// company (`base_of`), so it can't sway the rest, not even by rounding.
     keys: Vec<Option<Key>>,
     value: Vec<f64>,
     money: Vec<f64>,
@@ -1651,8 +1874,20 @@ pub struct Search {
     tool_signature: Rc<[u32]>,
     baseline: Totals,
     floor: f64,
-    steps: Vec<Step>,
-    moved: Vec<bool>,
+    /// Per employee: the accepted change that first took them away from
+    /// where they work today (none while they are there).
+    moved_by: Vec<Option<usize>>,
+    /// Per place: the accepted change that put it on its good (none on its
+    /// own).
+    switched_by: Vec<Option<usize>>,
+    /// Per place: the accepted change that turned it on or off (none as
+    /// today).
+    toggled_by: Vec<Option<usize>>,
+    /// By company record, employee and the tool they hold: `alone_value`.
+    alone_values: FastMap<(usize, usize, Option<usize>), f64>,
+    /// Per step of a finished plan (`steps`): its share of the gain
+    /// (`step_share`), worked out by `result`.
+    step_shares: Vec<Option<StepShare>>,
     rounds: u32,
     candidates: f64,
     limited: bool,
@@ -1713,6 +1948,8 @@ pub struct Search {
     /// ends the search.
     stuck: bool,
     done: bool,
+    /// What a run of a longer search keeps still (`Search::look`).
+    held: longer::Held,
 }
 
 const NONE_TYPE: &str = "none";
@@ -1724,9 +1961,22 @@ const SCREEN_SHARE: usize = 16;
 const SCREEN_MIN: usize = 20;
 const SCREEN_MAX: usize = 60;
 
+/// Of the changes of which companies run, how many are scored in full: the
+/// best by `Search::resettle`'s estimate.
+const TOGGLES_SCORED: usize = 20;
+/// How many enabled in the place of one disabled are.
+const TOGGLES_A_PLACE: usize = 3;
+/// How many other goods an enabled company is weighed on besides its own.
+const OPENING_GOODS: usize = 3;
+/// Of the moves that go with such a change, how many are valued on real
+/// line-ups at each turn.
+const OFFERS_VALUED: usize = 16;
+
 impl Search {
     pub fn new(plan: Plan, switches: Option<SwitchContext>, options: Options) -> Search {
         let mut env = Env::new(plan);
+        env.count_base();
+        env.pick_running();
         let plan = &env.plan;
         let employee_count = plan.people.len();
         let people: Vec<usize> = (0..employee_count)
@@ -1780,7 +2030,8 @@ impl Search {
         let max_rounds = (2 * people.len()
             + manual.len()
             + 10
-            + if switches.is_some() { 2 * env.planned.len() } else { 0 })
+            + if switches.is_some() { 2 * env.planned.len() } else { 0 }
+            + if env.running.is_some() { 4 * env.planned.len() } else { 0 })
             as u32;
         let switch_stats = SwitchStats {
             goods: switches.as_ref().map_or(0.0, |s| s.codes.len() as f64),
@@ -1813,8 +2064,11 @@ impl Search {
                 by_company: Vec::new(),
             },
             floor: 0.0,
-            steps: Vec::new(),
-            moved: vec![false; employee_count],
+            moved_by: vec![None; employee_count],
+            switched_by: vec![None; company_count],
+            toggled_by: vec![None; company_count],
+            alone_values: FastMap::default(),
+            step_shares: Vec::new(),
             rounds: 0,
             candidates: 0.0,
             limited: false,
@@ -1852,6 +2106,7 @@ impl Search {
             variants: FastMap::default(),
             stuck: false,
             done: false,
+            held: longer::Held::none(employee_count, company_count),
         };
         search.refresh();
         search.baseline = search.env.totals(&search.assignment, /* rows */ true);
@@ -1859,7 +2114,9 @@ impl Search {
             0.0
         } else {
             search.options.floor_at.unwrap_or_else(|| {
-                (churn::FLOOR_SHARE * search.baseline.value).max(churn::FLOOR_MIN)
+                // A share of what the employees earn: not of the engines'.
+                let staff: f64 = search.env.planned.iter().map(|&s| search.value[s]).sum();
+                (churn::FLOOR_SHARE * staff).max(churn::FLOOR_MIN)
             })
         };
         search
@@ -1870,7 +2127,7 @@ impl Search {
         self.switches.as_ref().map_or(c.record.margin, |switches| switches.game_margin(c))
     }
     fn movable(&self, e: usize) -> bool {
-        self.options.allow_moves && !self.env.plan.locked[e] && !self.moved[e]
+        self.options.allow_moves && !self.env.plan.locked[e] && !self.held.people[e]
     }
     fn class_of(&self, t: Option<usize>) -> Option<usize> {
         t.map(|t| self.env.plan.tools[t].class)
@@ -2007,14 +2264,13 @@ impl Search {
         let (here_slot, own_tool) = (self.place_of(e), self.assignment[e].tool);
         let here = self.env.company_at[here_slot];
         let mut out = Vec::new();
-        let mut add = |changes: Vec<Change>, key: CandidateKey, step: Option<Step>| {
-            out.push(Candidate::new(Rc::new(changes), key, step.map(|x| Rc::from([x]))))
+        let mut add = |changes: Vec<Change>, key: CandidateKey| {
+            out.push(Candidate::new(Rc::new(changes), key))
         };
         if own_tool.is_some() && only_to.is_none() {
             add(
                 vec![Change { employee: e, company: here_slot, tool: None }],
                 CandidateKey::Tool { employee: e, class: None, from: None },
-                None,
             );
         }
         if only_to.is_none() {
@@ -2028,7 +2284,6 @@ impl Search {
                     add(
                         vec![Change { employee: e, company: here_slot, tool: Some(unit) }],
                         CandidateKey::Tool { employee: e, class: Some(k), from: None },
-                        None,
                     );
                     continue;
                 }
@@ -2050,7 +2305,6 @@ impl Search {
                             },
                         ],
                         CandidateKey::Tool { employee: e, class: Some(k), from: Some(other) },
-                        None,
                     );
                 }
             }
@@ -2068,12 +2322,10 @@ impl Search {
             {
                 continue;
             }
-            let step = Step::Move { employee: e, to: cs };
             let keep = self.tool_at(own_tool, c);
             add(
                 vec![Change { employee: e, company: cs, tool: keep }],
                 CandidateKey::Move { employee: e, company: cs, class: self.class_of(keep) },
-                Some(step.clone()),
             );
             if let Some(k) =
                 offered.filter(|&k| self.improves(k, own_tool) && self.env.takes_tool(c))
@@ -2082,7 +2334,6 @@ impl Search {
                 add(
                     vec![Change { employee: e, company: cs, tool: Some(unit) }],
                     CandidateKey::Move { employee: e, company: cs, class: Some(k) },
-                    Some(step.clone()),
                 );
             }
         }
@@ -2099,7 +2350,6 @@ impl Search {
             }
             let (a, b) = (e.min(f), e.max(f));
             let swap = |tools: SwapTools| CandidateKey::Swap { a, b, tools };
-            let step = Step::Swap { a: e, b: f };
             add(
                 vec![
                     Change {
@@ -2110,7 +2360,6 @@ impl Search {
                     Change { employee: f, company: here_slot, tool: self.tool_at(theirs, here) },
                 ],
                 swap(SwapTools::Keep),
-                Some(step.clone()),
             );
             if own_tool.is_some() || theirs.is_some() {
                 add(
@@ -2127,7 +2376,6 @@ impl Search {
                         },
                     ],
                     swap(SwapTools::Stay),
-                    Some(step.clone()),
                 );
             }
             if let Some(k) = offered
@@ -2147,7 +2395,6 @@ impl Search {
                             },
                         ],
                         swap(SwapTools::Give { employee: e, class: k }),
-                        Some(step.clone()),
                     );
                 }
                 if self.env.takes_tool(here)
@@ -2164,7 +2411,6 @@ impl Search {
                             Change { employee: f, company: here_slot, tool: Some(unit) },
                         ],
                         swap(SwapTools::Give { employee: f, class: k }),
-                        Some(step.clone()),
                     );
                 }
             }
@@ -2210,7 +2456,7 @@ impl Search {
             .collect()
     }
 
-    /// The company on `product`, re-tooled from place `slot`'s record (one
+    /// The company on `product`, re-tooled from place `slot`'s own (one
     /// per good, as every retool of it is equal); None for a good without a
     /// known margin.
     fn variant(&mut self, slot: usize, product: u32) -> Option<usize> {
@@ -2218,10 +2464,12 @@ impl Search {
             return v;
         }
         let switches = self.switches.as_ref().expect("variants are made only with switch options");
-        let v = switches.retool(&self.env.plan.companies[slot], product).map(|company| {
-            self.env.plan.companies.push(company);
-            self.env.plan.companies.len() - 1
-        });
+        let v = switches.retool(&self.env.plan.companies[self.env.home(slot)], product).map(
+            |company| {
+                self.env.plan.companies.push(company);
+                self.env.plan.companies.len() - 1
+            },
+        );
         self.variants.insert((slot, product), v);
         v
     }
@@ -2233,12 +2481,12 @@ impl Search {
         let mut lists = Vec::new();
         for cs in self.env.planned.clone() {
             let c = self.env.company_at[cs];
-            if self.env.plan.companies[c].record.disabled {
+            if self.env.plan.companies[c].record.disabled || self.held.places[cs] {
                 lists.push(Vec::new());
                 continue;
             }
             let ids = self.roster[cs].clone();
-            let home = cs;
+            let home = self.env.home(cs);
             let home_product = self.env.plan.companies[home].record.product;
             let products = self.switches.as_ref().map_or_else(Vec::new, |switches| {
                 switches.products(self.env.plan.companies[c].record.product)
@@ -2262,7 +2510,7 @@ impl Search {
             let mut after = Vec::new();
             for product in products {
                 let next =
-                    if product == home_product { Some(home) } else { self.variant(home, product) };
+                    if product == home_product { Some(home) } else { self.variant(cs, product) };
                 after.extend(next);
             }
             let (mut alone, mut follow) = (Vec::new(), Vec::new());
@@ -2279,10 +2527,8 @@ impl Search {
                 |list: &mut Vec<Candidate>,
                  changes: Rc<Vec<Change>>,
                  equip: bool,
-                 then: &[Step],
                  follow: Option<(Rc<CandidateKey>, Rc<Unswitched>)>| {
                     let mut first: Option<Rc<RefCell<CandidateState>>> = None;
-                    let then: Option<Rc<[Step]>> = (!then.is_empty()).then(|| then.into());
                     for &(next, product) in &each {
                         let key = CandidateKey::Product {
                             company: cs,
@@ -2290,7 +2536,7 @@ impl Search {
                             equip,
                             follow_up: follow.as_ref().map(|(f, _)| f.clone()),
                         };
-                        let mut c = Candidate::new(changes.clone(), key, then.clone());
+                        let mut c = Candidate::new(changes.clone(), key);
                         c.retool = Some(Retool { slot: cs, company: next });
                         c.sibling_state = first.clone();
                         if let Some((follow_up, alone)) = &follow {
@@ -2305,9 +2551,9 @@ impl Search {
                         list.push(c);
                     }
                 };
-            add_variants(&mut alone, Rc::default(), false, &[], None);
+            add_variants(&mut alone, Rc::default(), false, None);
             if !equip.is_empty() {
-                add_variants(&mut alone, Rc::new(equip), true, &[], None);
+                add_variants(&mut alone, Rc::new(equip), true, None);
             }
             if self.stuck {
                 for f in self.follow_ups(cs, after[0]) {
@@ -2316,13 +2562,7 @@ impl Search {
                         changes: Rc::new(self.unswitched(&f.changes)),
                         key: CandidateKey::Alone { company: cs, follow_up: follow_up.clone() },
                     });
-                    add_variants(
-                        &mut follow,
-                        f.changes,
-                        false,
-                        f.steps.as_deref().unwrap_or(&[]),
-                        Some((follow_up, unswitched)),
-                    );
+                    add_variants(&mut follow, f.changes, false, Some((follow_up, unswitched)));
                 }
             }
             alone.extend(follow);
@@ -2353,7 +2593,7 @@ impl Search {
                 own_gain: m.own_gain,
             };
         }
-        let gain = self.score_afresh(changes, retool, bound);
+        let gain = self.score_afresh(changes, retool.as_slice(), retool.map(|r| r.slot), bound);
         let (scored_company, own_gain) = if gain.is_none() {
             (None, None)
         } else {
@@ -2383,18 +2623,21 @@ impl Search {
         Score { gain, scored_company, own_gain }
     }
 
-    /// Whether the good at `slot` takes a tool, with `retool` made.
-    fn takes_tool_at(&self, retool: Option<Retool>, slot: usize) -> bool {
-        match retool {
-            Some(r) if r.slot == slot => self.env.takes_tool(r.company),
-            _ => self.takes_tool[slot],
+    /// Whether the good at `slot` takes a tool, with `retools` made.
+    fn takes_tool_at(&self, retools: &[Retool], slot: usize) -> bool {
+        match retools.iter().find(|r| r.slot == slot) {
+            Some(r) => self.env.takes_tool(r.company),
+            None => self.takes_tool[slot],
         }
     }
 
+    /// The gain of `changes` with the places in `retools` on other records,
+    /// one of them (`switch`) a product switch, whose own part is noted.
     fn score_afresh(
         &mut self,
         changes: &[Change],
-        retool: Option<Retool>,
+        retools: &[Retool],
+        switch: Option<usize>,
         bound: bool,
     ) -> Option<f64> {
         // Each changed employee's last change.
@@ -2410,9 +2653,9 @@ impl Search {
                 v.push(x)
             }
         };
-        if let Some(r) = retool {
+        for r in retools {
             add(&mut touched, r.slot);
-            tools |= self.takes_tool[r.slot] || self.takes_tool_at(retool, r.slot);
+            tools |= self.takes_tool[r.slot] || self.takes_tool_at(retools, r.slot);
         }
         for &change in changes {
             let Change { employee: id, company, tool } = change;
@@ -2430,8 +2673,8 @@ impl Search {
             if let Some(t) = tool {
                 taken.push(t);
             }
-            tools |= self.takes_tool_at(retool, was_slot)
-                || self.takes_tool_at(retool, company)
+            tools |= self.takes_tool_at(retools, was_slot)
+                || self.takes_tool_at(retools, company)
                 || was.tool.is_some()
                 || tool.is_some();
         }
@@ -2467,10 +2710,10 @@ impl Search {
         let noted = tools;
         for &id in &touched {
             let members = members_of(self, id);
-            let company = match retool {
-                Some(r) if r.slot == id => r.company,
-                _ => self.env.company_at[id],
-            };
+            let company = retools
+                .iter()
+                .find(|r| r.slot == id)
+                .map_or(self.env.company_at[id], |r| r.company);
             if members.len() as f64 > self.env.plan.companies[company].capacity {
                 self.reads = Reads {
                     companies: touched,
@@ -2531,7 +2774,7 @@ impl Search {
                 }
             })
             .collect();
-        let watch = retool.map(|r| r.slot);
+        let watch = switch;
         let Timelines { lines, contended } = if !tools {
             Timelines {
                 lines: members.iter().map(|m| vec![Vec::new(); m.len()]).collect(),
@@ -2589,7 +2832,7 @@ impl Search {
             {
                 continue;
             }
-            let best = if bound && retool.is_some_and(|r| r.slot == slot) {
+            let best = if bound && switch == Some(slot) {
                 self.best_case(g.company, &g.members)
             } else {
                 None
@@ -2601,13 +2844,17 @@ impl Search {
                 }
                 None => self.env.value_of(g.company, &g.members, &words, class_len),
             };
-            let (c, was) = (
-                &self.env.plan.companies[g.company],
-                &self.env.plan.companies[self.env.company_at[slot]],
-            );
+            let now = self.env.company_at[slot];
+            let (c, was) = (&self.env.plan.companies[g.company], &self.env.plan.companies[now]);
             let (cp, wp, margin) = (c.record.product, was.record.product, c.record.margin);
-            gain += v - self.value[slot];
-            let money = self.money[slot];
+            let (base, base_now) = if g.company == now {
+                Default::default()
+            } else {
+                (self.base_of(g.company), self.base_of(now))
+            };
+            gain += v - self.value[slot] + (base.live - base_now.live);
+            let pp = pp + base.production_points;
+            let money = self.money[slot] + base_now.production_points * was.record.margin;
             if cp == wp {
                 add_money(&mut by_product, cp, &|x| x + margin * pp - money);
             } else {
@@ -2615,13 +2862,16 @@ impl Search {
                 add_money(&mut by_product, wp, &|x| x - money);
             }
             if self.switches.is_some() {
+                // `v` and `gv` with the company's base from here on.
+                let v = v + base.live;
                 let gv = v + (self.game_margin(g.company) - margin) * pp;
-                self.game_gain += gv - self.game_value[slot];
-                if retool.is_some_and(|r| r.slot == slot) {
+                let game_now = self.game_value[slot] + base_now.game;
+                self.game_gain += gv - game_now;
+                if switch == Some(slot) {
                     self.switch_production_points = pp;
                     self.reads.own_gain = Some(LiveAndGame {
-                        live: v - self.value[slot],
-                        game: gv - self.game_value[slot],
+                        live: v - (self.value[slot] + base_now.live),
+                        game: gv - game_now,
                     });
                     if !contended {
                         self.reads.scored_company = Some(Rc::new(ScoredCompany {
@@ -2700,6 +2950,15 @@ impl Search {
         Some(out)
     }
 
+    /// What `company` makes whoever works there (`Env::base`), at today's
+    /// prices and at the game's.
+    fn base_of(&self, company: usize) -> Base {
+        let Valuation { value, production_points } = self.env.base(company);
+        let margin = self.env.plan.companies[company].record.margin;
+        let game = value + (self.game_margin(company) - margin) * production_points;
+        Base { live: value, game, production_points }
+    }
+
     /// The best case of `company` with `ids` as members, kept by its record,
     /// good and members (`key`: a buffer for the key).
     fn best_value(
@@ -2710,7 +2969,7 @@ impl Search {
     ) -> Option<LiveAndGame> {
         let c = &self.env.plan.companies[company];
         key.clear();
-        key.extend([c.record.id as usize, c.record.product as usize]);
+        key.extend([c.record.id as usize, c.record.product as usize, c.record.disabled as usize]);
         key.extend_from_slice(ids);
         if let Some(&v) = self.best_values.get(&key[..]) {
             return v;
@@ -2789,6 +3048,11 @@ impl Search {
             let best = self.best_value(company, ids, key)?;
             live += best.live - self.value[id];
             game += best.game - self.game_value[id];
+            if rid == id {
+                let (base, base_now) = (self.base_of(rco), self.base_of(self.env.company_at[id]));
+                live += base.live - base_now.live;
+                game += base.game - base_now.game;
+            }
         }
         Some(LiveAndGame { live, game })
     }
@@ -2818,8 +3082,8 @@ impl Search {
             return None;
         }
         let k = self.env.key(next, &scored_company.members);
-        let Valuation { value: v, production_points: pp } =
-            self.env.value(next, &scored_company.members, &k);
+        let v = self.env.value(next, &scored_company.members, &k);
+        let Valuation { value: v, production_points: pp } = self.env.whole(next, v);
         self.game_gain = score.game_gain - scored_company.game_value
             + v
             + (self.game_margin(next) - self.env.plan.companies[next].record.margin) * pp;
@@ -3190,11 +3454,10 @@ impl Search {
         price
     }
 
-    /// The value of the company at `slot` with `members` and the tools they
-    /// hold alone: no free tool is handed to them, and a tool left at a
-    /// retirement goes only to the others there.
-    fn own_tools_value(&mut self, slot: usize, members: &mut [PlanMember]) -> f64 {
-        let company = self.env.company_at[slot];
+    /// The value of `company` with `members` and the tools they hold alone: no
+    /// free tool is handed to them, and a tool left at a retirement goes only
+    /// to the others there.
+    fn own_tools_value(&mut self, company: usize, members: &mut [PlanMember]) -> f64 {
         let Timelines { lines, .. } = self.env.handoffs(&[company], &[&*members], &[], None);
         let lines = lines.into_iter().next().expect("one group, one set of lines");
         for (m, l) in members.iter_mut().zip(lines) {
@@ -3247,7 +3510,7 @@ impl Search {
     /// against before.
     fn screen_local(&mut self, changes: &[Change], places: &[(usize, u64)]) -> Option<f64> {
         let mut gain = 0.0;
-        for &(slot, composition) in places {
+        for &(slot, _) in places {
             let mut ids: Vec<usize> = self.roster[slot]
                 .iter()
                 .copied()
@@ -3278,21 +3541,32 @@ impl Search {
                     line: None,
                 })
                 .collect();
-            gain += self.own_tools_value(slot, &mut members);
-            gain -= match self.own_values[slot] {
-                Some((at, v)) if at == composition => v,
-                _ => {
-                    let mut now: Vec<PlanMember> = self.current_members[slot]
-                        .iter()
-                        .map(|m| PlanMember { employee: m.employee, tool: m.tool, line: None })
-                        .collect();
-                    let v = self.own_tools_value(slot, &mut now);
-                    self.own_values[slot] = Some((composition, v));
-                    v
-                }
-            };
+            gain += self.own_tools_value(company, &mut members);
+            gain -= self.own_value_now(slot);
         }
         Some(gain)
+    }
+
+    /// `own_tools_value` of place `slot` as it is now.
+    fn own_value_now(&mut self, slot: usize) -> f64 {
+        let composition = self.composition[slot];
+        if let Some((at, v)) = self.own_values[slot]
+            && at == composition
+        {
+            return v;
+        }
+        let mut now = self.bare_members(slot);
+        let v = self.own_tools_value(self.env.company_at[slot], &mut now);
+        self.own_values[slot] = Some((composition, v));
+        v
+    }
+
+    /// Place `slot`'s members now, without their tool timelines.
+    fn bare_members(&self, slot: usize) -> Vec<PlanMember> {
+        self.current_members[slot]
+            .iter()
+            .map(|m| PlanMember { employee: m.employee, tool: m.tool, line: None })
+            .collect()
     }
 
     /// One round of the search: false when it is done.
@@ -3303,6 +3577,7 @@ impl Search {
         if self.rounds >= self.max_rounds {
             self.limited = true;
             self.stopped = "rounds";
+            self.close_to_limit();
             self.done = true;
             return false;
         }
@@ -3407,6 +3682,10 @@ impl Search {
             self.holds = Some(holds);
         }
         let Some((bq, bd)) = best else {
+            if self.held.settling {
+                self.done = true;
+                return false;
+            }
             if screened && !self.limited {
                 self.full = true;
                 return true;
@@ -3415,6 +3694,18 @@ impl Search {
                 self.stuck = true;
                 return true;
             }
+            if self.close_to_limit() && !self.limited {
+                self.stuck = false;
+                return true;
+            }
+            if !self.limited
+                && let Some(c) = self.best_toggle()
+            {
+                self.stuck = false;
+                self.accept(c);
+                return true;
+            }
+            self.trim();
             self.done = true;
             return false;
         };
@@ -3422,6 +3713,7 @@ impl Search {
         let b = std::mem::replace(&mut queues[bq][bd], Candidate::taken());
         self.accept(b);
         if self.limited {
+            self.close_to_limit();
             self.done = true;
             return false;
         }
@@ -3429,9 +3721,10 @@ impl Search {
     }
 
     fn accept(&mut self, best: Candidate) {
+        let retool = best.retool.or_else(|| self.retooled(&best.toggles));
         let priced = best.priced.as_ref();
         self.accepted.push(Accepted {
-            key: best.key.clone(),
+            key: Some(best.key.clone()),
             changes: best.changes.clone(),
             gain: priced.map_or(best.rank, |p| p.gain),
             exposure: priced.map(|p| p.exposure),
@@ -3439,7 +3732,7 @@ impl Search {
             by_product: best.by_product.clone().unwrap_or_default(),
             game: self.switches.is_some().then_some(best.game_gain),
             switch: if self.switches.is_some() {
-                best.retool.map(|r| CompanySwitch {
+                retool.map(|r| CompanySwitch {
                     slot: r.slot,
                     product: self.env.plan.companies[r.company].record.product,
                 })
@@ -3447,10 +3740,10 @@ impl Search {
                 None
             },
         });
-        if let Some(retool) = best.retool {
+        if let Some(retool) = retool {
             let slot = retool.slot;
             let prior = self.reports.iter().position(|w| w.slot == slot);
-            let report = if retool.company == slot {
+            let report = if retool.company == self.env.home(slot) {
                 None
             } else {
                 let gain = best
@@ -3460,9 +3753,9 @@ impl Search {
                     .expect("a switch that wins is priced with its gain");
                 let prior_switch = prior.map(|i| {
                     let w = &self.reports[i];
-                    PriorSwitch { live: w.live, game: w.game, moves: w.moves.clone() }
+                    PriorSwitch { live: w.live, game: w.game }
                 });
-                let mut r = self.switch_report(&best, retool, gain, prior_switch);
+                let mut r = self.switch_report(retool, gain, prior_switch);
                 r.follow_up = best.follow_up.clone();
                 let mut spares: Vec<usize> = best
                     .changes
@@ -3480,20 +3773,12 @@ impl Search {
             if let Some(r) = report {
                 self.reports.push(r);
             }
-            if let Some(i) = self
-                .steps
-                .iter()
-                .position(|x| matches!(x, Step::Switch { slot: s, .. } if *s == slot))
-            {
-                self.steps.remove(i);
-            }
         }
         self.apply(best);
     }
 
     fn switch_report(
-        &mut self,
-        c: &Candidate,
+        &self,
         retool: Retool,
         gain: SwitchGain,
         prior: Option<PriorSwitch>,
@@ -3501,7 +3786,6 @@ impl Search {
         let Retool { slot: id, company: next } = retool;
         let SwitchGain { mut live, mut game, production_points: pp } = gain;
         let horizon_days = self.horizon_days;
-        let prior_moves = prior.as_ref().map(|p| p.moves.clone()).unwrap_or_default();
         if let Some(p) = &prior {
             live += p.live * horizon_days;
             game += p.game * horizon_days;
@@ -3512,45 +3796,55 @@ impl Search {
         let worse = live.min(game);
         let gross = (worse + cost.unwrap_or(0.0)) / horizon_days;
         let break_even = (pp > 0.0).then(|| n.record.margin - live / pp);
-        let mut into: Vec<usize> = Vec::new();
-        for &Change { employee: e, company, .. } in c.changes.iter() {
-            if company == id && self.assignment[e].company != Some(id) && !into.contains(&e) {
-                into.push(e);
-            }
+        let (np, old_margin) = (n.record.product, old.record.margin);
+        let switches =
+            self.switches.as_ref().expect("switch reports are made only with switch options");
+        Report {
+            slot: id,
+            from: old.record.product,
+            to: np,
+            cost,
+            concrete: n.concrete,
+            live: live / horizon_days,
+            game: game / horizon_days,
+            payback: payback(cost, gross),
+            break_even: break_even.map(|margin| BreakEven {
+                margin,
+                ratio: (old_margin != 0.0).then(|| margin / old_margin),
+            }),
+            spike: switches.spike(np),
+            ratio: switches.ratio(np),
+            follow_up: None,
+            spares: Vec::new(),
+            ramp: Vec::new(),
+            traits: Vec::new(),
         }
-        let mut members: Vec<usize> = self.roster[id].clone();
-        members.extend(into.iter().copied());
+    }
+
+    /// What place `slot`'s switch does to those who work there under the
+    /// plan, against where each works today.
+    fn report_members(&mut self, slot: usize) -> (Vec<Ramp>, Vec<TraitShift>) {
+        let next = self.env.company_at[slot];
+        let mut members = self.roster[slot].clone();
         sort_places(&mut members, &by_place);
-        let before_of: Vec<usize> = (0..plan.people.len())
-            .map(|e| match self.assignment[e].company {
-                Some(c) if c != id => self.env.company_at[c],
-                _ => id,
-            })
-            .collect();
-        let before = |e: usize| before_of[e];
-        let np = n.record.product;
-        let ramp = members
-            .iter()
-            .map(|&e| {
-                let from =
-                    self.env.saved_days(e, plan.companies[before(e)].record.product).min(20.0);
-                let to = saved_specialization(self.env.saved_days(e, np));
-                let rate = if plan.has(e, Trait::QuickStudy) { 2.0 } else { 1.0 };
-                let days = ((from.min(20.0) - to) / rate).ceil().max(0.0);
-                Ramp {
-                    employee: e,
-                    from,
-                    to,
-                    days,
-                    moved_in: into.contains(&e) || prior_moves.contains(&e),
-                }
-            })
-            .collect();
-        let (from_product, concrete, old_margin) =
-            (old.record.product, n.concrete, old.record.margin);
-        let mut traits = Vec::new();
-        for &e in &members {
-            let a = self.env.alone_production(before(e), e);
+        let (mut ramp, mut traits) = (Vec::new(), Vec::new());
+        for e in members {
+            let home = self.env.plan.company_of[e].expect("a planned employee works at a company");
+            let product = |c: usize| self.env.plan.companies[c].record.product;
+            let from = self.env.saved_days(e, product(home)).min(20.0);
+            let to = saved_specialization(self.env.saved_days(e, product(next)));
+            let rate = if self.env.plan.has(e, Trait::QuickStudy) { 2.0 } else { 1.0 };
+            // An absence gives no specialization: its days come on top, and
+            // nothing is regained before the return.
+            let person = &self.env.plan.people[e];
+            let days = if from > to {
+                let back = (person.away_hours / 24.0).ceil();
+                ((from - to) / rate + person.missed_days).ceil().max(back)
+            } else {
+                0.0
+            };
+            ramp.push(Ramp { employee: e, from, to, days, moved_in: home != slot });
+            let a = self.env.alone_production(home, e);
             let b = self.env.alone_production(next, e);
             if let (Some(a), Some(b)) = (a, b)
                 && (a - b).abs() > 1e-9
@@ -3568,44 +3862,20 @@ impl Search {
                 traits.push(TraitShift { employee: e, codes, from: a, to: b });
             }
         }
-        let switches =
-            self.switches.as_ref().expect("switch reports are made only with switch options");
-        let mut moves = prior_moves.clone();
-        for &e in &into {
-            if !moves.contains(&e) {
-                moves.push(e);
-            }
-        }
-        Report {
-            slot: id,
-            from: from_product,
-            to: np,
-            cost,
-            concrete,
-            live: live / horizon_days,
-            game: game / horizon_days,
-            payback: payback(cost, gross),
-            break_even: break_even.map(|margin| BreakEven {
-                margin,
-                ratio: (old_margin != 0.0).then(|| margin / old_margin),
-            }),
-            spike: switches.spike(np),
-            ratio: switches.ratio(np),
-            ramp,
-            traits,
-            moves,
-            follow_up: None,
-            spares: Vec::new(),
-        }
+        (ramp, traits)
     }
 
     fn apply(&mut self, best: Candidate) {
+        // The change's place among those accepted.
+        let at = self.accepted.len() - 1;
         if let Some(Retool { slot, company }) = best.retool {
+            let home = company == self.env.home(slot);
+            self.switched_by[slot] = (!home).then_some(at);
             self.composition[slot] += 1;
             self.env.company_at[slot] = company;
             self.takes_tool[slot] = self.env.takes_tool(company);
             let i = self.switched.iter().position(|x| x.slot == slot);
-            if company == slot {
+            if home {
                 if let Some(i) = i {
                     self.switched.remove(i);
                 }
@@ -3616,6 +3886,23 @@ impl Search {
                     None => self.switched.push(CompanySwitch { slot, product }),
                 }
             }
+        }
+        for &Retool { slot, company } in &best.toggles {
+            // A disabled company goes back to its own good; an enabled one
+            // may come on on another.
+            self.switched.retain(|x| x.slot != slot);
+            self.switched_by[slot] = None;
+            if self.env.runs_on(company) != self.env.home(slot) {
+                let product = self.env.plan.companies[company].record.product;
+                self.switched.push(CompanySwitch { slot, product });
+                self.switched_by[slot] = Some(at);
+            } else {
+                self.reports.retain(|x| x.slot != slot);
+            }
+            self.toggled_by[slot] = self.env.toggled(company).then_some(at);
+            self.composition[slot] += 1;
+            self.env.company_at[slot] = company;
+            self.takes_tool[slot] = self.env.takes_tool(company);
         }
         for &Change { employee: id, company, tool } in best.changes.iter() {
             let was = self.assignment[id];
@@ -3629,6 +3916,8 @@ impl Search {
             self.composition[company] += 1;
             self.roster[company].push(id);
             self.assignment[id] = Placement { company: Some(company), tool };
+            self.moved_by[id] =
+                if self.at_home(id) { None } else { self.moved_by[id].or(Some(at)) };
         }
         for &Change { employee: id, tool, .. } in best.changes.iter() {
             if let Some(t) = tool {
@@ -3636,23 +3925,688 @@ impl Search {
             }
         }
         self.refresh();
-        let switch_step = best.retool.filter(|r| r.company != r.slot).map(|r| Step::Switch {
-            slot: r.slot,
-            from: self.env.plan.companies[r.slot].record.product,
-            to: self.env.plan.companies[r.company].record.product,
+    }
+
+    /// Whether the plan has an employee where they work today.
+    fn at_home(&self, e: usize) -> bool {
+        self.assignment[e].company == self.env.plan.company_of[e]
+    }
+
+    /// The plan as what to do in the game, worked out from where everyone
+    /// ends up, so nobody is in two steps and nobody who ends where they
+    /// work today is in one: product switches, trades (the fewest people
+    /// each: a trade needs no free slot), and moves for the rest. In the
+    /// order the search came to them, a move once its company has room.
+    fn steps(&self) -> Vec<Step> {
+        let plan = &self.env.plan;
+        let home = |e: usize| plan.company_of[e].expect("a planned employee works at a company");
+        let mut left: Vec<usize> =
+            self.people.iter().copied().filter(|&e| self.moved_by[e].is_some()).collect();
+        sort_list(&mut left, &|&a, &b| {
+            self.moved_by[a].cmp(&self.moved_by[b]).then(by_place(a, b))
         });
-        let steps = best.steps.as_deref().unwrap_or(&[]);
-        for x in switch_step.into_iter().chain(steps.iter().cloned()) {
-            match x {
-                Step::Move { employee, .. } => self.moved[employee] = true,
-                Step::Swap { a, b } => {
-                    self.moved[a] = true;
-                    self.moved[b] = true;
-                }
-                Step::Switch { .. } => {}
-            }
-            self.steps.push(x);
+        let mut trades: Vec<Vec<usize>> = Vec::new();
+        while let Some(ring) = self.smallest_trade(&left) {
+            left.retain(|e| !ring.contains(e));
+            trades.push(ring);
         }
+        // (the accepted change, a switch before its people, the step).
+        let mut waiting: Vec<(Option<usize>, bool, Step)> = Vec::new();
+        for (by, off, on) in self.toggled() {
+            waiting.push((by, false, Step::Run { off, on }));
+        }
+        for x in &self.switched {
+            let from = plan.companies[x.slot].record.product;
+            let step = Step::Switch { slot: x.slot, from, to: x.product };
+            waiting.push((self.switched_by[x.slot], false, step));
+        }
+        for ring in trades {
+            let by = ring.iter().filter_map(|&e| self.moved_by[e]).min();
+            waiting.push((by, true, Step::Swap { ring }));
+        }
+        // Who leaves a disabled company that takes someone in goes with them.
+        let idle = |slot: usize| !self.env.runs(slot);
+        let mut chains: Vec<Vec<usize>> = Vec::new();
+        while let Some(i) = left.iter().position(|&e| !idle(self.place_of(e))) {
+            let mut people = vec![left.remove(i)];
+            loop {
+                let last = people[people.len() - 1];
+                let place = home(last);
+                let apart = |e: usize| self.moved_by[e] != self.moved_by[last];
+                let into = |e: &usize| idle(place) && self.place_of(*e) == place;
+                let Some(e) = left.iter().copied().filter(into).min_by_key(|&e| apart(e)) else {
+                    break;
+                };
+                left.retain(|&x| x != e);
+                people.push(e);
+            }
+            chains.push(people);
+        }
+        chains.extend(left.into_iter().map(|e| vec![e]));
+        for people in chains {
+            let by = people.iter().filter_map(|&e| self.moved_by[e]).min();
+            let to = self.place_of(people[0]);
+            waiting.push((by, true, Step::Move { people, to }));
+        }
+        sort_list(&mut waiting, &|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        let mut count = vec![0usize; plan.company_count];
+        for &e in &self.people {
+            count[home(e)] += 1;
+        }
+        let mut on: Vec<bool> =
+            (0..plan.company_count).map(|s| !plan.companies[s].record.disabled).collect();
+        let mut out = Vec::with_capacity(waiting.len());
+        while !waiting.is_empty() {
+            // The moves left make no ring, so some company takes its last
+            // ones in without anyone leaving: one always has room.
+            let next = waiting
+                .iter()
+                .position(|(_, _, step)| match step {
+                    &Step::Move { to, .. } => {
+                        // A company the plan enables takes people once it is on.
+                        (on[to] || !self.env.runs(to))
+                            && (count[to] as f64) < plan.companies[self.env.company_at[to]].capacity
+                    }
+                    _ => true,
+                })
+                .unwrap_or(0);
+            let (_, _, step) = waiting.remove(next);
+            match &step {
+                Step::Move { people, to } => {
+                    count[home(people[people.len() - 1])] -= 1;
+                    count[*to] += 1;
+                }
+                &Step::Run { on: Some(slot), .. } => on[slot] = true,
+                _ => {}
+            }
+            out.push(step);
+        }
+        out
+    }
+
+    /// The fewest of `left` (in order) who can trade places, each going
+    /// where the next one works today and the last where the first does:
+    /// those the search moved together first, then the first in order.
+    fn smallest_trade(&self, left: &[usize]) -> Option<Vec<usize>> {
+        let home = |e: usize| self.env.plan.company_of[e];
+        let goes = |e: usize| self.assignment[e].company;
+        let mut best: Option<Vec<usize>> = None;
+        for &first in left {
+            // Breadth first over who works where the last one goes.
+            let mut order: Vec<usize> = left.to_vec();
+            sort_list(&mut order, &|&a, &b| {
+                let apart = |e: usize| self.moved_by[e] != self.moved_by[first];
+                apart(a).cmp(&apart(b))
+            });
+            let mut paths: Vec<Vec<usize>> = vec![vec![first]];
+            let mut seen = vec![first];
+            let mut found = None;
+            while found.is_none() && !paths.is_empty() {
+                let mut longer = Vec::new();
+                'paths: for path in &paths {
+                    let last = path[path.len() - 1];
+                    if goes(last) == home(first) {
+                        found = Some(path.clone());
+                        break 'paths;
+                    }
+                    for &e in &order {
+                        if home(e) == goes(last) && !seen.contains(&e) {
+                            seen.push(e);
+                            longer.push(path.iter().copied().chain([e]).collect());
+                        }
+                    }
+                }
+                paths = longer;
+            }
+            if let Some(ring) = found
+                && best.as_ref().is_none_or(|b| ring.len() < b.len())
+            {
+                best = Some(ring);
+            }
+        }
+        best
+    }
+
+    /// What the plan gains by a move or a swap: its people back where they
+    /// work today, tools kept, the rest of the plan as it is. None for a
+    /// switch (its report has its gain), and for a move out of a company
+    /// the plan has filled.
+    fn step_share(&mut self, step: &Step) -> Option<StepShare> {
+        // The companies back as they are today, on the snapshot's own record.
+        let mut today: Vec<Retool> = Vec::new();
+        let people: Vec<usize> = match step {
+            Step::Move { people, .. } => people.clone(),
+            Step::Swap { ring } => ring.clone(),
+            Step::Switch { .. } => return None,
+            Step::Run { off, on } => {
+                let slots = [*off, *on];
+                today
+                    .extend(slots.into_iter().flatten().map(|slot| Retool { slot, company: slot }));
+                // Whoever left one of them or came to it.
+                let touches = |e: usize| {
+                    slots.contains(&self.assignment[e].company)
+                        || slots.contains(&self.env.plan.company_of[e])
+                };
+                self.people.iter().copied().filter(|&e| !self.at_home(e) && touches(e)).collect()
+            }
+        };
+        let back: Vec<Change> = people
+            .iter()
+            .map(|&employee| {
+                let company =
+                    self.env.plan.company_of[employee].expect("a planned employee has a company");
+                let own = self.assignment[employee].tool;
+                Change { employee, company, tool: self.tool_at(own, self.env.company_at[company]) }
+            })
+            .collect();
+        let gain = -self.score_afresh(&back, &today, None, /* bound */ false)?;
+        let by_product = self.by_product.iter().map(|x| ProductMoney { money: -x.money, ..*x });
+        Some(StepShare { gain, by_product: by_product.collect() })
+    }
+
+    /// The places the plan turns on or off: each disabled one with one it
+    /// enables, in the order the search came to them, and the accepted
+    /// change that did.
+    fn toggled(&self) -> Vec<(Option<usize>, Option<usize>, Option<usize>)> {
+        let of = |on: bool| {
+            let mut list: Vec<usize> = (0..self.env.plan.company_count)
+                .filter(|&s| self.toggled_by[s].is_some() && self.env.runs(s) == on)
+                .collect();
+            sort_list(&mut list, &|&a, &b| self.toggled_by[a].cmp(&self.toggled_by[b]));
+            list
+        };
+        let (off, on) = (of(false), of(true));
+        (0..off.len().max(on.len()))
+            .map(|i| {
+                let (off, on) = (off.get(i).copied(), on.get(i).copied());
+                let by = [off, on].into_iter().flatten().filter_map(|s| self.toggled_by[s]).min();
+                (by, off, on)
+            })
+            .collect()
+    }
+
+    /// What a step changes in what companies make whoever works there
+    /// (`Env::base`).
+    fn base_change(&self, step: &Step) -> f64 {
+        let base = |company: usize| self.env.base(company).value;
+        match *step {
+            Step::Switch { slot, .. } => {
+                base(self.env.company_at[slot]) - base(self.env.home(slot))
+            }
+            // On its own good: a switch besides is a step of its own.
+            Step::Run { off, on } => {
+                on.map_or(0.0, |s| base(self.env.home(s))) - off.map_or(0.0, base)
+            }
+            _ => 0.0,
+        }
+    }
+
+    // --- Which companies run ---
+
+    /// What employee `e` is worth alone in `company` with the tool they hold,
+    /// a product switch's concrete left out.
+    fn alone_value(&mut self, company: usize, e: usize) -> f64 {
+        let tool = self.tool_at(self.assignment[e].tool, company);
+        let key = (company, e, tool);
+        if let Some(&v) = self.alone_values.get(&key) {
+            return v;
+        }
+        let v = self.own_tools_value(company, &mut [PlanMember { employee: e, tool, line: None }])
+            + self.env.plan.companies[company].switch_cost();
+        self.alone_values.insert(key, v);
+        v
+    }
+
+    /// Who moves once the places in `toggles` are turned on or off, and an
+    /// estimate of what that and they gain: those without work take a free
+    /// place or that of someone worth less there, who goes idle in theirs,
+    /// and those at work go where one was enabled. Each move clears the
+    /// minimum gain, the best first. What each person is worth alone in a
+    /// company says which moves to look at; it also values them, unless
+    /// `real`: then the companies' line-ups do (`own_tools_value`), which
+    /// count what coworkers do to each other. None when a disabled company
+    /// would keep more people than it has today, since nobody is moved into
+    /// one except in a swap.
+    fn resettle(&mut self, toggles: &[Retool], real: bool) -> Option<(Vec<Change>, f64)> {
+        let mut company_in = self.env.company_at.clone();
+        let mut estimate = 0.0;
+        // Per place: who works there, and with `real` what that is worth.
+        let mut crews: Vec<Vec<usize>> = self.roster.clone();
+        let mut values: Vec<f64> = vec![0.0; company_in.len()];
+        for t in toggles {
+            let was = company_in[t.slot];
+            company_in[t.slot] = t.company;
+            values[t.slot] = self.crew_value(t.company, &crews[t.slot]);
+            estimate += values[t.slot] - self.own_value_now(t.slot);
+            estimate += self.env.base(t.company).value - self.env.base(was).value;
+        }
+        let planned = self.env.planned.clone();
+        if real {
+            for &slot in &planned {
+                if !toggles.iter().any(|t| t.slot == slot) {
+                    values[slot] = self.own_value_now(slot);
+                }
+            }
+        }
+        let movable: Vec<usize> =
+            self.people.iter().copied().filter(|&e| self.movable(e)).collect();
+        let idle_at: Vec<bool> =
+            company_in.iter().map(|&c| self.env.plan.companies[c].record.disabled).collect();
+        let most: Vec<usize> =
+            company_in.iter().map(|&c| self.env.plan.companies[c].capacity as usize).collect();
+        let today = self.env.plan.current_size.clone();
+        // Per place, what each person is worth alone there, by employee.
+        let mut worth: Vec<Vec<f64>> = vec![Vec::new(); company_in.len()];
+        for &slot in &planned {
+            worth[slot] = vec![0.0; self.env.plan.people.len()];
+            for &e in &movable {
+                worth[slot][e] = self.alone_value(company_in[slot], e);
+            }
+        }
+        let need: Vec<f64> = (0..self.env.plan.people.len())
+            .map(|e| {
+                if self.options.min_max {
+                    1e-7
+                } else if self.env.plan.people[e].move_age_hours < churn::RECENT_HOURS {
+                    churn::RECENT_FACTOR * self.floor
+                } else {
+                    self.floor
+                }
+            })
+            .collect();
+        let mut at: Vec<usize> = (0..self.env.plan.people.len())
+            .map(|e| self.assignment[e].company.unwrap_or(usize::MAX))
+            .collect();
+        let mut moved = vec![false; at.len()];
+        // Each turn moves someone somewhere better, so this many is plenty.
+        for _ in 0..2 * movable.len() {
+            let mut offers: Vec<Offer> = Vec::new();
+            for &e in &movable {
+                let from = at[e];
+                let forced = idle_at[from] && crews[from].len() as f64 > today[from];
+                for &to in &planned {
+                    let opened = toggles.iter().any(|t| t.slot == to);
+                    // Back where they work today they fill their own place.
+                    let back = forced
+                        && self.env.plan.company_of[e] == Some(to)
+                        && (crews[to].len() as f64) < today[to];
+                    if back && idle_at[to] {
+                        offers.push(Offer { gain: 0.0, e, to, f: None, forced });
+                    }
+                    if to == from || idle_at[to] || !(idle_at[from] || opened) {
+                        continue;
+                    }
+                    let gain = worth[to][e] - worth[from][e];
+                    // Someone who took a place from an idle company goes no
+                    // further: whoever they swapped with would be there alone.
+                    if crews[to].len() < most[to]
+                        && (idle_at[from] || !moved[e])
+                        && (forced || gain >= need[e])
+                    {
+                        offers.push(Offer { gain, e, to, f: None, forced });
+                    }
+                    if forced {
+                        continue;
+                    }
+                    for &f in movable.iter().filter(|&&f| at[f] == to) {
+                        let gain = gain + worth[from][f] - worth[to][f];
+                        if gain >= need[e].max(need[f]) {
+                            offers.push(Offer { gain, e, to, f: Some(f), forced });
+                        }
+                    }
+                }
+            }
+            sort_list(&mut offers, &|a, b| b.forced.cmp(&a.forced).then(b.gain.total_cmp(&a.gain)));
+            // (the offer, the two companies' values after it).
+            let mut best: Option<(Offer, f64, f64)> = None;
+            if real {
+                for &x in offers.iter().take(OFFERS_VALUED) {
+                    let from = at[x.e];
+                    let mut leaving = crews[from].clone();
+                    let mut joining = crews[x.to].clone();
+                    trade(&mut leaving, &mut joining, x);
+                    let left = self.crew_value(company_in[from], &leaving);
+                    let there = self.crew_value(company_in[x.to], &joining);
+                    let gain = left + there - values[from] - values[x.to];
+                    let need = x.f.map_or(need[x.e], |f| need[x.e].max(need[f]));
+                    if (x.forced || gain >= need)
+                        && best.as_ref().is_none_or(|(b, ..)| gain > b.gain)
+                    {
+                        best = Some((Offer { gain, ..x }, left, there));
+                    }
+                }
+            } else {
+                best = offers.first().map(|&x| (x, 0.0, 0.0));
+            }
+            let Some((x, left, there)) = best else { break };
+            estimate += x.gain;
+            let from = at[x.e];
+            let (mut leaving, mut joining) =
+                (std::mem::take(&mut crews[from]), std::mem::take(&mut crews[x.to]));
+            trade(&mut leaving, &mut joining, x);
+            (crews[from], crews[x.to]) = (leaving, joining);
+            (values[from], values[x.to]) = (left, there);
+            at[x.e] = x.to;
+            moved[x.e] = true;
+            if let Some(f) = x.f {
+                at[f] = from;
+                moved[f] = true;
+            }
+        }
+        if planned.iter().any(|&s| idle_at[s] && crews[s].len() as f64 > today[s]) {
+            return None;
+        }
+        let changes = movable
+            .iter()
+            .filter(|&&e| self.assignment[e].company != Some(at[e]))
+            .map(|&e| Change {
+                employee: e,
+                company: at[e],
+                tool: self.tool_at(self.assignment[e].tool, company_in[at[e]]),
+            })
+            .collect();
+        Some((changes, estimate))
+    }
+
+    /// `own_tools_value` of `company` with the people of `crew`.
+    fn crew_value(&mut self, company: usize, crew: &[usize]) -> f64 {
+        let mut members: Vec<PlanMember> = crew
+            .iter()
+            .map(|&e| PlanMember {
+                employee: e,
+                tool: self.tool_at(self.assignment[e].tool, company),
+                line: None,
+            })
+            .collect();
+        members.sort_unstable_by_key(|m| m.employee);
+        self.own_tools_value(company, &mut members)
+    }
+
+    /// Turning `off` off and `on` on, on one of its records (`openings`),
+    /// with who moves (`resettle`), and its estimated gain.
+    fn toggle(&mut self, off: Option<usize>, on: Option<Retool>) -> Option<(f64, Candidate)> {
+        let mut toggles = Vec::with_capacity(2);
+        if let Some(slot) = off {
+            toggles.push(Retool { slot, company: self.env.on_off(slot)?.off });
+        }
+        toggles.extend(on);
+        let (changes, estimate) = self.resettle(&toggles, /* real */ false)?;
+        let key = CandidateKey::Run { off, on: on.map(|on| on.slot) };
+        let mut c = Candidate::new(Rc::new(changes), key);
+        c.toggles = toggles;
+        Some((estimate, c))
+    }
+
+    /// What the disabled company at `slot` may come on as: on its own good,
+    /// and on the goods it would make most on with the best of those without
+    /// work and its own people (`OPENING_GOODS`). By the time the search
+    /// weighs which companies run, those that do are on their best goods.
+    fn openings(&mut self, slot: usize) -> Vec<Retool> {
+        let home = self.env.home(slot);
+        let mut out = vec![Retool { slot, company: home }];
+        let Some(switches) = &self.switches else { return out };
+        let goods = switches.products(self.env.plan.companies[home].record.product);
+        let idle: Vec<usize> = (self.people.iter().copied())
+            .filter(|&e| self.movable(e) && !self.env.runs(self.place_of(e)))
+            .collect();
+        let mut ranked: Vec<(f64, usize)> = Vec::with_capacity(goods.len());
+        for good in goods {
+            let Some(company) = self.variant(slot, good) else { continue };
+            let c = &self.env.plan.companies[company];
+            let (seats, cost) = (c.capacity as usize, c.switch_cost());
+            let mut worth: Vec<f64> =
+                idle.iter().map(|&e| self.alone_value(company, e).max(0.0)).collect();
+            sort_list(&mut worth, &|a, b| b.total_cmp(a));
+            let base = self.env.base(company);
+            let staff: f64 = worth.iter().take(seats).sum();
+            ranked.push((base.value + staff - cost, company));
+        }
+        sort_list(&mut ranked, &|a, b| b.0.total_cmp(&a.0));
+        out.extend(ranked.iter().take(OPENING_GOODS).map(|&(_, company)| Retool { slot, company }));
+        out
+    }
+
+    /// Works out the likeliest of `list` on real line-ups (`resettle`),
+    /// scores them in full and gives the best, ranked by its gain less price
+    /// exposure; unless `forced`, only one that clears the minimum gain.
+    fn best_of(&mut self, mut list: Vec<(f64, Candidate)>, forced: bool) -> Option<Candidate> {
+        sort_list(&mut list, &|a, b| b.0.total_cmp(&a.0));
+        let mut best: Option<Candidate> = None;
+        for (_, mut c) in list.into_iter().take(TOGGLES_SCORED) {
+            self.candidates += 1.0;
+            let Some((changes, _)) = self.resettle(&c.toggles, /* real */ true) else { continue };
+            c.changes = Rc::new(changes);
+            let retooled = self.retooled(&c.toggles);
+            let slot = retooled.map(|t| t.slot);
+            let Some(gain) =
+                self.score_afresh(&c.changes, &c.toggles, slot, /* bound */ false)
+            else {
+                continue;
+            };
+            let (exposure, need) = if self.options.min_max {
+                (0.0, 1e-7)
+            } else {
+                (self.exposure, self.floor_for(&c.changes))
+            };
+            c.rank = gain - churn::PRICE_UNCERTAINTY * exposure;
+            if retooled.is_some() {
+                // On another good, it must gain at the game's prices too, as a
+                // product switch does.
+                c.rank = c.rank.min(self.game_gain);
+            }
+            // Of changes worth the same, the one that moves fewer people.
+            let beaten = best.as_ref().is_some_and(|b| {
+                let fewer = c.changes.len() < b.changes.len();
+                c.rank < b.rank - 1e-9 || c.rank <= b.rank + 1e-9 && !fewer
+            });
+            if !forced && c.rank < need || beaten {
+                continue;
+            }
+            let need = if forced { 0.0 } else { need };
+            c.priced = Some(Priced { gain, exposure: self.exposure, need, switch: None });
+            c.by_product = Some(self.by_product.clone());
+            c.game_gain = self.game_gain;
+            best = Some(c);
+        }
+        let mut best = best?;
+        if let Some(on) = self.retooled(&best.toggles) {
+            // The switch's own part: against coming on on its own good.
+            let (live, game) = (best.priced.as_ref().map_or(0.0, |p| p.gain), best.game_gain);
+            let mut plain = best.toggles.clone();
+            for t in plain.iter_mut().filter(|t| t.slot == on.slot) {
+                t.company = self.env.home(t.slot);
+            }
+            self.score_afresh(&best.changes, &best.toggles, Some(on.slot), /* bound */ false);
+            let pp = self.switch_production_points;
+            let without = self.score_afresh(&best.changes, &plain, None, /* bound */ false);
+            if let (Some(w), Some(priced)) = (without, best.priced.as_mut()) {
+                priced.switch = Some(SwitchGain {
+                    live: live - w,
+                    game: game - self.game_gain,
+                    production_points: pp,
+                });
+            }
+        }
+        Some(best)
+    }
+
+    /// The place `toggles` enables on another good than its own, if any.
+    fn retooled(&self, toggles: &[Retool]) -> Option<Retool> {
+        toggles.iter().copied().find(|t| self.env.runs_on(t.company) != self.env.home(t.slot))
+    }
+
+    /// Disables companies while more run than may, each time the one that
+    /// costs least once its people have moved. Weighed once nothing else
+    /// gains, or the search is cut short: each company is on its best good
+    /// by then, with the best people for it. Whether it disabled any.
+    fn close_to_limit(&mut self) -> bool {
+        let mut closed = false;
+        while self.env.running.is_some() && self.env.running_count() > self.env.running_most() {
+            let on: Vec<usize> =
+                self.env.planned.iter().copied().filter(|&s| self.env.runs(s)).collect();
+            let list = on.iter().filter_map(|&s| self.toggle(Some(s), None)).collect();
+            let best = match self.best_of(list, /* forced */ true) {
+                Some(c) => c,
+                // No line-up fits: everyone back where they work today does.
+                None => match on.first().and_then(|&s| self.send_home(s)) {
+                    Some(c) => c,
+                    None => break,
+                },
+            };
+            self.accept(best);
+            closed = true;
+        }
+        closed
+    }
+
+    /// Everyone where they work today, with `off` disabled.
+    fn send_home(&self, off: usize) -> Option<Candidate> {
+        let company = self.env.on_off(off)?.off;
+        let changes = (self.people.iter().copied())
+            .filter(|&e| !self.at_home(e))
+            .filter_map(|e| {
+                let home = self.env.plan.company_of[e]?;
+                let on = if home == off { company } else { self.env.company_at[home] };
+                Some(Change {
+                    employee: e,
+                    company: home,
+                    tool: self.tool_at(self.assignment[e].tool, on),
+                })
+            })
+            .collect();
+        let mut c =
+            Candidate::new(Rc::new(changes), CandidateKey::Run { off: Some(off), on: None });
+        c.toggles = vec![Retool { slot: off, company }];
+        Some(c)
+    }
+
+    /// The best change of which companies run, if one clears the minimum
+    /// gain: one on in another's place, one on where there is room, or one
+    /// off that costs more than it makes. Weighed only once nothing else
+    /// gains, so the plan is one with today's companies made better.
+    fn best_toggle(&mut self) -> Option<Candidate> {
+        self.env.running.as_ref()?;
+        let (on, off): (Vec<usize>, Vec<usize>) =
+            (self.env.planned.iter().copied().filter(|&s| !self.held.places[s]))
+                .partition(|&s| self.env.runs(s));
+        let mut open: Vec<Retool> = Vec::new();
+        for y in off {
+            open.extend(self.openings(y));
+        }
+        let mut list = Vec::new();
+        for &x in &on {
+            // The likeliest to take each one's place: they differ little from
+            // one to the next, so they would crowd out the other places.
+            let mut instead: Vec<(f64, Candidate)> =
+                open.iter().filter_map(|&y| self.toggle(Some(x), Some(y))).collect();
+            sort_list(&mut instead, &|a, b| b.0.total_cmp(&a.0));
+            instead.truncate(TOGGLES_A_PLACE);
+            list.extend(instead);
+            list.extend(self.toggle(Some(x), None));
+        }
+        if on.len() < self.env.running_most() {
+            for &y in &open {
+                list.extend(self.toggle(None, Some(y)));
+            }
+        }
+        self.best_of(list, /* forced */ false)
+    }
+
+    /// The changes that take someone the plan moves back to where they work
+    /// today, and nobody else away from there.
+    fn homeward(&self) -> Vec<Candidate> {
+        let mut out = Vec::new();
+        for &e in self.people.iter().filter(|&&e| self.moved_by[e].is_some()) {
+            let (Some(home), here) = (self.env.plan.company_of[e], self.place_of(e)) else {
+                continue;
+            };
+            let (at_home, at_here) = (self.env.company_at[home], self.env.company_at[here]);
+            let own = self.assignment[e].tool;
+            // A disabled company never ends with more people than today.
+            let most = if self.env.runs(home) {
+                self.env.plan.companies[at_home].capacity
+            } else {
+                self.env.plan.current_size[home]
+            };
+            if (self.roster[home].len() as f64) < most {
+                let tool = self.tool_at(own, at_home);
+                out.push(Candidate::new(
+                    Rc::new(vec![Change { employee: e, company: home, tool }]),
+                    CandidateKey::Move { employee: e, company: home, class: self.class_of(tool) },
+                ));
+            }
+            for &f in self.roster[home].iter().filter(|&&f| self.moved_by[f].is_some()) {
+                let theirs = self.assignment[f].tool;
+                for (tools, mine, their) in
+                    [(SwapTools::Keep, own, theirs), (SwapTools::Stay, theirs, own)]
+                {
+                    let changes = vec![
+                        Change { employee: e, company: home, tool: self.tool_at(mine, at_home) },
+                        Change { employee: f, company: here, tool: self.tool_at(their, at_here) },
+                    ];
+                    let key = CandidateKey::Swap { a: e.min(f), b: e.max(f), tools };
+                    out.push(Candidate::new(Rc::new(changes), key));
+                }
+            }
+        }
+        out
+    }
+
+    /// Takes out of a finished plan what it is no worse without: someone
+    /// moved early on whose move later ones left worth nothing goes back
+    /// home. The search leaves those, as going back gains less than the
+    /// minimum.
+    fn trim(&mut self) {
+        loop {
+            let mut best: Option<Candidate> = None;
+            for mut c in self.homeward() {
+                let Some(gain) = self.score(&c.changes, &c.key, None, /* bound */ false).gain
+                else {
+                    continue;
+                };
+                if gain >= -1e-9 && best.as_ref().is_none_or(|b| gain > b.rank) {
+                    c.rank = gain;
+                    c.by_product = Some(self.by_product.clone());
+                    c.game_gain = self.game_gain;
+                    best = Some(c);
+                }
+            }
+            let Some(best) = best else { break };
+            self.accept(best);
+        }
+        while let Some(best) = self.idle_tool() {
+            self.accept(best);
+        }
+    }
+
+    /// Someone the plan leaves in a disabled company with another tool than
+    /// today's, back to their own if nobody has it and to none otherwise:
+    /// one less to hand over in the game. Only when the plan picks which
+    /// companies run, and only where it costs nothing.
+    fn idle_tool(&mut self) -> Option<Candidate> {
+        self.env.running.as_ref()?;
+        for e in self.people.clone() {
+            let Placement { company: Some(company), tool } = self.assignment[e] else { continue };
+            let own = self.env.plan.equipped[e];
+            if self.env.runs(company) || self.env.plan.locked[e] || tool == own {
+                continue;
+            }
+            let back = own.filter(|&t| self.holder[t].is_none() && self.manual.contains(&t));
+            if back == tool {
+                continue;
+            }
+            let changes = vec![Change { employee: e, company, tool: back }];
+            let key = CandidateKey::Tool { employee: e, class: self.class_of(back), from: None };
+            let mut c = Candidate::new(Rc::new(changes), key);
+            match self.score(&c.changes, &c.key, None, /* bound */ false).gain {
+                Some(gain) if gain >= -1e-9 => c.rank = gain,
+                _ => continue,
+            }
+            c.by_product = Some(self.by_product.clone());
+            c.game_gain = self.game_gain;
+            return Some(c);
+        }
+        None
     }
 
     /// `remaining` for the output-only comparison, and whether the full
@@ -3661,9 +4615,21 @@ impl Search {
         self.floor
     }
 
+    /// Fills each switch's report with its members under the plan.
+    fn fill_reports(&mut self) {
+        for i in 0..self.reports.len() {
+            let (ramp, traits) = self.report_members(self.reports[i].slot);
+            (self.reports[i].ramp, self.reports[i].traits) = (ramp, traits);
+        }
+    }
+
     /// The result so far (`result(partial)`).
     pub fn result(&mut self, partial: bool) -> SearchOut<'_> {
         let proposed = self.env.totals(&self.assignment, /* rows */ true);
+        self.fill_reports();
+        if !partial {
+            self.step_shares = self.steps().iter().map(|step| self.step_share(step)).collect();
+        }
         SearchOut { search: self, partial, proposed }
     }
 }
@@ -3781,6 +4747,13 @@ impl Comparison {
     pub fn finish(self, snapshot: &Snapshot, primary_value: f64) -> OutputOnly {
         let Comparison { alternative, switches, company_count, planned } = self;
         let mut env = Env::new(Plan::new(snapshot));
+        env.count_base();
+        env.pick_running();
+        for slot in env.planned.clone() {
+            if let Some(OnOff { on, off }) = env.on_off(slot) {
+                env.company_at[slot] = if alternative.env.runs(slot) { on } else { off };
+            }
+        }
         if let Some(switches) = &switches {
             for &CompanySwitch { slot, product } in &alternative.switched {
                 let id = env.plan.companies[slot].record.id;
@@ -3788,7 +4761,7 @@ impl Comparison {
                     .find(|&s| env.plan.companies[s].record.id == id)
                     .unwrap_or(slot);
                 let c = switches
-                    .retool(&env.plan.companies[first], product)
+                    .retool(&env.plan.companies[env.home(first)], product)
                     .expect("the search switches only onto goods with a margin");
                 env.plan.companies.push(c);
                 let at = env.plan.companies.len() - 1;
@@ -3918,6 +4891,11 @@ impl Serialize for KeyOut<'_> {
                 m.serialize_entry("tools", equip)?;
                 m.serialize_entry("followUp", &follow_up.as_ref().map(|key| KeyOut { plan, key }))?;
             }
+            &CandidateKey::Run { off, on } => {
+                m.serialize_entry("kind", "run")?;
+                m.serialize_entry("disable", &off.map(company))?;
+                m.serialize_entry("enable", &on.map(company))?;
+            }
             CandidateKey::Alone { company: c, follow_up } => {
                 m.serialize_entry("kind", "alone")?;
                 m.serialize_entry("company", company(*c))?;
@@ -3949,33 +4927,70 @@ impl Serialize for Steps<'_> {
             fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
                 let plan = &self.search.env.plan;
                 let mut m = s.serialize_map(None)?;
-                match *self.step {
-                    Step::Move { employee, to } => {
+                match self.step {
+                    Step::Move { people, to } => {
                         m.serialize_entry("kind", "move")?;
-                        m.serialize_entry("employees", &[&*plan.employee_ids[employee]])?;
-                        m.serialize_entry("to", &*plan.companies[to].id)?;
+                        let ids: Vec<&str> =
+                            people.iter().map(|&e| &*plan.employee_ids[e]).collect();
+                        m.serialize_entry("employees", &ids)?;
+                        m.serialize_entry("to", &*plan.companies[*to].id)?;
                     }
-                    Step::Swap { a, b } => {
+                    Step::Swap { ring } => {
                         m.serialize_entry("kind", "swap")?;
-                        m.serialize_entry(
-                            "employees",
-                            &[&*plan.employee_ids[a], &*plan.employee_ids[b]],
-                        )?;
+                        let ids: Vec<&str> = ring.iter().map(|&e| &*plan.employee_ids[e]).collect();
+                        m.serialize_entry("employees", &ids)?;
                     }
                     Step::Switch { slot, from, to } => {
                         m.serialize_entry("kind", "switch")?;
-                        m.serialize_entry("company", &*plan.companies[slot].id)?;
-                        m.serialize_entry("from", &*id_text(from))?;
-                        m.serialize_entry("to", &*id_text(to))?;
+                        m.serialize_entry("company", &*plan.companies[*slot].id)?;
+                        m.serialize_entry("from", &*id_text(*from))?;
+                        m.serialize_entry("to", &*id_text(*to))?;
                         m.serialize_entry("employees", &[] as &[&str])?;
+                        m.serialize_entry("base", &self.search.base_change(self.step))?;
+                    }
+                    Step::Run { off, on } => {
+                        let id = |slot: &Option<usize>| slot.map(|s| &*plan.companies[s].id);
+                        m.serialize_entry("kind", "run")?;
+                        m.serialize_entry("disable", &id(off))?;
+                        m.serialize_entry("enable", &id(on))?;
+                        m.serialize_entry("employees", &[] as &[&str])?;
+                        m.serialize_entry("base", &self.search.base_change(self.step))?;
                     }
                 }
                 m.end()
             }
         }
+        let steps = self.0.steps();
         let list: Vec<StepOut> =
-            self.0.steps.iter().map(|step| StepOut { search: self.0, step }).collect();
+            steps.iter().map(|step| StepOut { search: self.0, step }).collect();
         list.serialize(s)
+    }
+}
+
+/// Which companies the plan runs, as `{ limit, on, notPlanned, enabled,
+/// disabled }`: how many run in all, how many of them the planner leaves as
+/// they are, and those it turns on and off.
+struct RunningOut<'a> {
+    search: &'a Search,
+    running: &'a Running,
+}
+impl Serialize for RunningOut<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let (env, running) = (&self.search.env, self.running);
+        let toggled = |on: bool| -> Vec<&str> {
+            env.planned
+                .iter()
+                .filter(|&&s| env.toggled(env.company_at[s]) && env.runs(s) == on)
+                .map(|&s| &*env.plan.companies[s].id)
+                .collect()
+        };
+        let mut m = s.serialize_map(Some(5))?;
+        m.serialize_entry("limit", &running.limit)?;
+        m.serialize_entry("on", &(env.running_count() + running.not_planned))?;
+        m.serialize_entry("notPlanned", &running.not_planned)?;
+        m.serialize_entry("enabled", &toggled(true))?;
+        m.serialize_entry("disabled", &toggled(false))?;
+        m.end()
     }
 }
 
@@ -4037,6 +5052,9 @@ impl Serialize for SearchOut<'_> {
         }
         m.serialize_entry("arrangement", &Arrangement(s))?;
         m.serialize_entry("steps", &Steps(s))?;
+        if let Some(running) = &s.env.running {
+            m.serialize_entry("running", &RunningOut { search: s, running })?;
+        }
         let unused: Vec<usize> =
             s.manual.iter().copied().filter(|&t| s.holder[t].is_none()).collect();
         m.serialize_entry("unused", &tool_ids(&unused))?;
@@ -4234,7 +5252,8 @@ impl Serialize for SearchStats<'_> {
             fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
                 let (x, a) = (self.search, self.accepted);
                 let mut m = s.serialize_map(None)?;
-                m.serialize_entry("key", &KeyOut { plan: &x.env.plan, key: &a.key })?;
+                let plan = &x.env.plan;
+                m.serialize_entry("key", &a.key.as_ref().map(|key| KeyOut { plan, key }))?;
                 m.serialize_entry("changes", &ChangesOut { search: x, changes: &a.changes })?;
                 m.serialize_entry("gain", &a.gain)?;
                 m.serialize_entry("exposure", &a.exposure)?;
@@ -4298,6 +5317,19 @@ impl Serialize for SearchStats<'_> {
                 .map(|accepted| AcceptedOut { search: s, accepted })
                 .collect::<Vec<_>>(),
         )?;
+        if !s.step_shares.is_empty() {
+            struct ShareOut<'a>(&'a StepShare);
+            impl Serialize for ShareOut<'_> {
+                fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                    let mut m = s.serialize_map(Some(2))?;
+                    m.serialize_entry("gain", &self.0.gain)?;
+                    m.serialize_entry("byProduct", &ByProduct(&self.0.by_product))?;
+                    m.end()
+                }
+            }
+            let shares: Vec<_> = s.step_shares.iter().map(|x| x.as_ref().map(ShareOut)).collect();
+            m.serialize_entry("steps", &shares)?;
+        }
         if s.switches.is_some() {
             struct SwitchSearchOut<'a>(&'a Search);
             impl Serialize for SwitchSearchOut<'_> {

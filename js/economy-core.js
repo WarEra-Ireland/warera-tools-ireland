@@ -33,6 +33,8 @@ const EconomyCore = (() => {
   const ENERGY_PER_ACTION = 10;
   // Every player can run two companies before any company skill.
   const MIN_COMPANIES = 2;
+  // How many companies may run at once, from the Companies skill's value.
+  const companyLimit = value => Math.max(MIN_COMPANIES, Math.floor(value || 0));
 
   // The owner's Management and a hired manager each add this many percent
   // to every employee's output bonus per point (the game client's
@@ -91,6 +93,15 @@ const EconomyCore = (() => {
     const making = companies.filter(c => c.itemCode === best.item);
     return { energy, cost, actions, pp, profit: income, company: making[0], companies: making };
   }
+
+  // The same bar (fullBarSelfWork's `bar`, null for none) spent on the
+  // best-margin product among other `companies`.
+  const selfWorkAmong = (bar, companies, perPP) => {
+    const best = bar && bestProduct([...new Set(companies.map(c => c.itemCode).filter(Boolean))], perPP);
+    if (!best) return null;
+    const making = companies.filter(c => c.itemCode === best.item);
+    return { ...bar, profit: bar.pp * Math.max(0, best.margin), company: making[0], companies: making };
+  };
 
   /*
    *  Where energy goes: trainings come first while each is worth more than
@@ -206,7 +217,7 @@ const EconomyCore = (() => {
    *  Construction is free.
    */
   function companyPortfolio(economy, skills) {
-    const count = Math.max(MIN_COMPANIES, Math.floor(skills.companies || 0));
+    const count = companyLimit(skills.companies);
     const prep = prepare(economy);
     const unknown = { capacity: count, count, owned: 0, kept: [], dropped: [], newCompanies: 0, newCompany: null,
                       target: prep?.enabledTarget || null, engineIncome: null, employeesIncome: null };
@@ -320,8 +331,8 @@ const EconomyCore = (() => {
     return { companies: portfolio, selfWork: spent.selfWork, trainings: spent.trainings, managerJob: job, amounts, total };
   }
 
-  return { HOURS_PER_DAY, MIN_COMPANIES, MANAGEMENT_PCT_PER_POINT, AMOUNTS, managementPct, marginPerPP, engineDailyProd,
-           bestProduct, selfWork, fullBarSelfWork, spendEnergy, prepare, companies, managerJob, day };
+  return { HOURS_PER_DAY, MIN_COMPANIES, companyLimit, MANAGEMENT_PCT_PER_POINT, AMOUNTS, managementPct, marginPerPP, engineDailyProd,
+           bestProduct, selfWork, fullBarSelfWork, selfWorkAmong, spendEnergy, prepare, companies, managerJob, day };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = EconomyCore;

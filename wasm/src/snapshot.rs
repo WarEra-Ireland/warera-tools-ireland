@@ -69,6 +69,9 @@ pub struct Snapshot {
     pub steel_price: f64,
     /// The PP's money value (`ppValue`), set by the page; above 0 when known.
     pub pp_value: Option<f64>,
+    /// The most companies that may run at once, when the planner picks which
+    /// do (`running`).
+    pub running_limit: Option<f64>,
     pub companies: Vec<Company>,
     pub employees: Vec<Employee>,
     pub tools: Vec<Tool>,
@@ -97,6 +100,11 @@ pub struct Company {
     pub valid_numbers: u8,
     /// The manager's bonus, %, which a company without employees gets.
     pub manager_pct: f64,
+    /// The bonus it has once it runs, for a disabled one whose employees
+    /// report none of its manager's.
+    pub on_bonus: Option<f64>,
+    /// What its manager is paid a day while it runs.
+    pub manager_pay: f64,
     /// What a Recruiter's scout adds to a Recruit here, in money, when
     /// hiring here is valued.
     pub scout_value: Option<f64>,
@@ -220,6 +228,13 @@ impl Employee {
 
 // --- The input, as the facade hands it over ---
 
+/// `running: { limit }`: the planner picks which companies run, at most
+/// `limit` of the owner's.
+#[derive(Deserialize)]
+struct RunningInput {
+    limit: Option<f64>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SnapshotInput {
@@ -237,6 +252,7 @@ struct SnapshotInput {
     owner_country: Option<String>,
     #[serde(rename = "ppValue")]
     pp_value: Option<f64>,
+    running: Option<RunningInput>,
     /// The team's scouted Recruits, when given (a career's one-company
     /// snapshot carries the whole team's); built from the companies'
     /// `scoutValue` otherwise.
@@ -318,6 +334,14 @@ struct CompanyInput {
     /// hiring here is valued.
     scout_value: Option<f64>,
     manager_pct: Option<f64>,
+    /// The bonus of a disabled company once it runs, %.
+    on_bonus: Option<f64>,
+    /// Its manager's pay a day while it runs.
+    manager_pay: Option<f64>,
+    /// A company with no employees that the planner may run: its bonus is
+    /// worked out (`vacant_bonus`).
+    #[serde(default)]
+    vacant: Truthy,
 }
 
 #[derive(Deserialize)]
@@ -357,6 +381,10 @@ struct EmployeeInput {
     production_events: Option<Vec<EventInput>>,
     #[serde(rename = "happiness")]
     happiness_events: Option<Vec<EventInput>>,
+    /// Hours until they return, for someone away.
+    away_hours: Option<f64>,
+    /// The days the absence gives them no specialization for.
+    missed_days: Option<f64>,
     observed: Option<ObservedInput>,
     equipped: Option<EquippedInput>,
     training_values: Option<Vec<Option<f64>>>,
@@ -527,6 +555,19 @@ fn events(list: Option<Vec<EventInput>>) -> Vec<TimedEvent> {
         .collect()
 }
 
+/// The bonus, %, of a company nobody works in to report it: the owner's
+/// Management, its manager's, and 5 in a core region of the owner's
+/// country, whoever holds it now.
+pub fn vacant_bonus(
+    management_pct: f64,
+    manager_pct: f64,
+    owner_country: u32,
+    core_country: u32,
+) -> f64 {
+    let core = truthy_string(owner_country) && core_country == owner_country;
+    management_pct + manager_pct + if core { 5.0 } else { 0.0 }
+}
+
 /// The team's scouted Recruits: the seats that open in each planned,
 /// working company whose hiring is valued (`seat_openings`, each worth its
 /// company's `scout_value`), and the Recruiters at work in those companies.
@@ -556,7 +597,19 @@ fn scouting_of(companies: &[Company], employees: &[Employee]) -> Scouting {
 
 impl From<SnapshotInput> for Snapshot {
     fn from(input: SnapshotInput) -> Snapshot {
-        let mut companies: Vec<Company> = input.companies.into_iter().map(Company::from).collect();
+        let owner_country = intern_optional(input.owner_country.as_deref());
+        let management_pct = zero(input.management_pct);
+        let mut companies: Vec<Company> = Vec::with_capacity(input.companies.len());
+        for c in input.companies {
+            let vacant = c.vacant.0;
+            let mut c = Company::from(c);
+            if vacant {
+                let core = c.record.core_country;
+                c.record.bonus = vacant_bonus(management_pct, c.manager_pct, owner_country, core);
+                c.valid_numbers |= COMPANY_BONUS;
+            }
+            companies.push(c);
+        }
         let employees: Vec<Employee> = input.employees.into_iter().map(Employee::from).collect();
         // The team's scouted Recruits, shared by every company whose hiring
         // is valued.
@@ -575,11 +628,12 @@ impl From<SnapshotInput> for Snapshot {
             hours: known(input.hours),
             training_quota: zero(input.training_quota),
             management: zero(input.management),
-            management_pct: zero(input.management_pct),
-            owner_country: intern_optional(input.owner_country.as_deref()),
+            management_pct,
+            owner_country,
             toolbox_value: zero(input.toolbox_value),
             steel_price: zero(input.steel_price).max(0.0),
             pp_value: known(input.pp_value).filter(|&v| v > 0.0),
+            running_limit: input.running.and_then(|r| known(r.limit)),
             companies,
             employees,
             tools: input.tools.unwrap_or_default().into_iter().map(Tool::from).collect(),
@@ -635,6 +689,8 @@ impl From<CompanyInput> for Company {
                 | bits(is_finite(c.tax), COMPANY_TAX)
                 | bits(capacity_integer, COMPANY_CAPACITY),
             manager_pct: zero(c.manager_pct),
+            on_bonus: known(c.on_bonus),
+            manager_pay: zero(c.manager_pay),
             scout_value: known(c.scout_value),
             record,
         }
@@ -658,6 +714,7 @@ impl From<EmployeeInput> for Employee {
         let training_values = e.training_values.map(|list| {
             std::array::from_fn(|i| known(list.get(i).copied().flatten()).unwrap_or(0.0))
         });
+        let away_hours = zero(e.away_hours).max(0.0);
         let mut record = EmployeeRecord {
             id: intern_optional(e.id.as_deref()),
             company: intern_optional(e.company.as_deref()),
@@ -694,6 +751,8 @@ impl From<EmployeeInput> for Employee {
             reported_trainer: false,
             happiness_events: events(e.happiness_events),
             production_events: events(e.production_events),
+            away_hours,
+            missed_days: if away_hours > 0.0 { zero(e.missed_days) } else { 0.0 },
             training_values,
         };
         record.update_flags();

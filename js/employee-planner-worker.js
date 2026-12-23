@@ -1,5 +1,5 @@
-/* Runs EmployeePlanner.recommend, card pricing, the keep step and career
- * simulations off the UI thread, all in the employee model: recommend's
+/* Runs EmployeePlanner.recommend, its longer search, card pricing, the keep
+ * step and career simulations off the UI thread, all in the employee model: recommend's
  * search, cardSession's and keepSession's module sessions, and
  * careerOptions' `career` handle driven a few
  * transitions at a time by EmployeeCareer.run. The other scripts hold no
@@ -20,15 +20,21 @@ const tag = name => {
 importScripts(`wasm/employee_model.js?v=${tag('model')}`, `employee-model.js?v=${tag('model')}`, `employee-traits.js?v=${tag('traits')}`, `employee-core.js?v=${tag('core')}`, `employee-planner.js?v=${tag('planner')}`, `employee-career.js?v=${tag('career')}`);
 const CARD_SUBJECT_BUDGET = 60000;
 let cardGeneration = 0, session = null, cardSnapshot = null, keep = null;
+// The workforce as it is now, when the snapshot has it as a plan leaves it:
+// for a job with `today`, someone the plan leaves in a disabled company.
+// Its sessions are made at the first such job.
+let todaySnapshot = null, todaySession = null, todayKeep = null;
+const cardsOver = today => today && todaySnapshot ? todaySession ??= EmployeePlanner.cardSession(todaySnapshot) : session;
+const keepOver = today => today && todaySnapshot ? todayKeep ??= EmployeePlanner.keepSession(todaySnapshot) : keep ??= EmployeePlanner.keepSession(cardSnapshot);
 // One employee's cards per message. The page spreads a batch's employees
 // over several workers and keeps the queue, so priorities and cancelling
 // happen there, between employees.
-function priceSubject({ subjectId, cards, options }) {
+function priceSubject({ subjectId, cards, options, today = false }) {
   let budget = CARD_SUBJECT_BUDGET, last = null;
   const quotes = [];
   for (const card of cards.length ? cards : [null]) {
     let result;
-    try { result = session.price(subjectId, card ? [card] : [], { ...options, budget }); }
+    try { result = cardsOver(today).price(subjectId, card ? [card] : [], { ...options, budget }); }
     catch (error) { result = { valid: false, reason: error.message || 'Card projection failed.' }; }
     if (!result.valid) return result;
     budget -= result.projections || 0;
@@ -45,18 +51,18 @@ function priceSubject({ subjectId, cards, options }) {
 // With `into` (a company), the job is instead what each employee is worth
 // kept where they are and moved into that company (a swap's two sides):
 // [{ id, here, there }], each { stay, days } or { reason }.
-function keepCompany({ employees, alt, energyValue, costs, day, into }) {
+function keepCompany({ employees, alt, energyValue, costs, day, into, today = false }) {
   try {
-    keep ??= EmployeePlanner.keepSession(cardSnapshot);
+    const keep = keepOver(today);
     if (into) {
       const stay = (id, company) => { try { return keep.stayIn(id, company, alt); } catch (error) { return { reason: error.message || String(error) }; } };
       return { valid: true, employees: employees.map(({ id, company }) => ({ id, here: stay(id, company), there: stay(id, into) })) };
     }
-    return { valid: true, employees: employees.map(({ id, trainingValue }) => {
+    return { valid: true, employees: employees.map(({ id, trainingValue, trainingApart }) => {
       const retention = keep.retention(id);
       if (!retention.valid) return { retention };
       for (const _ of keep.prepare(id));
-      return { retention, row: keep.row(id, { alt, trainingValue, energyValue, costs, day }) };
+      return { retention, row: keep.row(id, { alt, trainingValue, trainingApart, energyValue, costs, day }) };
     }) };
   } catch (error) { return { valid: false, reason: error.message || 'The keep step failed.' }; }
 }
@@ -142,10 +148,26 @@ async function compareAlongside({ snapshot, options, port }) {
   } catch (error) { port.postMessage({ failed: error.message || String(error) }); }
   finally { search?.free(); }
 }
+// --- Searching longer ---
+// A run each message (EmployeePlanner.longerSession). The first brings the
+// snapshot; `plan` comes only when the run starts from another plan than the
+// last one this worker was sent or found. With `wanted`, it takes up that
+// plan instead of making a run.
+let longer = null;
+function lookLonger({ n, snapshot, plan, wanted }) {
+  try {
+    if (snapshot) { longer?.session.free(); longer = { session: EmployeePlanner.longerSession(snapshot), plan: null }; }
+    if (plan) longer.plan = plan;
+    const result = wanted ? longer.session.takeUp(longer.plan, wanted) : longer.session.run(longer.plan, n);
+    if (result) longer.plan = result;
+    self.postMessage({ type: 'longer', n, result });
+  } catch (error) { self.postMessage({ type: 'longer', n, error: error.message || String(error) }); }
+}
 function handle(data) {
   if (data.kind === 'model:version') { self.postMessage({ type: 'model:version', version: EmployeeModel.version, tag: EmployeeModel.tag }); return; }
   if (data.kind === 'compare') { compareAlongside(data); return; }
   if (data.kind === 'compare:lost') { compareLost?.(); return; }
+  if (data.kind === 'longer') { lookLonger(data); return; }
   if (data.kind === 'career:cancel') { careerController?.abort(); return; }
   if (data.kind === 'career') { forecast(data); return; }
   if (data.kind === 'cards:begin') {
@@ -153,8 +175,11 @@ function handle(data) {
     // The last generation's sessions hold the module's caches: free them now.
     session?.free();
     keep?.free();
-    keep = null;
+    todaySession?.free();
+    todayKeep?.free();
+    keep = todaySession = todayKeep = null;
     cardSnapshot = data.snapshot;
+    todaySnapshot = data.today || null;
     session = EmployeePlanner.cardSession(data.snapshot); return;
   }
   if (data.kind === 'cards' || data.kind === 'keep') {
@@ -168,6 +193,7 @@ function handle(data) {
 function failed(data, error) {
   const message = `Couldn't load the employee model: ${error.message || error}`;
   if (data.kind === 'model:version') self.postMessage({ type: 'model:version', error: message });
+  else if (data.kind === 'longer') self.postMessage({ type: 'longer', n: data.n, error: message });
   else if (data.kind === 'career') self.postMessage({ type: 'career:error', id: data.id, error: message });
   else if (data.kind === 'cards' || data.kind === 'keep') self.postMessage({ generation: data.generation, id: data.id, index: data.index, result: { valid: false, reason: message } });
   else if (data.kind === 'compare') data.port.postMessage({ failed: message });

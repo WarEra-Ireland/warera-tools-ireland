@@ -55,11 +55,15 @@ const TrainRules = (() => {
     const parts = [`Take ${title(train.best)}: most a day ${span}.`];
     const closes = train.closes || [];
     if (closes.length) parts.push(`${list(closes.map(title))} ${closes.length === 1 ? 'is' : 'are'} close.`);
+    if (train.counted) parts.push(train.counted);
+    if (train.kept === 'plan') parts.push(`The plan moves ${who} into a disabled company, so these count only while ${who} works.`);
+    else if (train.kept === 'closed') parts.push(`The plan disables ${who}'s company: pick the card first. These count only while ${who} works.`);
+    else if (train.kept) parts.push(`These count ${who} staying ${train.counted ? 'where the plan puts them' : 'where they work now'}.`);
     const best = train.cards.find(c => c.slot === train.best);
     if (best?.newPlan) parts.push("Its figure leaves out the new plan it brings.");
     // A figure that counts moves says which: without them the card is worth less.
     else if (best?.onPlan) {
-      parts.push(best.moves?.length ? `Its figure counts moving ${list(best.moves.map(([who, where]) => `${who} to ${where}`))}.`
+      parts.push(best.moves?.length ? `Its figure counts ${list(best.moves.map(([who, where, stays]) => stays ? `leaving ${who} in ${where}` : `moving ${who} to ${where}`))}.`
         : "Its figure counts the moves the trait it gives calls for.");
     }
     // Price to price: the careers give a card's average alone.
@@ -72,15 +76,16 @@ const TrainRules = (() => {
     }
     const skipped = train.cards.filter(c => c.value == null && c.card !== 'negotiation');
     if (skipped.length) parts.push(`${list(skipped.map(c => c.title))} can't be valued: weigh ${skipped.length === 1 ? 'it' : 'them'} yourself.`);
-    if (train.unseen) parts.push(`Figures are prices: in the careers no card changes anything for ${who} where the plan puts them.`);
+    if (train.unseen) parts.push(`Figures are prices: in the careers no card changes anything for ${who} where ${train.kept && !train.counted ? 'they work now' : 'the plan puts them'}.`);
     else if (train.cards.some(c => c.value != null) && !train.cards.some(c => c.careers)) parts.push('Figures are prices: the careers could not run.');
     // A fallback's prices assume nobody moves; careers played in the plan
     // (`planned`) count its moves and tools all the same.
     if (train.pricing !== 'done') {
       const valued = train.cards.filter(c => c.value != null), staying = valued.filter(c => !c.planned);
+      const where = train.counted ? 'where the plan puts them' : 'where they are';
       const why = train.reason ? ` (${train.reason.replace(/\.$/, '')})` : '';
-      if (staying.length === valued.length) parts.push(`Values assume everyone stays where they are${why}.`);
-      else if (staying.length) parts.push(`${list(staying.map(c => c.title))} ${staying.length === 1 ? 'is' : 'are'} valued as if everyone stays where they are${why}.`);
+      if (staying.length === valued.length) parts.push(`Values assume everyone stays ${where}${why}.`);
+      else if (staying.length) parts.push(`${list(staying.map(c => c.title))} ${staying.length === 1 ? 'is' : 'are'} valued as if everyone stays ${where}${why}.`);
     }
     return parts.join(' ');
   }

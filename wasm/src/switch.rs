@@ -688,10 +688,12 @@ fn pays(x: &SwitchCandidate) -> bool {
 /// `singleSwitches` on a snapshot already through `withExclusions` and
 /// valid as it is (the facade checks).
 pub fn single_switches(mut env: Env, switches: &SwitchContext) -> SingleSwitches {
+    env.count_base();
     let initial = env.initial();
     let base = env.totals(&initial, /* rows */ false);
     let days = env.plan.hours.unwrap_or(env.plan.days * 24.0) / 24.0;
-    let floor = (churn::FLOOR_SHARE * base.value).max(churn::FLOOR_MIN);
+    // A share of what the employees earn, as in the planner.
+    let floor = (churn::FLOOR_SHARE * (base.value - env.bases())).max(churn::FLOOR_MIN);
     // Value at the game's margins: each company's PP repriced.
     let game_value = |env: &Env, t: &Totals| {
         t.by_company.iter().fold(0.0, |sum, x| {

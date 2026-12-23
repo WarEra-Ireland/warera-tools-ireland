@@ -34,7 +34,7 @@ const EmployeeHandCareers = (() => {
 
   function create(host) {
     const { actions } = host;
-    const { findEmployee, actionEmployees, prepareCardPricing, pricingJob, plannedTools, careerArrangement, careerInputs, handRows, withQuotes, handCareer, feedRows } = actions;
+    const { findEmployee, actionEmployees, prepareCardPricing, pricingJob, plannedTools, careerArrangement, careerInputs, handRows, withQuotes, handCareer, feedRows, benched, awaitingPlan, loadKey } = actions;
     // The cards in a hand's slots, with their traits chosen; null for one that couldn't be read.
     const cardsOf = screen => (screen.hand?.slots || []).map(slot => Summary.slotCard(slot, screen.hand.rarity, screen));
 
@@ -50,11 +50,12 @@ const EmployeeHandCareers = (() => {
       if (selectedKey) cardPricer.reprioritize(selectedKey, host.rank('selected'));
     }
     function selectedPricing(cards) {
-      const pricer = prepareCardPricing();
       const { screen } = host, found = findEmployee(screen.pick);
       if (host.taken.get(found.emp._id)?.rolled.length) return { status: 'fallback', reason: 'Reload to see how the card you took turned out.' };
       if (screen.hand?.missing) return { status: 'fallback', reason: 'The hand has a card this tool doesn\'t know. Reload to fetch it again.' };
       if (!cards.length) return { status: 'fallback', reason: 'No hand dealt.' };
+      if (awaitingPlan()) { prefetch(); return { status: 'pending' }; }
+      const pricer = prepareCardPricing();
       const job = pricingJob(found.emp, cards), key = JSON.stringify(['hand', job]);
       // The hand left behind goes back in line with the others (or last).
       if (selectedKey && selectedKey !== key) pricer.reprioritize(selectedKey, prefetchKeys.includes(selectedKey) ? host.rank('hands') : 9);
@@ -64,7 +65,7 @@ const EmployeeHandCareers = (() => {
       return batch;
     }
     // Every other dealt hand, queued behind the selected one in training
-    // order. The batch keys match selectedPricing's, which then reuses them.
+    // order, those of people the plan moves into a disabled company last. The batch keys match selectedPricing's, which then reuses them.
     let prefetched = null, prefetchKeys = [];
     const previews = new Map();
     function prefetch() {
@@ -86,7 +87,7 @@ const EmployeeHandCareers = (() => {
       const order = new Map(feedRows().filter(r => r.kind === 'train').map((r, i) => [r.emp._id, i]));
       const keys = [], careers = [];
       for (const { emp, entry } of actionEmployees()
-        .sort((a, b) => (order.get(a.emp._id) ?? Infinity) - (order.get(b.emp._id) ?? Infinity))) {
+        .sort((a, b) => benched(a.emp._id) - benched(b.emp._id) || (order.get(a.emp._id) ?? Infinity) - (order.get(b.emp._id) ?? Infinity))) {
         const screen = { ...host.inputsFor(emp, entry), pick: emp._id, hand: pendingHand(emp) };
         if (!screen.hand || screen.hand.missing) continue;
         const cards = cardsOf(screen), job = pricingJob(emp, cards.filter(Boolean));
@@ -118,7 +119,7 @@ const EmployeeHandCareers = (() => {
       // While a newer valuation of this same hand runs (the assignment plan
       // landed and moved tools), the last one stays on screen, so the cards
       // and the pick don't flick back to current-company values.
-      const handKey = JSON.stringify([actions.revision, screen.pick, cards]);
+      const handKey = JSON.stringify([loadKey(), screen.pick, cards]);
       if (batch.status === 'done') lastPriced = { key: handKey, batch };
       const shown = batch.status === 'pending' && lastPriced?.key === handKey ? lastPriced.batch : batch;
       withQuotes(rows, batch, shown);
@@ -138,7 +139,7 @@ const EmployeeHandCareers = (() => {
      * new revision ends them. */
     let careerJob = null, careerSeq = 0;
     const previewChanged = () => { if (previews.size) host.onPreview(); };
-    const careerRevision = (screen = host.screen) => JSON.stringify([screen, objectId(host.team), objectId(host.market), host.cardSettings(), host.taken.size, careerArrangement()]);
+    const careerRevision = (screen = host.screen) => JSON.stringify([screen, objectId(host.team), objectId(host.market), host.cardSettings(), host.taken.size, careerArrangement(), actions.planKey]);
     function stopCareer(job) {
       for (const worker of job?.workers || []) {
         worker.postMessage({ kind: 'career:cancel' });

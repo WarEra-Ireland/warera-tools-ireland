@@ -91,7 +91,7 @@ const EmployeePlanView = (() => {
               <small>${esc(row.daily || 'Estimated career gain')}</small></div>` : ''}
           </div>
           ${row.detail()}
-          ${row.companies.length ? `<details class="trq-lineup"${state.mode !== 0 || row.expandLineup ? ' open' : ''}><summary>${roster}</summary>
+          ${state.mode !== 0 && row.companies.length ? `<details class="trq-lineup" open><summary>${roster}</summary>
             ${data.planned ? `<div class="trq-choice">${['Current', 'Planned'].map((s, i) =>
               action('lineup-' + i, s, `aria-pressed="${state.after === !!i}"`)).join('')}</div>` : ''}
             ${lineup(row.companies, planned, directory(), row.employeeId)}

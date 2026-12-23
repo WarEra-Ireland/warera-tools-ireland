@@ -187,6 +187,15 @@ pub struct EmployeeRecord {
     pub happiness_events: Vec<TimedEvent>,
     /// Production events: delta %, hours left.
     pub production_events: Vec<TimedEvent>,
+    /// Hours they are still away on an event, 0 for someone at work. Until
+    /// they return they make nothing, find nothing, get no wage and don't
+    /// wear their tool. They stay on the roster: their coworkers keep the
+    /// effects of their traits, they train, and their events count down.
+    pub away_hours: f64,
+    /// The days of an absence that give no specialization, taken off once
+    /// they are back: the days fully away, counted from today. -1 when they
+    /// return today with today's day still to come; 0 for someone at work.
+    pub missed_days: f64,
     /// A training's value at each rarity, in `Rarity::ALL` order; without
     /// them, training isn't valued.
     pub training_values: Option<[f64; 5]>,
@@ -254,6 +263,12 @@ impl EmployeeRecord {
 /// `workingDays`.
 pub fn working_days(e: &EmployeeRecord) -> f64 {
     e.retire_in_days.unwrap_or(CFG.retire_age - e.age).max(0.0)
+}
+
+/// The hour a tool with `hours` left runs out in the hands of someone away
+/// for `away` more: it wears only while they work.
+pub fn runs_out(hours: f64, away: f64) -> f64 {
+    if hours > 0.0 { hours + away } else { hours }
 }
 
 /// The seats of a company empty now, each hired into today: its capacity
@@ -974,6 +989,8 @@ pub struct RetoolMember {
     pub saved: f64,
     /// Specialization days gained a day.
     pub rate: f64,
+    /// Specialization days an absence costs them, on every day they work.
+    pub missed: f64,
 }
 
 /// What repricing a re-tooled company on another good of its class needs
@@ -1060,10 +1077,10 @@ struct Workspace {
 }
 
 /// The tool a member holds at `hour`: their timeline's, or the one tool
-/// held from hour 0 until it runs out.
-fn tool_at(call: &Call, member: &Member, hour: f64) -> Option<ActiveTool> {
+/// held from hour 0 until it runs out, `away` the hours its holder is away.
+fn tool_at(call: &Call, member: &Member, hour: f64, away: f64) -> Option<ActiveTool> {
     match member.line {
-        None => member.tool.filter(|t| hour < t.hours).map(|t| ActiveTool {
+        None => member.tool.filter(|t| hour < runs_out(t.hours, away)).map(|t| ActiveTool {
             source: ToolSource::Held,
             tool_type: t.tool_type,
             bonus: t.bonus,
@@ -1113,7 +1130,7 @@ impl Workspace {
         self.happiness.team.clear();
         for r in 0..n {
             let i = self.roster[r];
-            let held = tool_at(call, &call.members[i], hour);
+            let held = tool_at(call, &call.members[i], hour, view.employee(i).away_hours);
             let own = effects(
                 view,
                 &self.roster,
@@ -1247,6 +1264,11 @@ impl Workspace {
                 (50.0 + CFG.responsibility_happiness * responsibility + felt).clamp(0.0, 100.0);
             let saved = call.members[i].saved;
             let rate = if flags & QUICK_STUDY != 0 { 2.0 } else { 1.0 };
+            // An absence gives no specialization: the days saved stand until
+            // the return, and the days missed are off from then on.
+            let away = hour < e.away_hours;
+            let (saved, rate) =
+                if away { (saved, 0.0) } else { (saved - e.missed_days * rate, rate) };
             let specialization = (saved + day * rate).min(20.0);
             let anchor = if flags & ANCHOR != 0 && mood < 30.0 { -50.0 } else { 0.0 };
             let mut events = 0.0;
@@ -1259,7 +1281,8 @@ impl Workspace {
                 co.bonus + fx.bonus + events + specialization + mood - 50.0 + tool_bonus + anchor;
             // A disabled company's employees don't work, train or get paid there
             // (nor age: they leave only by moving, and then start working).
-            let off = co.disabled;
+            // Someone away does no work for no pay, but still trains.
+            let off = co.disabled || away;
             let output = if off { 0.0 } else { production / 4.0 * (1.0 + bonus / 100.0).max(0.0) };
             // Current pay already includes Greedy, Modest and past Climber raises.
             let wage = if off { 0.0 } else { paid_wage_at(e, hour, fx.production) };
@@ -1267,6 +1290,8 @@ impl Workspace {
             if off {
                 toolboxes = 0.0;
                 loot = 0.0;
+            }
+            if co.disabled {
                 training_rate = 0.0;
             }
             self.rows.push(Row {
@@ -1405,9 +1430,10 @@ impl Workspace {
             if member.line.is_none()
                 && let Some(t) = member.tool
             {
-                within(t.hours);
+                within(runs_out(t.hours, e.away_hours));
             }
             within(working_days(e) * 24.0);
+            within(e.away_hours);
             for event in &e.happiness_events {
                 within(event.hours_left);
             }
@@ -1610,9 +1636,10 @@ impl Workspace {
             let retooling = &mut result.retooling;
             retooling.linear = linear;
             retooling.members.clear();
-            retooling.members.extend((0..n).map(|i| RetoolMember {
-                saved: call.members[i].saved,
-                rate: if view.employee(i).flags & QUICK_STUDY != 0 { 2.0 } else { 1.0 },
+            retooling.members.extend((0..n).map(|i| {
+                let e = view.employee(i);
+                let rate = if e.flags & QUICK_STUDY != 0 { 2.0 } else { 1.0 };
+                RetoolMember { saved: call.members[i].saved, rate, missed: e.missed_days * rate }
             }));
         }
     }

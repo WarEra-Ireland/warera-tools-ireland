@@ -93,7 +93,7 @@ const SkillPointAdvisorTool = (() => {
     if (!on.length) return `<div class="spa-sub">${runs}</div>`;
     const gain = on.reduce((t, c) => t + c.value, 0) - off.slice(0, on.length).reduce((t, c) => t + c.value, 0);
     return `<div class="spa-sub">${runs}</div><div class="spa-tip">💡 Turn ${names(on)} back on${off.length
-      ? ` and disable ${names(off.slice(0, on.length))}: ${signed(gain)} a day` : `: ${signed(gain)} a day`}. The figures here assume you do.</div>`;
+      ? ` and disable ${names(off.slice(0, on.length))}: ${signed(gain)} a day` : `: ${signed(gain)} a day`}. The figures here assume you do, with everyone where they work now. <a href="#training?u=${encodeURIComponent(s.player.username)}&tab=assignments">Employee Training's planner</a> also moves people between companies, so it may pick others: follow its plan if they differ.</div>`;
   }
 
   // Gear by rarity and slot, as the Fighting Build names it; a weapon by name.

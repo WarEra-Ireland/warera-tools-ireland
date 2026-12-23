@@ -54,9 +54,18 @@ const EmployeePlanner = (() => {
 
   const excludedList = s => s.companies.filter(c => c.excluded).map(c => ({ company: c.id, name: c.name, reason: c.excluded }));
 
+  // What a plan counts for the people away in it, by name; '' with nobody away.
+  function awayNote(names) {
+    const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+    return names.length ? `${who} ${names.length > 1 ? 'are' : 'is'} away, counted as no work and no wage until they are back.` : '';
+  }
+
   // `recruiter`: say how Recruiter is counted (a card that gives it asks).
   function coverage(s, threshold = null, recruiter = s.employees.some(e => has(e, 'recruiter'))) {
     const notes = ['Earnings assume employees stay, and leave out the chance they quit and future price changes.'];
+    const planned = new Set(s.companies.filter(c => !c.excluded).map(c => c.id));
+    const away = awayNote(s.employees.filter(e => e.awayHours > 0 && planned.has(e.company)).map(e => e.name));
+    if (away) notes.push(away);
     if (threshold) notes.push(`Minimum gain: prices come from recent trades, so the planner first takes ${100 * threshold.priceUncertainty}% off the output whose value depends on prices, netted by product. It recommends a change only if what is left still gains ${threshold.floor.toFixed(2)}, which is ${100 * threshold.floorShare}% of the planned companies' profit over the horizon. Moving or swapping someone moved in the last ${threshold.recentHours / 24} days needs ${threshold.recentFactor} times as much.`);
     if (s.tools.length) notes.push("When a tool runs out, its holder gets the best free tool. A retiring employee's tool passes on with its hours left, to whoever it raises output most. Spares replace only tools that ran out.");
     if (s.toolboxValue > 0) notes.push(`Luck finds toolboxes. A toolbox counts as ${Number(s.toolboxValue).toFixed(2)}, which is what its tool scraps earn when they are crafted into tools for your employees, plus the steel its tool saves when your employees use tools of its rarity. Tools move freely between your employees and companies, so this counts your whole workforce. Tool scraps can't be sold, so the more toolboxes your companies find, the less each one counts for. This is the long-run value: it assumes your employees hold the tools your toolboxes can keep them in, not the tools they hold today.`);
@@ -150,7 +159,7 @@ const EmployeePlanner = (() => {
   //   retention(id)   retentionSession's price
   //   prepare(id)     a generator: builds what row(id) reads, a step at a time
   //   row(id, feed)   keeping them against a fresh hire in their slot, in PP;
-  //                   feed { alt, trainingValue, energyValue, costs, day }
+  //                   feed { alt, trainingValue, trainingApart, energyValue, costs, day }
   //                   (costs and day: EmployeeCore.freshSetValue's run
   //                   costs, today's list and a whole day's); its
   //                   coworkers by name: leave.retires (who retires the
@@ -255,9 +264,22 @@ const EmployeePlanner = (() => {
    * and item type, re-tooled from its record; how the switches
    * are scored, bounded and pruned is in wasm/src/planner.rs. A change with
    * a switch is taken only if it gains at the worse of today's prices and
-   * the game's average margins, after the churn floor. */
-  const SWITCH_NOTE = "Product switches: the planner tries every company on every good with a market price, with the moves, swaps and tool changes that re-tooling it needs. It re-tools a company only if the plan still gains at the worse of today's prices and the game's average margins, after the minimum gain, and it pays for the switch's concrete at the start. The game keeps saved specialisation per good, and tools stay equipped.";
+   * the game's average margins, after the churn floor. recommend's totals
+   * and singleSwitches count each planned company's engine on its good
+   * (engineDailyProd), which evaluate leaves out: a switch step's `base` is
+   * what it changes in the engine's. */
+  const SWITCH_NOTE = "Product switches: the planner tries every company on every good with a market price, with the moves, swaps and tool changes that re-tooling it needs, and counts what its engine makes on each. It re-tools a company only if the plan still gains at the worse of today's prices and the game's average margins, after the minimum gain, and it pays for the switch's concrete at the start. The game keeps saved specialisation per good, and tools stay equipped.";
   const SWITCH_CUT_NOTE = 'The planner hit its search limit before comparing every product switch, so a better switch may exist.';
+
+  /* Which companies run. With the snapshot's `running` ({ limit }), the
+   * search may disable a planned company and enable another, or either alone
+   * (a `run` step), never with more than `limit` on, those it doesn't plan
+   * included; with more on than that, it disables those that cost least
+   * once the rest is settled. Its totals then count its managers' pay
+   * besides the engines, which weighs one company against another. The
+   * result's `running` is { limit, on, notPlanned, enabled, disabled }. */
+  const runningNotes = r => ["Companies to run: the planner may disable one company and enable another. Enabling and disabling is free in the game, and counts only against how many may run at once. A company is worth what its employees and its engine make, less their wages and its manager's pay. Someone in a disabled company doesn't work, train or get paid.",
+    ...(r.on > r.limit ? [`${r.on} companies stay on, more than the ${r.limit} asked for: the planner leaves ${r.notPlanned} of them as they are.`] : [])];
 
   /* The two price sets, built once per load: `live` from the market list
    * (order-book margin after inputs, market.list[].perPP) and `game`
@@ -318,7 +340,12 @@ const EmployeePlanner = (() => {
    * and product switches, in the module (planner::Search, which describes
    * the method). Every round scores each employee's options and accepts
    * the single best change, by gain less price exposure among those
-   * clearing the minimum gain (CHURN; `minMax` takes any gain). The module
+   * clearing the minimum gain (CHURN; `minMax` takes any gain), also for
+   * someone it moved before. `steps` come from where everyone ends up, each
+   * person in one at most: a swap's `employees` each take the next one's
+   * place and the last the first's. `search.steps` has, per step, what the
+   * plan would lose without it ({ gain, byProduct }, null for a switch).
+   * The module
    * runs a round per step(), so `onProgress` gets the plan after each
    * accepted change; notes, warnings and names are added here.
    * `compareOutputOnly`: afterwards, the module searches for output alone
@@ -351,10 +378,94 @@ const EmployeePlanner = (() => {
       return step.value;
     } finally { run.return(); }
   }
+  // A plan that picks which companies run (the snapshot's `running`) also
+  // plans those without employees: their bonus is worked out, and nobody is
+  // hired there meanwhile.
+  const planning = s => !s.running ? s
+    : { ...s, companies: s.companies.map(c => c.vacant ? { ...c, excluded: undefined, scoutValue: 0 } : c) };
+  // Picking which companies run takes more of a search than the module's
+  // default allows for (planner::RecommendInput).
+  const projectionsFor = s => s.running ? 80000 : undefined;
+  /* Three figures a plan is weighed with go by which companies run and who
+   * works in them: what one more toolbox is worth, each learner's share of
+   * a day's trainings, and the seats a Recruiter can scout for. They stay
+   * the same all through a search, so that its plans compare: today's in a
+   * quick search, those of the plan it starts from in a longer one. A plan
+   * that turns companies on or off is then weighed once more, today's
+   * arrangement too, on the figures of its own companies (the result's
+   * `figures`). `s` is the snapshot as planning gives it; null when `r`
+   * turns nothing on or off, or the snapshot doesn't carry what they are
+   * worked out from (`running.trainings`, each company's `onScoutValue`). */
+  function figuresOf(s, r) {
+    const { enabled = [], disabled = [] } = r.running || {};
+    if (!enabled.length && !disabled.length || s.running?.trainings == null) return null;
+    const on = new Set(enabled), off = new Set(disabled), at = new Map(r.arrangement.map(a => [a.employee, a.company]));
+    const companies = s.companies.map(c => on.has(c.id) ? { ...c, disabled: false, bonus: c.onBonus ?? c.bonus, scoutValue: c.onScoutValue ?? c.scoutValue }
+      : off.has(c.id) ? { ...c, disabled: true } : c);
+    const employees = s.employees.map(e => ({ ...e, company: at.get(e.id) ?? e.company }));
+    const works = new Set(companies.filter(c => !c.disabled).map(c => c.id));
+    const learners = employees.filter(e => e.potentialLeft > 0 && works.has(e.company)).length;
+    const { toolboxValue, scouting } = decoded({ ...s, companies, employees }, h => ({ toolboxValue: api().toolboxValue(h), scouting: api().scouting(h) }));
+    return { toolboxValue: toolboxValue > 0 && Number.isFinite(toolboxValue) ? toolboxValue : 0, trainingQuota: learners ? s.running.trainings / learners : 0,
+      ...(scouting ? { scouting } : {}) };
+  }
+  const withFigures = (s, figures) => figures ? { ...s, ...figures } : s;
+  // The module's longer search over a snapshot with its exclusions made; free() it.
+  const longerOver = (snapshot, sw, options) => decoded(snapshot, h => new (api().LongerSearch)(h, { switches: sw ? sw.input : null, ...options }));
+  // `r` weighed again on the figures of the companies it runs. `s0` is the
+  // snapshot searched with its exclusions, `dress` as dresser gives it.
+  function weighedByItsCompanies(s, s0, sw, options, dress, r) {
+    const figures = figuresOf(s, r);
+    return figures ? weighedOn(s0, figures, sw, options, dress, r) : r;
+  }
+  function weighedOn(s0, figures, sw, options, dress, r) {
+    const search = longerOver(withFigures(s0, figures), sw, options);
+    try {
+      search.from(r);
+      search.stand();
+      const own = dress(search.result());
+      return { ...own, ...(figures ? { figures } : {}), search: { ...r.search, threshold: own.search.threshold, steps: own.search.steps, accepted: own.search.accepted } };
+    } finally { search.free(); }
+  }
+  const sameCompanies = (a, b) => ['enabled', 'disabled'].every(k => [...a.running?.[k] || []].sort().join() === [...b.running?.[k] || []].sort().join());
+  // A search's results as recommend gives them: `name` writes the changes'
+  // keys as text and names the companies, `dress` adds the notes and
+  // warnings too. `s0` is the snapshot searched, `h0` its handle, `sw` its
+  // switchContext.
+  function dresser(s0, h0, sw) {
+    const names = new Map(s0.companies.map(c => [c.id, c.name]));
+    // A change's key as text: `t:` a tool, `m:` a move, `s:` a swap, `p:` a
+    // company's good (with `|` its follow-up); a tool by its class.
+    const toolById = new Map(s0.tools.map(t => [t.id, t]));
+    const classOf = id => { const t = toolById.get(id); return t ? `${t.type}|${t.bonus}|${t.hours}` : '-'; };
+    const keyText = k => !k ? null
+      : k.kind === 'tool' ? `t:${k.employee}:${classOf(k.tool)}${k.from ? `:${k.from}` : ''}`
+      : k.kind === 'move' ? `m:${k.employee}:${k.company}:${classOf(k.tool)}`
+      : k.kind === 'swap' ? `s:${k.employees.join(':')}:${typeof k.tools === 'string' ? k.tools : `${k.tools.employee}:${classOf(k.tools.tool)}`}`
+      : k.kind === 'run' ? `r:${k.disable ?? '-'}>${k.enable ?? '-'}`
+      : k.kind === 'product' ? `p:${k.company}:${k.product}${k.tools ? ':tools' : ''}${k.followUp ? `|${keyText(k.followUp)}` : ''}`
+      : `o:${k.company}|${keyText(k.followUp)}`;
+    const name = r => {
+      if (r.switches) for (const w of r.switches) { w.name = names.get(w.company); w.followUp = keyText(w.followUp); }
+      for (const a of r.search.accepted) a.key = keyText(a.key);
+      for (const h of r.search.switchHolds || []) h.key = keyText(h.key);
+      return r;
+    };
+    const dress = r => {
+      const threshold = r.search.threshold;
+      r.coverage = sw ? [...coverage(s0, threshold), SWITCH_NOTE, ...(r.search.switchSearch.cut ? [SWITCH_CUT_NOTE] : [])] : coverage(s0, threshold);
+      if (r.running) r.coverage.push(...runningNotes(r.running));
+      r.warnings = riskWarnings(s0, r.proposed.employees, h0);
+      r.excluded = excludedList(s0);
+      return name(r);
+    };
+    return { name, dress };
+  }
   // recommend's body: yields the finished search when it needs the
   // output-only comparison, and takes what search.outputOnly() gives.
   // The module fills in the other options' defaults (planner::RecommendInput).
-  function* recommendRun(snapshot, { maxProjections, allowMoves, onProgress = null, compareOutputOnly = true, minMax = !!snapshot.minMax, floorAt, switches = snapshot.switches, followUps } = {}) {
+  function* recommendRun(snapshot, { maxProjections = projectionsFor(snapshot), allowMoves, onProgress = null, compareOutputOnly = true, minMax = !!snapshot.minMax, floorAt, switches = snapshot.switches, followUps } = {}) {
+    snapshot = planning(snapshot);
     const h = decode(snapshot);
     let h0 = null, search = null;
     try {
@@ -368,43 +479,27 @@ const EmployeePlanner = (() => {
       if (errors.length) return { valid: false, errors };
       const sw = switchContext(switches);
       search = new (api().Recommend)(h0, { switches: sw ? sw.input : null, maxProjections, allowMoves, minMax, floorAt, followUps });
-      const names = new Map(s0.companies.map(c => [c.id, c.name]));
-      // A change's key as text: `t:` a tool, `m:` a move, `s:` a swap, `p:` a
-      // company's good (with `|` its follow-up); a tool by its class.
-      const toolById = new Map(s0.tools.map(t => [t.id, t]));
-      const classOf = id => { const t = toolById.get(id); return t ? `${t.type}|${t.bonus}|${t.hours}` : '-'; };
-      const keyText = k => !k ? null
-        : k.kind === 'tool' ? `t:${k.employee}:${classOf(k.tool)}${k.from ? `:${k.from}` : ''}`
-        : k.kind === 'move' ? `m:${k.employee}:${k.company}:${classOf(k.tool)}`
-        : k.kind === 'swap' ? `s:${k.employees.join(':')}:${typeof k.tools === 'string' ? k.tools : `${k.tools.employee}:${classOf(k.tools.tool)}`}`
-        : k.kind === 'product' ? `p:${k.company}:${k.product}${k.tools ? ':tools' : ''}${k.followUp ? `|${keyText(k.followUp)}` : ''}`
-        : `o:${k.company}|${keyText(k.followUp)}`;
-      const name = r => {
-        if (r.switches) for (const w of r.switches) { w.name = names.get(w.company); w.followUp = keyText(w.followUp); }
-        for (const a of r.search.accepted) a.key = keyText(a.key);
-        for (const h of r.search.switchHolds || []) h.key = keyText(h.key);
-        return r;
-      };
-      const dress = r => {
-        const threshold = r.search.threshold;
-        r.coverage = sw ? [...coverage(s0, threshold), SWITCH_NOTE, ...(r.search.switchSearch.cut ? [SWITCH_CUT_NOTE] : [])] : coverage(s0, threshold);
-        r.warnings = riskWarnings(s0, r.proposed.employees, h0);
-        r.excluded = excludedList(s0);
-        return name(r);
-      };
-      while (search.step()) if (onProgress) onProgress(dress(search.result(true)));
+      const { name, dress } = dresser(s0, h0, sw);
+      const weighed = r => weighedByItsCompanies(snapshot, s0, sw, { allowMoves, minMax, floorAt }, dress, r);
+      while (search.step()) if (onProgress) {
+        const r = search.result(true);
+        // A plan that runs too many companies isn't one to show: the search
+        // disables the ones over the limit after it has settled the rest.
+        if (!r.running || r.running.on <= Math.max(r.running.limit, r.running.notPlanned)) onProgress(dress(r));
+      }
       const primary = dress(search.result(false));
       const comparison = compareOutputOnly ? yield search : null;
-      if (!comparison) return primary;
+      if (!comparison) return weighed(primary);
       const alternative = name(comparison.alternative);
       const stats = { ...primary.search, projections: primary.search.projections + alternative.search.projections + comparison.planned,
         alternativeProjections: alternative.search.projections, selectedOutputOnly: comparison.selected };
-      if (!comparison.selected) return { ...primary, search: stats };
+      if (!comparison.selected) return weighed({ ...primary, search: stats });
       const scored = { valid: true, ...comparison.scored, warnings: riskWarnings(s0, comparison.scored.employees, h0), coverage: coverage(s0), arrangement: alternative.arrangement, excluded: excludedList(s0) };
-      return { ...primary, proposed: scored, gain: scored.value - primary.baseline.value, arrangement: alternative.arrangement,
+      return weighed({ ...primary, proposed: scored, gain: scored.value - primary.baseline.value, arrangement: alternative.arrangement,
         steps: alternative.steps, unused: alternative.unused, warnings: scored.warnings,
+        ...(alternative.running ? { running: alternative.running } : {}),
         ...(sw ? { switched: alternative.switched, switches: alternative.switches } : {}),
-        search: { ...stats, accepted: alternative.search.accepted, switchHolds: alternative.search.switchHolds } };
+        search: { ...stats, steps: alternative.search.steps, accepted: alternative.search.accepted, switchHolds: alternative.search.switchHolds } });
     } finally {
       // Freeing a search's caches takes about as long as a round: after the
       // caller has the result (a worker ended after a run skips it).
@@ -419,7 +514,8 @@ const EmployeePlanner = (() => {
    * go on, settle(terms) takes the search's terms once it has finished,
    * result() gives the comparison; free() it when done. Null when
    * recommend would stop at an input error. */
-  function outputOnlySearch(snapshot, { maxProjections, allowMoves, minMax = !!snapshot.minMax, floorAt, switches = snapshot.switches, followUps } = {}) {
+  function outputOnlySearch(snapshot, { maxProjections = projectionsFor(snapshot), allowMoves, minMax = !!snapshot.minMax, floorAt, switches = snapshot.switches, followUps } = {}) {
+    snapshot = planning(snapshot);
     const h = decode(snapshot);
     let h0 = null;
     try {
@@ -432,9 +528,137 @@ const EmployeePlanner = (() => {
     } finally { h0?.free(); h.free(); }
   }
 
+  /* Searching longer from a finished plan, in the module (LongerSearch). A
+   * session makes numbered runs over the snapshot and options the plan came
+   * from: run(plan, n) forces a change on `plan` (recommend's result, or a
+   * run's), lets the search settle, and returns the plan it ends on if that
+   * is better, a step more having to gain the minimum gain more, else null.
+   * What it returns depends on the plan and the number alone, whichever
+   * session makes the run. takeUp(plan, wanted) goes on from `wanted` instead,
+   * where another plan has everyone ({ arrangement, switched, running }, as
+   * a result has them), and returns what it ends on if that is better than
+   * `plan`, else null: also when `wanted` doesn't fit the snapshot. Both
+   * weigh the two on the figures `plan` was (its `figures`), and `better` is
+   * what the one returned gains on it so; it is then weighed on those of its
+   * own companies (figuresOf), as every plan is. free() it when done. Throws
+   * at what recommend would stop at. */
+  function longerSession(snapshot, { allowMoves, minMax = !!snapshot.minMax, floorAt, switches = snapshot.switches } = {}) {
+    snapshot = planning(snapshot);
+    const h = decode(snapshot);
+    let h0 = null;
+    try {
+      let errors = check(snapshot, h);
+      if (errors.length) throw Error(errors[0]);
+      const x = exclusions(snapshot, h), s0 = x.s;
+      h0 = x.h;
+      errors = check(s0, h0);
+      if (errors.length) throw Error(errors[0]);
+      const sw = switchContext(switches);
+      const options = { allowMoves, minMax, floorAt };
+      let search = longerOver(s0, sw, options), figured = JSON.stringify(null);
+      const handle = h0, { dress } = dresser(s0, handle, sw);
+      h0 = null;
+      let on = null;
+      // The search on `plan`, over the figures it was weighed on.
+      function goTo(plan) {
+        const figures = JSON.stringify(plan.figures ?? null);
+        if (figures !== figured) {
+          search.free();
+          search = longerOver(withFigures(s0, plan.figures), sw, options);
+          figured = figures;
+        }
+        search.from(plan);
+      }
+      // What the search ended on from `plan`, with what it gains on it.
+      function foundFrom(plan) {
+        const found = dress(search.result()), better = found.gain - plan.gain;
+        if (sameCompanies(found, plan)) return { ...found, ...(plan.figures ? { figures: plan.figures } : {}), better };
+        const own = weighedByItsCompanies(snapshot, s0, sw, options, dress, found);
+        // Back to the companies on today: weighed on today's figures.
+        return { ...(own === found && plan.figures ? weighedOn(s0, null, sw, options, dress, found) : own), better };
+      }
+      return {
+        run(plan, n) {
+          // After a better plan too: every session goes on from it as given.
+          if (on !== plan) { goTo(plan); on = plan; }
+          if (!search.look(n)) return null;
+          on = null;
+          return foundFrom(plan);
+        },
+        takeUp(plan, wanted) {
+          goTo(plan);
+          on = null;
+          return search.takeUp(wanted) ? foundFrom(plan) : null;
+        },
+        free() { search.free(); handle.free(); },
+      };
+    } finally { h0?.free(); h.free(); }
+  }
+  // Runs in a row without a better plan after which there is little left to
+  // find: small teams get there in a second or two.
+  const LONGER_IDLE_RUNS = 400;
+  /* Searches longer from `plan` over several sessions at once: `sessions`
+   * are functions (plan, n) → a promise of a longerSession's run(plan, n),
+   * or with a third argument, of its takeUp(plan, wanted).
+   * The runs count in the order of their numbers, from `first`: a better
+   * plan is the next run's start, and later runs already made from the old
+   * one are made again. So the same number of runs gives the same plan over
+   * any number of sessions. Goes on while `more(runs)` allows (runs: how
+   * many count so far) and it still finds something (LONGER_IDLE_RUNS).
+   * A plan counts as better once it gains the minimum gain on `plan`; a
+   * smaller step on the way only starts the next runs.
+   * `onBetter(plan, runs, gained)` hears each better plan and what it gains
+   * on `plan`, `onRun(runs)` each run.
+   * With `wanted` (takeUp's), the runs start from what is left of that plan
+   * if it is better by as much, and it is made first.
+   * A session that fails is left out; it rejects when none is left, unless a
+   * better plan was found by then. Resolves to { plan, runs, next, took, gained }:
+   * `next` is the run to go on from another time, `took` the plan `wanted`
+   * gave, null when it was no better. */
+  async function searchLonger(plan, { sessions, wanted = null, first = 1, more = () => true, onBetter = () => {}, onRun = () => {} }) {
+    let best = plan, took = null, next = first, counted = first, foundAt = first, failure = null;
+    // Step by step: two plans' own gains may be weighed on other figures (figuresOf).
+    let gained = 0;
+    let made = new Map(), again = [];
+    const enough = () => gained > (plan.search.threshold?.floor ?? 0);
+    for (sessions = [...sessions]; wanted && sessions.length;) {
+      try { best = await sessions[0](plan, 0, wanted) ?? plan; break; }
+      catch (error) { failure = error; sessions.shift(); }
+    }
+    gained = best === plan ? 0 : best.better;
+    if (enough()) { took = best; onBetter(best, 0, gained); } else { best = plan; gained = 0; }
+    if (failure && !sessions.length) throw failure;
+    let working = sessions.length;
+    const goesOn = () => counted - foundAt < LONGER_IDLE_RUNS && more(counted - first);
+    async function work(session) {
+      while (goesOn()) {
+        const from = best, n = again.shift() ?? next++;
+        let found;
+        try { found = await session(from, n); }
+        catch (error) { if (from === best) again.push(n); failure = error; working--; return; }
+        if (from !== best) continue;
+        made.set(n, found);
+        while (made.has(counted) && goesOn()) {
+          const better = made.get(counted);
+          counted++;
+          onRun(counted - first);
+          if (!better) continue;
+          gained += better.better;
+          best = better; foundAt = next = counted;
+          made = new Map(); again = [];
+          if (enough()) onBetter(best, counted - first, gained);
+        }
+      }
+    }
+    await Promise.all(sessions.map(work));
+    if (!working && goesOn() && !enough()) throw failure;
+    return { plan: enough() ? best : plan, runs: counted - first, next: counted, took, gained: enough() ? gained : 0 };
+  }
+
   /* Each company's best switch on its own (Top
    * Products), in the module (switch::single_switches): the company
    * re-tooled alone and the whole snapshot evaluated at both price sets,
+   * the engines counted,
    * against the snapshot as it is, each good alone and with free fitting
    * tools for members left without one; free tools go first to the switch
    * that gains most at the worse price. `opts` is the snapshot's `switches`.
@@ -463,7 +687,8 @@ const EmployeePlanner = (() => {
     notPlannable: 'The company cannot be planned on the good.' };
   /* Company `companyId` re-tooled where it stands onto `product`, as Top
    * Products tries it, and projected like `evaluate`: its employees read
-   * their saved days on the good, capped; held tools stay on. With
+   * their saved days on the good, capped; held tools stay on, and the
+   * engine is left out. With
    * `arrangement`, that
    * arrangement is projected instead of the roster as it stands.
    * `switches` as singleSwitches takes them. `company` is the company
@@ -720,7 +945,7 @@ const EmployeePlanner = (() => {
       tool: Object.hasOwn(equipment, e.id) ? equipment[e.id] : Object.hasOwn(assigned, e.id) ? assigned[e.id] : e.equipped?.id ?? null }));
   }
 
-  const EP = { careerOptions, planArrangement, evaluate, withExclusions, switchContext, recommend, recommendWith, outputOnlySearch, priceSets, retool, singleSwitches, evaluateRetooled, cardSession, retentionSession, keepSession, CARD_PLAN_CAP };
+  const EP = { careerOptions, planArrangement, awayNote, evaluate, withExclusions, switchContext, recommend, recommendWith, outputOnlySearch, longerSession, searchLonger, priceSets, retool, singleSwitches, evaluateRetooled, cardSession, retentionSession, keepSession, CARD_PLAN_CAP };
   // The module's tables, read once it is ready.
   for (const k of ['CHURN', 'SPECIALIZATION', 'CHANGE_ITEM_COST', 'SPIKE_RATIO']) Object.defineProperty(EP, k, { enumerable: true, get: () => MODEL[k] });
   return EP;

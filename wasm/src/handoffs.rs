@@ -2,11 +2,12 @@
 //! members. A member keeps the tool they start with until it runs out or
 //! they retire; a tool left over at a retirement, and every spare, goes to
 //! whoever it is worth most to among those waiting for one. Every tool fits
-//! every company whose good takes a tool.
+//! every company whose good takes a tool. Someone away wears no tool and
+//! waits for none until they return.
 //! The planner (`Env::handoffs`) and card pricing and retention
 //! (`Roster::handoffs`) both hand tools out this way.
 
-use crate::project::Tool;
+use crate::project::{Tool, runs_out};
 
 /// The handoffs' margin for equal hours.
 const EPS: f64 = 1e-9;
@@ -43,6 +44,8 @@ pub struct Need {
     pub extra: f64,
     /// Whether `Timelines::contended` watches this member.
     pub watched: bool,
+    /// Hours they are still away.
+    pub away: f64,
 }
 
 /// The tool timelines, by group and member, and whether a watched member
@@ -170,12 +173,17 @@ pub fn handoffs<M: Seated>(
     for (g, members) in groups.iter().enumerate() {
         for (m, member) in members.iter().enumerate() {
             let Some(need) = need(g, member) else { continue };
+            // The tool they start with wears from their return. One who
+            // retires before it hands the tool on unworn.
+            if let Some(first) = lines[g][m].first_mut() {
+                first.to = runs_out(first.to, need.away.min(need.retire));
+            }
             let mut p = Waiting {
                 group: g,
                 member: m,
                 employee: member.employee(),
                 need,
-                from: 0.0,
+                from: need.away,
                 until: need.retire.min(end) - EPS,
                 ran_out: false,
             };

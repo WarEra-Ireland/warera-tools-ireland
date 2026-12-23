@@ -30,7 +30,7 @@ use crate::model::{Card, Code, Context, Energy, Kind, ProductionEvent, RulesEmpl
 use crate::planner::{Env, Plan};
 use crate::project::{
     self, CompanyRecord, DirectProjector, EmployeeRecord, HeldMember, Scouting, Segment,
-    TimedEvent, Tool, TrainingRow, TraitRecord, flag::RECRUITER,
+    TimedEvent, Tool, TrainingRow, TraitRecord, flag::RECRUITER, runs_out,
 };
 use crate::rules::{self, FieldChange, Memo, Outcome, OutcomeTrait, Pool, Price};
 use crate::snapshot::Snapshot;
@@ -46,9 +46,10 @@ pub const VERSION: f64 = 8.0;
 pub const MAX_REROLLS: u32 = 8;
 /// The tolerance on times in days: a time this near a whole day is on it.
 const EPSILON: f64 = 1e-9;
-/// The least share of the working days left a coworker's retirement or a
-/// tool running out must leave to cut `lasting`'s stretches: one later changes a card's value
-/// little, and each stretch costs a projection per outcome.
+/// The least share of the working days left a coworker's retirement or
+/// return or a tool running out must leave to cut `lasting`'s stretches:
+/// one later changes a card's value little, and each stretch costs a
+/// projection per outcome.
 const CHANGE_SHARE: f64 = 0.2;
 /// Signatures whose shared values are kept (`cache::Recent`): with the
 /// pools they hold, about 40 MB at most over 6,144 careers, and a
@@ -444,9 +445,11 @@ fn days_begun(from: f64, to: f64) -> f64 {
 }
 
 /// `shifted(e, days)` on the projection's record: older, nearer retirement,
-/// the wage with Climber raises, events counted down, and specialization on
-/// the good by the whole days begun on the way (`days_begun`). Returns the
-/// saved specialization after.
+/// the wage with Climber raises, events and an absence counted down, and
+/// specialization on the good by the whole days begun on the way
+/// (`days_begun`). An absence gives none: the days begun while away come
+/// off the days it misses, and the rest of them once, when it ends. Returns
+/// the saved specialization after.
 fn shift_record(
     record: &mut EmployeeRecord,
     specialization: Option<f64>,
@@ -462,6 +465,7 @@ fn shift_record(
     record.move_age_hours += days * 24.0;
     record.wage = wage;
     let hours = days * 24.0;
+    record.away_hours = (record.away_hours - hours).max(0.0);
     record.happiness_events.retain_mut(|x| {
         x.hours_left -= hours;
         x.hours_left > 0.0
@@ -470,8 +474,14 @@ fn shift_record(
         x.hours_left -= hours;
         x.hours_left > 0.0
     });
+    let gained = if record.away_hours > 0.0 {
+        record.missed_days -= begun;
+        0.0
+    } else {
+        begun - std::mem::take(&mut record.missed_days)
+    };
     specialization.map(|n| {
-        (n + begun * if has_trait(record, Trait::QuickStudy) { 2.0 } else { 1.0 }).min(20.0)
+        (n + gained * if has_trait(record, Trait::QuickStudy) { 2.0 } else { 1.0 }).min(20.0)
     })
 }
 
@@ -503,6 +513,8 @@ fn shifted(state: &State, from: f64, to: f64) -> State {
         .map(|x| ProductionEvent { delta: x.delta, hours_left: x.hours_left })
         .collect();
     employee.tool_events = Rc::new([]);
+    employee.away_hours = record.away_hours;
+    employee.missed_days = record.missed_days;
     State {
         peer_gains: state.peer_gains.clone(),
         ..State::new(record, employee, specialization, to)
@@ -633,11 +645,38 @@ struct CardValue {
 /// A stretch of the working days `lasting` values a card over: `length`
 /// days, the coworkers as on day `at` (from the career's start: the
 /// coworker's retirement it starts at, or the state's day), with the day's
-/// profit of the state there (`base`).
+/// profit of the state there (`base`), measured over the first `window`
+/// days of it.
 struct Stretch {
     at: f64,
     length: f64,
+    window: f64,
     base: f64,
+}
+
+/// A day on which a card's day changes, from the career's start: a coworker
+/// retires, a tool runs out, or someone is back from an absence (`back`).
+#[derive(Clone, Copy)]
+struct Change {
+    at: f64,
+    back: bool,
+}
+
+/// `changes` in order, one a day.
+fn in_order(mut changes: Vec<Change>) -> Vec<Change> {
+    changes.sort_by(|a, b| a.at.total_cmp(&b.at));
+    changes.dedup_by(|later, kept| {
+        let same = later.at == kept.at;
+        kept.back |= same && later.back;
+        same
+    });
+    changes
+}
+
+/// A tool `elapsed` hours from now, in the hands of someone away for the
+/// first `away` of them: it wears only while they work.
+fn tool_after(tool: Tool, elapsed: f64, away: f64) -> Tool {
+    Tool { hours: (tool.hours - (elapsed - away).max(0.0)).max(0.0), ..tool }
 }
 
 /// What states with one signature share, each worked out once it's asked
@@ -813,10 +852,9 @@ pub struct Model {
     /// The cards `reference` prices: a +1 drill of each stat, then a 5%
     /// Negotiation.
     reference_cards: Rc<[KeyedCard]>,
-    /// When a coworker retires or a tool runs out (the subject's or a
-    /// coworker's), in days from the career's start: a card's day changes
-    /// there.
-    changes: Vec<f64>,
+    /// When a coworker retires or returns, or a tool runs out (the
+    /// subject's or a coworker's), in order.
+    changes: Vec<Change>,
     /// What each set of Study buddy points earns once the subject has
     /// retired (`peer_tail`).
     peer_tails: Vec<(Rc<[(u32, Stat, f64)]>, f64)>,
@@ -895,16 +933,20 @@ impl Model {
         // segment starts or ends.
         let tools = std::iter::once(&first).chain(&peers).flat_map(|p| match &p.line {
             Some(line) => line.iter().flat_map(|x| [x.from / 24.0, x.to / 24.0]).collect(),
-            None => p.tool.iter().map(|t| t.hours / 24.0).collect::<Vec<f64>>(),
+            None => {
+                let ends = p.tool.iter().map(|t| runs_out(t.hours, p.record.away_hours) / 24.0);
+                ends.collect::<Vec<f64>>()
+            }
         });
-        let mut changes: Vec<f64> = peers
-            .iter()
-            .map(|p| project::working_days(&p.record))
+        let retirements = peers.iter().map(|p| project::working_days(&p.record));
+        let returns = peers.iter().map(|p| p.record.away_hours / 24.0);
+        let changes = retirements
             .chain(tools)
-            .filter(|x| x.is_finite() && *x > 0.0)
+            .map(|at| Change { at, back: false })
+            .chain(returns.map(|at| Change { at, back: true }))
+            .filter(|x| x.at.is_finite() && x.at > 0.0)
             .collect();
-        changes.sort_by(f64::total_cmp);
-        changes.dedup();
+        let changes = in_order(changes);
         let mut model = Model {
             pp_value,
             toolbox: toolbox_value / pp_value,
@@ -979,8 +1021,8 @@ impl Model {
                     elapsed,
                     days_begun(0.0, elapsed),
                 );
-                let tool =
-                    peer.tool.map(|t| Tool { hours: (t.hours - elapsed * 24.0).max(0.0), ..t });
+                let away = peer.record.away_hours;
+                let tool = peer.tool.map(|t| tool_after(t, elapsed * 24.0, away));
                 ShiftedPeer {
                     record,
                     saved: specialization.unwrap_or(0.0),
@@ -1067,7 +1109,8 @@ impl Model {
         gained: Option<&'a [EmployeeRecord]>,
     ) -> Vec<HeldMember<'a>> {
         let mut members = Vec::with_capacity(peers_at.peers.len() + 1);
-        let tool = self.tool.map(|t| Tool { hours: (t.hours - at * 24.0).max(0.0), ..t });
+        let away = self.subject.record.away_hours;
+        let tool = self.tool.map(|t| tool_after(t, at * 24.0, away));
         members.push(HeldMember {
             employee: &state.record,
             saved: state.specialization.unwrap_or(0.0),
@@ -1093,8 +1136,25 @@ impl Model {
     }
 
     /// A day's company profit with the state's subject among the coworkers
-    /// as on day `at`, in PP, from the first `days` (`window`) of it.
+    /// as on day `at`, in PP, from the first `days` (`window`) of it. An
+    /// absence of the subject's has counted down by then.
     fn project_at(&mut self, state: &State, at: f64, days: f64) -> f64 {
+        if state.record.away_hours > 0.0 && at > state.elapsed {
+            let mut later = state.clone();
+            let gone = (at - state.elapsed) * 24.0;
+            later.record.away_hours = (later.record.away_hours - gone).max(0.0);
+            // Rounding must not leave a sliver of it on the day they return.
+            if later.record.away_hours < EPSILON * 24.0 {
+                later.record.away_hours = 0.0;
+                // A day as now holds the points saved now (`specializing`).
+                later.record.missed_days = 0.0;
+            }
+            return self.project_there(&later, at, days);
+        }
+        self.project_there(state, at, days)
+    }
+    /// `project_at` with the state's record as it is.
+    fn project_there(&mut self, state: &State, at: f64, days: f64) -> f64 {
         self.projections += 1.0;
         let peers_at = self.peers_at(at);
         let gained = Self::gained(state, &peers_at);
@@ -1400,9 +1460,11 @@ impl Model {
     }
 
     /// The stretches `lasting` values a card over: cut where a coworker
-    /// retires or a tool runs out with at least `CHANGE_SHARE` of the
-    /// subject's working days left. None without such a change: a day as
-    /// now counts for all.
+    /// retires or returns or a tool runs out with at least `CHANGE_SHARE` of
+    /// the subject's working days left, and where the subject returns, as
+    /// the days before earn nothing of their own. None without such a
+    /// change: a day as now counts for all. A stretch that ends at a return
+    /// is measured up to it at most: the day after would count as it.
     fn stretches(&mut self, state: &State) -> Option<Rc<[Stretch]>> {
         if let Some(stretches) = &self.decision(state).stretches {
             return stretches.clone();
@@ -1410,21 +1472,34 @@ impl Model {
         let start = state.elapsed;
         let end = start + project::working_days(&state.record);
         let last = end - (end - start) * CHANGE_SHARE;
-        let mut cuts = vec![start];
-        cuts.extend(self.changes.iter().copied().filter(|&x| x > start + EPSILON && x <= last));
-        let stretches = if cuts.len() == 1 {
+        let mut cuts: Vec<Change> = self
+            .changes
+            .iter()
+            .copied()
+            .filter(|x| x.at > start + EPSILON && x.at <= last)
+            .collect();
+        let back = start + state.record.away_hours / 24.0;
+        if back > start + EPSILON && back < end - EPSILON {
+            cuts.push(Change { at: back, back: true });
+            cuts = in_order(cuts);
+        }
+        let stretches = if cuts.is_empty() {
             None
         } else {
-            cuts.push(end);
-            let mut stretches = Vec::with_capacity(cuts.len() - 1);
-            for pair in cuts.windows(2) {
-                let (at, to) = (pair[0], pair[1]);
-                let base = if at == start {
+            cuts.push(Change { at: end, back: false });
+            let full = Self::window(state);
+            let mut stretches = Vec::with_capacity(cuts.len());
+            let mut at = start;
+            for to in cuts {
+                let length = to.at - at;
+                let window = if to.back { full.min(length) } else { full };
+                let base = if at == start && window == full {
                     self.base(state)
                 } else {
-                    self.project_at(state, at, Self::window(state))
+                    self.project_at(state, at, window)
                 };
-                stretches.push(Stretch { at, length: to - at, base });
+                stretches.push(Stretch { at, length, window, base });
+                at = to.at;
             }
             Some(Rc::from(stretches))
         };
@@ -1437,6 +1512,7 @@ impl Model {
     /// holds the points saved now, and the points come a day at a time
     /// (`days_begun`). The points each day holds more or fewer than in
     /// `state`, at what a point earns a day in `next` (its `window`'s rate).
+    /// Hours away earn nothing on them, and the days missed give none.
     fn specializing(&mut self, state: &State, next: &State, window: f64) -> f64 {
         let Some(saved) = state.specialization else { return 0.0 };
         let max = CFG.specialization_max;
@@ -1447,13 +1523,15 @@ impl Model {
         }
         let start = state.elapsed;
         let end = start + project::working_days(&state.record);
+        let back = start + state.record.away_hours / 24.0;
         let first = (start + EPSILON).floor();
         let mut points = 0.0;
         let mut begun = 0.0;
         while first + begun < end - EPSILON {
-            let from = (first + begun).max(start);
             let to = (first + begun + 1.0).min(end);
-            let gained = (saved + begun * after).min(max) - (saved + begun * before).min(max);
+            let from = (first + begun).max(back).min(to);
+            let days = begun - state.record.missed_days;
+            let gained = (saved + days * after).min(max) - (saved + days * before).min(max);
             points += (to - from) * gained;
             begun += 1.0;
         }
@@ -1461,20 +1539,23 @@ impl Model {
             return 0.0;
         }
         let step = if saved + 1.0 <= max { 1.0 } else { -1.0 };
-        let mut more = next.clone();
+        let mut now = next.clone();
+        now.record.away_hours = 0.0;
+        now.record.missed_days = 0.0;
+        let mut more = now.clone();
         more.specialization = Some(saved + step);
         more.cached_signature = Cell::new(None);
-        let point = (self.project(&more, window) - self.project(next, window)) / window / step;
+        let point = (self.project(&more, window) - self.project(&now, window)) / window / step;
         points * point
     }
 
     /// Career PP of a card taken now against taking nothing: a day's change
     /// in company profit (at its `window`'s rate) over the working days
     /// left, and what a Recruiter trait gained or lost adds over the seats
-    /// still to open. Kept under the card's `key`. None if it can't be taken. Where a coworker
-    /// retires or a tool runs out well before the subject (`stretches`),
-    /// the days before and after count apart, each with the coworkers and
-    /// tools then.
+    /// still to open. Kept under the card's `key`. None if it can't be
+    /// taken. Where a coworker retires or a tool runs out well before the
+    /// subject, or someone returns (`stretches`), the days before and after
+    /// count apart, each with the coworkers and tools then.
     fn lasting(&mut self, state: &State, card: &Card, key: u64) -> Option<f64> {
         if let Some(cached) = self.decision(state).card_values.iter().find(|x| x.key == key) {
             return cached.value;
@@ -1496,7 +1577,7 @@ impl Model {
                 let mut total = self.specializing(state, &next, window);
                 let mut day = 0.0;
                 for stretch in stretches.iter() {
-                    day = self.project_at(&next, stretch.at, window);
+                    day = self.project_at(&next, stretch.at, stretch.window);
                     total += (day - stretch.base) * stretch.length;
                 }
                 sum += outcome.probability * total;
@@ -1771,8 +1852,8 @@ impl Model {
     }
 
     /// Second Wind: each extra training comes after the potential already
-    /// left, so it is worth a fresh hand discounted to the working days then
-    /// remaining, less what its energy would earn that day.
+    /// left, so it is worth a fresh hand discounted to the hours of work then
+    /// remaining (`rules::worth_at`), less what its energy would earn that day.
     fn second_wind_value(&mut self, state: &State, card: &Card, time: f64, plain: bool) -> f64 {
         let days = project::working_days(&state.record);
         let rate = self.training_rate(state);
@@ -1786,22 +1867,23 @@ impl Model {
         let mut j = 1.0;
         while j <= card.gain {
             let until = (left + j) / rate;
-            total +=
-                (fresh * (days - until).max(0.0) / days - self.energy_cost(time + until)).max(0.0);
+            total += (rules::worth_at(&state.employee, fresh, until)
+                - self.energy_cost(time + until))
+            .max(0.0);
             j += 1.0;
         }
         total
     }
 
     /// Cram's cost: the last training left, a fresh hand discounted to the
-    /// working days left then, less what its energy would earn that day.
+    /// hours of work left then, less what its energy would earn that day.
     fn cram_cost(&mut self, state: &State, time: f64, plain: bool) -> f64 {
         let Some((share, energy)) = self.cram_terms(state, time) else { return 0.0 };
         let fresh = self.later_hand(state, plain);
         (fresh * share - energy).max(0.0)
     }
     /// What `cram_cost` takes from a fresh hand's value: the share of the
-    /// working days left when the last training comes, and what its
+    /// hours of work left when the last training comes, and what its
     /// energy would earn that day. None when no training is left to lose.
     fn cram_terms(&mut self, state: &State, time: f64) -> Option<(f64, f64)> {
         let days = project::working_days(&state.record);
@@ -1811,11 +1893,11 @@ impl Model {
             return None;
         }
         let until = left / rate;
-        Some(((days - until).max(0.0) / days, self.energy_cost(time + until)))
+        Some((rules::share_left(&state.employee, until), self.energy_cost(time + until)))
     }
 
     /// Double down: the next hand without commons against an ordinary one,
-    /// discounted to the working days left when it comes.
+    /// discounted to the hours of work left when it comes.
     fn double_down_value(&mut self, state: &State) -> f64 {
         let days = project::working_days(&state.record);
         let rate = self.training_rate(state);
@@ -1823,7 +1905,7 @@ impl Model {
             return 0.0;
         }
         let gain = self.fresh_hand(&state.boosted(true)) - self.fresh_hand(state);
-        gain * (days - 1.0 / rate).max(0.0) / days
+        rules::worth_at(&state.employee, gain, 1.0 / rate)
     }
 
     /// The policy's score of a card in a hand (its value kept under `key`);
@@ -2487,6 +2569,11 @@ mod tests {
         peers: Vec<f64>,
         /// The hours left on the subject's hammer, if they hold one.
         tool: Option<f64>,
+        /// Hours until the subject is back, and every coworker.
+        away: f64,
+        peers_away: f64,
+        /// The days that absence gives the subject no specialization for.
+        missed: f64,
         /// The subject's hammers (+20) over time, from and to in hours, as
         /// the team hands them out: none keeps their own until it runs out.
         line: Vec<(f64, f64)>,
@@ -2501,6 +2588,9 @@ mod tests {
                 saved: 20.0,
                 peers: Vec::new(),
                 tool: None,
+                away: 0.0,
+                peers_away: 0.0,
+                missed: 0.0,
                 line: Vec::new(),
                 traits: Vec::new(),
                 hand: Vec::new(),
@@ -2547,6 +2637,8 @@ mod tests {
         let company = project::intern("c");
         let hammer = project::intern("hammer");
         let mut subject = person("s", company, setup.retire, setup, &setup.traits);
+        subject.record.away_hours = setup.away;
+        subject.record.missed_days = setup.missed;
         let mut tools = Vec::new();
         if let Some(hours) = setup.tool {
             subject.equipped = project::intern("t");
@@ -2559,7 +2651,9 @@ mod tests {
         }
         let mut employees = vec![subject];
         for (i, &days) in setup.peers.iter().enumerate() {
-            employees.push(person(&format!("p{i}"), company, days, setup, &[]));
+            let mut peer = person(&format!("p{i}"), company, days, setup, &[]);
+            peer.record.away_hours = setup.peers_away;
+            employees.push(peer);
         }
         let snapshot = Snapshot {
             days: 30.0,
@@ -2599,6 +2693,8 @@ mod tests {
             potential_left: setup.potential_left,
             wage: Some(0.0),
             traits: Some(Rc::from(held)),
+            away_hours: setup.away,
+            missed_days: setup.missed,
             ..RulesEmployee::default()
         };
         let input = Subject {
@@ -2657,6 +2753,121 @@ mod tests {
             let actual = model.project(&longer, days + 1.0) - model.project(&state, days);
             assert!(close(lasting_of(&mut model, &state, &kick), actual), "kick at {days}");
         }
+    }
+
+    // A card counts the hours the subject works: none before they are back,
+    // in a part of a day too, and all of them after. Quick study doubles the
+    // points of the days worked only: none on a day the absence misses.
+    #[test]
+    fn a_card_earns_from_the_return() {
+        let drill = Card::drill(crate::cards::Stat::Production, 1.0);
+        let study = Card::with_code(Kind::Habit, Code::Known(Trait::QuickStudy));
+        for (retire, away, missed) in [
+            (1.0, 6.0, 0.0),
+            (2.0, 30.0, 0.0),
+            (10.0, 6.0, 0.0),
+            (10.0, 6.0, -1.0),
+            (10.0, 24.0, 0.0),
+            (10.0, 47.0, 0.0),
+            (10.0, 47.0, 1.0),
+        ] {
+            for (card, saved) in [(&drill, 20.0), (&study, 10.0)] {
+                let setup = Setup { retire, away, missed, saved, ..Setup::default() };
+                let mut model = model_of(&setup);
+                let state = model.subject.clone();
+                let next = sure(&mut model, &state, card);
+                let actual = model.project(&next, retire) - model.project(&state, retire);
+                let value = lasting_of(&mut model, &state, card);
+                assert!(close(value, actual), "{retire} days, away {away}: {value}, not {actual}");
+                if saved == 20.0 {
+                    // +1 Production is 1/4 an hour, at +26%.
+                    assert!(close(value, 1.26 / 4.0 * (retire * 24.0 - away)));
+                }
+            }
+        }
+    }
+
+    // A Foreman's +9 happiness is worth something only while the coworker it
+    // cheers up works: their return is a day the card's worth changes on.
+    #[test]
+    fn a_card_for_coworkers_earns_from_their_return() {
+        let foreman = Card::with_code(Kind::Habit, Code::Known(Trait::Foreman));
+        for away in [6.0, 24.0, 40.0] {
+            let setup =
+                Setup { retire: 10.0, peers: vec![30.0], peers_away: away, ..Setup::default() };
+            let mut model = model_of(&setup);
+            let state = model.subject.clone();
+            // 10 / 4 an hour, 9% of it more.
+            let value = lasting_of(&mut model, &state, &foreman);
+            assert!(close(value, 10.0 / 4.0 * 0.09 * (240.0 - away)), "away {away}: {value}");
+        }
+    }
+
+    // Day by day a career makes what one projection of the same days does:
+    // an absence and an unworn tool count down once, the subject's and a
+    // coworker's, and nobody is away again after.
+    #[test]
+    fn an_absence_counts_down_once() {
+        for (away, peers_away) in [(30.0, 0.0), (0.0, 30.0), (6.0, 30.0)] {
+            let setup =
+                Setup { away, peers_away, peers: vec![30.0], tool: Some(10.0), ..Setup::default() };
+            let mut model = model_of(&setup);
+            let start = model.subject.clone();
+            let whole = model.project(&start, 4.0);
+            let (mut state, mut total) = (start, 0.0);
+            for (from, to) in [(0.0, 0.5), (0.5, 1.0), (1.0, 2.0), (2.0, 3.0), (3.0, 4.0)] {
+                let (next, profit) = model.advance(&state, from, to);
+                (state, total) = (next, total + profit);
+            }
+            assert!(close(total, whole), "{total} in steps, {whole} at once");
+            assert_eq!(state.record.away_hours, 0.0);
+            // The rules price the state with the same hours left.
+            let start = model.subject.clone();
+            let (next, _) = model.advance(&start, 0.0, 0.5);
+            assert_eq!(start.employee.away_hours, away);
+            assert_eq!(next.employee.away_hours, (away - 12.0).max(0.0));
+            // Each at +26% of 10 / 4 an hour for the hours worked, and +20%
+            // for the 10 hours the tool lasts.
+            let hours = 2.0 * 96.0 - away - peers_away;
+            assert!(close(whole, 10.0 / 4.0 * (1.26 * hours + 0.20 * 10.0)), "{whole}");
+        }
+    }
+
+    // The days missed come off the specialization once, as the return is
+    // passed: none on the days away, a point each day worked after, and a
+    // point saved up to 20 stays. The steps don't matter, and the rules
+    // price the state with the days still to miss.
+    #[test]
+    fn the_days_missed_come_off_once() {
+        // Away for 47 hours, one UTC day whole; for 6, back before today's.
+        let cases = [
+            (47.0, 1.0, 10.0, [10.0, 11.0, 12.0]),
+            (47.0, 0.0, 10.0, [10.0, 12.0, 13.0]),
+            (6.0, -1.0, 10.0, [12.0, 13.0, 14.0]),
+            (47.0, 1.0, 20.0, [20.0, 20.0, 20.0]),
+        ];
+        for (away, missed, saved, days) in cases {
+            for step in [0.25, 0.5, 1.0] {
+                let model = model_of(&Setup { away, missed, saved, ..Setup::default() });
+                let mut state = model.subject.clone();
+                let mut at = 0.0;
+                while at < 3.0 {
+                    state = shifted(&state, at, at + step);
+                    at += step;
+                    if at == at.floor() {
+                        let want = days[at as usize - 1];
+                        assert_eq!(state.specialization, Some(want), "{away} h, day {at}");
+                    }
+                    assert_eq!(state.employee.missed_days, state.record.missed_days);
+                }
+                assert_eq!(state.record.missed_days, 0.0);
+            }
+        }
+        // Twice as many with Quick Study.
+        let traits = vec![Trait::QuickStudy];
+        let setup = Setup { away: 47.0, missed: 1.0, saved: 10.0, traits, ..Setup::default() };
+        let start = model_of(&setup).subject.clone();
+        assert_eq!(shifted(&start, 0.0, 3.0).specialization, Some(14.0));
     }
 
     /// What a one-day Health kick adds to a career with no trainings left.

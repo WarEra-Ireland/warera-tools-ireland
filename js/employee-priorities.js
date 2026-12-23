@@ -12,18 +12,18 @@
  *    coworker(id)    a coworker's name
  *    ui              how the page shows things: esc, employeeLink,
  *                    companyLink, companyLinkHtml, argText, pricesNote,
- *                    openTool, facts, utcTime, capitalised
+ *                    openTool, facts, utcTime, capitalised, awayTag
  */
 const EmployeePriorities = (() => {
   const node = typeof module !== 'undefined' && typeof require === 'function';
   const EC = node ? require('./employee-core.js') : EmployeeCore;
   const Summary = node ? require('./employee-summary.js') : EmployeeSummary;
-  const { effectText, perDayText } = node ? require('./employee-hand-view.js') : EmployeeHandView;
-  const { RARITY_NAME, cardTitle, traitName, headcountCap, plural, signedPP, gainLabel, fireWhy, keepWhy, runText } = Summary;
+  const { effectText, basisText, perDayText } = node ? require('./employee-hand-view.js') : EmployeeHandView;
+  const { RARITY_NAME, cardTitle, traitName, headcountCap, plural, signedPP, gainLabel, fireWhy, keepWhy, runText, countedText } = Summary;
 
   function create(host) {
     const { companyName, modelOf, handRows, withQuotes } = host.actions;
-    const { esc, employeeLink, companyLink, companyLinkHtml, argText, pricesNote, openTool, facts, utcTime, capitalised } = host.ui;
+    const { esc, employeeLink, companyLink, companyLinkHtml, argText, pricesNote, openTool, facts, utcTime, capitalised, awayTag } = host.ui;
 
     // Use the very same quotes and career runs that opening Training cards
     // would pick up, without changing the employee selected on that tab.
@@ -37,7 +37,7 @@ const EmployeePriorities = (() => {
       const rows = withQuotes(handRows(emp, hand, { model }), batch);
       const pick = Summary.handPick(rows, () => career);
       const best = !pending && pick.best;
-      const move = best && Summary.contractMove(best, emp._id, host.team, pick.figures.get(best));
+      const move = best && Summary.contractMove(best, emp._id, host.actions.planTeam(), pick.figures.get(best), host.actions.countedAt(emp._id));
       const figure = x => pick.figures?.get(x);
       return `<div class="trq-hand">${rows.map(x => `<div class="${x === best ? 'trq-best' : ''}">
           <small>${x === best ? '✓ Pick' : pick.closes?.includes(x) && !pending ? 'Close' : 'Card ' + (x.slot + 1)}</small>
@@ -45,7 +45,8 @@ const EmployeePriorities = (() => {
           <span>${esc(effectText(x.c, { coworker: host.coworker, subject: () => model.employee }))}</span>
           <b>${!figure(x) ? 'Not valued' : perDayText(figure(x).value, rows.days, host.market.ppValue)}</b></div>`).join('')}</div>
         <p>${pending ? 'Comparing careers…' : `Average over ${plural(rows.days, 'working day')} left.`}
-          ${batch.status === 'fallback' && (pending || Summary.stayingFigures(pick).length) ? 'Current company only.' : ''}
+          ${esc(basisText(rows, emp.name))}
+          ${batch.status === 'fallback' && (pending || Summary.stayingFigures(pick).length) ? rows.counted ? 'With everyone where the plan puts them.' : 'Current company only.' : ''}
           ${move ? `Move to ${companyLink(move)} before taking Long contract.` : ''}
           ${pick.gamble ? 'The recommended card is a gamble.' : ''}</p>`;
     }
@@ -119,15 +120,17 @@ const EmployeePriorities = (() => {
             <p>${advice}</p>${openTool('hire', 'Compare candidates', target)}`;
         } else {
           const room = entry.employees.length < headcountCap(c);
+          const counts = countedText(host.actions.countedNames(emp._id), emp.name);
           const comparison = !firing && replacementComparison(keep);
           body = `<p>Age ${emp.age}${keep.from ? ` · Can be fired from ${utcTime(keep.from)}` : ''}</p>
             ${comparison || '<p>' + esc(capitalised(keepWhy(keep))) + '</p>'}
+            ${counts ? `<p>${esc(counts)}</p>` : ''}
             ${firing ? '<p>Leave the slot empty. A new hire here would lose money.</p>'
               : room ? '' : '<p>Check the planned moves before firing. Reload employees after firing to compare candidates.</p>'}
             ${openTool('keep', 'Keep or replace', target)}
             ${room && !firing ? openTool('hire', 'Compare candidates', `data-go-company="${esc(c._id)}"`) : ''}`;
         }
-        return `<div class="trq-priority">${emp ? employeeLink(emp) + ' · ' : ''}${companyLinkHtml(c)}${body}</div>`;
+        return `<div class="trq-priority">${emp ? employeeLink(emp) + awayTag(emp) + ' · ' : ''}${companyLinkHtml(c)}${body}</div>`;
       };
       return {
         key: JSON.stringify([kind, vacant, c._id, emp?._id, emp?.lastTrainedAt, r.hand?.drawnAt, r.left, entry.employees.length]),

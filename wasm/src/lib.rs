@@ -311,6 +311,14 @@ impl Subject {
         Js::new(&o)
     }
 
+    /// What a hand dealt as `trainingOutlook` has it is worth `at` days from
+    /// now: its `value` were it taken now, `team` and `whole` its parts.
+    #[wasm_bindgen(js_name = outlookOn)]
+    pub fn outlook_on(&self, value: f64, team: f64, whole: f64, at: f64) -> f64 {
+        let apart = rules::Apart { team, whole };
+        rules::Worth { value, apart }.on(&self.employee, at)
+    }
+
     #[wasm_bindgen(js_name = secondWindValue)]
     pub fn second_wind_value(
         &self,
@@ -348,7 +356,7 @@ impl Subject {
             &self.context,
             potential,
             alt,
-            training_value,
+            training_value.map(rules::Worth::worked),
             &self.memo,
         )
     }
@@ -1242,6 +1250,60 @@ impl Recommend {
     }
     pub fn floor(&self) -> f64 {
         self.search.floor()
+    }
+}
+
+/// Searching longer from a finished plan of `snapshot` with `Recommend`'s
+/// options (`planner::Search::look`): `from(plan)` goes to a plan,
+/// `look(run)` makes one numbered run from it and says whether it found a
+/// better one, and `result()` gives that, in `Recommend.result`'s form;
+/// after `stand()` it gives the plan itself. What a run finds depends on the
+/// plan and its number alone. `takeUp(wanted)` goes on from another plan
+/// instead (one without steps), and says whether what it ends on is better;
+/// after a no, `from` comes first.
+#[wasm_bindgen]
+pub struct LongerSearch {
+    search: planner::Search,
+    snapshot: Rc<snapshot::Snapshot>,
+}
+
+#[wasm_bindgen]
+impl LongerSearch {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        snapshot: &Snapshot,
+        options: Js<planner::RecommendInput>,
+    ) -> Result<LongerSearch, JsValue> {
+        planned_period(&snapshot.0)?;
+        let input = options.decode()?;
+        // It ends when its caller stops asking, not at a number of projections.
+        let options = planner::Options { max_projections: f64::INFINITY, ..input.options() };
+        let switches = input.switches.map(switch::SwitchContext::new);
+        let search = planner::Search::new(planner::Plan::new(&snapshot.0), switches, options);
+        numbers_known(&search.env)?;
+        Ok(LongerSearch { search, snapshot: snapshot.0.clone() })
+    }
+    pub fn from(&mut self, plan: Js<planner::PlanInput>) -> Result<(), JsValue> {
+        if self.search.go_on_from(&self.snapshot, &plan.decode()?) {
+            Ok(())
+        } else {
+            Err(js_error("The plan to go on from does not fit this workforce."))
+        }
+    }
+    #[wasm_bindgen(js_name = takeUp)]
+    pub fn take_up(&mut self, wanted: Js<planner::PlanInput>) -> Result<bool, JsValue> {
+        Ok(self.search.take_up(&self.snapshot, &wanted.decode()?))
+    }
+    pub fn look(&mut self, run: u32) -> bool {
+        self.search.look(run)
+    }
+    /// The plan to go on from as it is, for `result` to weigh on this
+    /// snapshot's figures.
+    pub fn stand(&mut self) {
+        self.search.tell();
+    }
+    pub fn result(&mut self) -> Result<Js<planner::SearchOut<'static>>, JsValue> {
+        Js::new(&self.search.result(/* partial */ false))
     }
 }
 

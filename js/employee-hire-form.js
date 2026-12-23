@@ -119,7 +119,7 @@ const EmployeeHireForm = (() => {
 
   function create($body, host) {
     const { actions } = host;
-    const { newcomerImpact, energyValue, prepareCardPricing, plannerSettings, keepRows, placements, companyName, scoutsLeft, hirePlaces, handVerdict } = actions;
+    const { newcomerImpact, energyValue, prepareCardPricing, plannerSettings, keepRows, placements, companyName, scoutsLeft, hirePlaces, handVerdict, actsHere } = actions;
     const { esc, help, productName, productIcon, companyColour, disabledTag, gameIcon, argText, moneyOf, pricesNote, toolboxHelp } = host.ui;
 
     function loadRecruit() {
@@ -323,7 +323,8 @@ const EmployeeHireForm = (() => {
     // kept where they are (`here`) and moved into company `into` (`there`),
     // each { stay, days } in PP (a keep row's stay): the two sides of
     // swapping a new hire in for them. Worked out on the valuation workers
-    // once per company, team, prices, day and value of energy.
+    // once per company, team, prices, day and value of energy, on the
+    // companies as they are now.
     // { map: id -> { here, there }, pending }.
     let movesJob = null, movesMemo = { key: null, map: new Map() };
     function swapSides(into) {
@@ -338,7 +339,7 @@ const EmployeeHireForm = (() => {
       if (!employees.length) return (movesMemo = { key, map: new Map() });
       if (movesJob?.key !== key) {
         if (movesJob) pricer.cancel(movesJob.key);
-        const job = { kind: 'keep', subjectId: `moves:${into}`, company: into, into, alt, employees };
+        const job = { kind: 'keep', subjectId: `moves:${into}`, company: into, into, today: true, alt, employees };
         movesJob = { key, batch: pricer.request(key, [job], host.rank('swaps')) };
       }
       const { batch } = movesJob;
@@ -404,11 +405,11 @@ const EmployeeHireForm = (() => {
           <span class="tr-into-rank">${p.value == null ? '' : i + 1}</span>
           <span class="tr-into-who">${intoName(p.entry)}${intoSub(p.entry)}</span>
           <span class="tr-into-bar${p.value == null ? ' tr-into-none' : ''}" aria-hidden="true">${p.value == null ? '' : `<i style="width:${Math.max(2, Math.max(0, p.value) / max * 100).toFixed(1)}%"></i>`}</span>
-          <span class="tr-into-num${p.value == null ? ' tr-into-note' : ''}">${p.value == null ? 'nobody works there' : `${signedPP(p.value)} PP`}</span>
+          <span class="tr-into-num${p.value == null ? ' tr-into-note' : ''}">${p.value == null ? p.entry.company.disabledAt ? 'nobody works there' : 'the plan disables it' : `${signedPP(p.value)} PP`}</span>
         </button>`).join('');
       const keep = keepRows();
       const fullRows = host.team.companies.filter(x => !x.rosterMissing && x.employees.length >= headcountCap(x.company)).map(x => {
-        const rows = keep.filter(r => r.entry === x && ['fire', 'replace'].includes(keepVerdict(r)));
+        const rows = keep.filter(r => r.entry === x && actsHere(r) && ['fire', 'replace'].includes(keepVerdict(r)));
         const pick = rows.find(r => keepVerdict(r) === 'fire') || rows.reduce((a, r) => !a || r.gain > a.gain ? r : a, null);
         const act = pick ? `<button type="button" class="tr-link" data-go-tab="keep" data-go-emp="${pick.emp._id}">Replace ${esc(pick.emp.name)} →</button>`
           : `<span class="tr-muted">${keep.pending ? 'Working out…' : 'nobody worth replacing'}</span>`;
@@ -438,7 +439,7 @@ const EmployeeHireForm = (() => {
       if (entry.rosterMissing || host.taken.size) {
         body = `<p class="tr-warn">${entry.rosterMissing ? 'This employee list did not load.' : 'A training choice needs fresh game data.'} <button type="button" class="tr-link" data-reload>Reload</button> before comparing hires.</p>`;
       } else if (full) {
-        const rows = keepRows().filter(r => r.entry === entry);
+        const rows = keepRows().filter(r => r.entry === entry && actsHere(r));
         const weakest = rows.reduce((a, r) => !a || r.gain > a.gain ? r : a, null);
         body = `<div class="tr-verdict muted"><span class="tr-verdict-take">${esc(companyName(entry.company))} is full</span>
           <small>A full company can't hire. Fire someone first, <button type="button" class="tr-link" data-reload>reload</button>, then type the candidates in here.${weakest ? ` Most worth replacing here: <button type="button" class="tr-link" data-go-tab="keep" data-go-emp="${weakest.emp._id}">${esc(weakest.emp.name)}</button> (${esc(keepWhy(weakest))}).` : ''}</small></div>`;

@@ -775,7 +775,7 @@ const DashboardTool = (() => {
       `<a class="dash-tr-key" href="${x.href}"><i class="${x.key}"></i>${x.label}<b>${money(x.value)}</b></a>`).join('');
     const status = waiting ? `<div class="dash-tr-status" role="status"><span class="dash-spinner"></span>${waiting}…</div>` : '';
     const plan = c.plan.steps ? `<a class="dash-tr-plan" href="${c.plan.more.href}">
-      <span>${plural(c.plan.steps, 'assignment step')}${c.plan.cancelled ? ' · search cut short' : ''}</span>Review plan →</a>` : '';
+      <span>${plural(c.plan.steps, 'assignment step')}${c.plan.fewer ? ` to run ${c.plan.fewer.on} of ${c.plan.fewer.today} companies${c.plan.fewer.cost ? `, costs ₿${c.plan.fewer.cost.toFixed(2)} a day` : ''}` : ''}${c.plan.cancelled ? ' · search cut short' : ''}</span>Review plan →</a>` : '';
 
     v.setBody('training', `
       ${c.reload ? `<div class="dash-note"><span>A training choice was recorded on the Training page. <a href="${c.href()}">Reload your employees there</a> for fresh recommendations.</span></div>` : ''}

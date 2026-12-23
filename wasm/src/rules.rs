@@ -36,8 +36,82 @@ use wasm_bindgen::prelude::*;
 pub fn working_days(e: &RulesEmployee) -> f64 {
     e.retire_in_days.unwrap_or(CFG.retire_age - e.age).max(0.0)
 }
+/// The days of the working life the employee is still away: they train and
+/// reach their coworkers, but earn nothing.
+pub fn away_days(e: &RulesEmployee) -> f64 {
+    (e.away_hours / 24.0).min(working_days(e))
+}
+/// The hours of the working life they work: all of them but those away.
 pub fn hours_left(e: &RulesEmployee) -> f64 {
-    working_days(e) * 24.0
+    (working_days(e) - away_days(e)) * 24.0
+}
+/// What something worth `value` now, over the hours left to work
+/// (`hours_left`), is worth `at` days from now: its part for the hours still
+/// to come then. It loses nothing before an absence ends; 0 for someone who
+/// retires first.
+pub fn worth_at(e: &RulesEmployee, value: f64, at: f64) -> f64 {
+    let (days, away) = (working_days(e), away_days(e));
+    if days <= away { 0.0 } else { value * (days - at.max(away)).max(0.0) / (days - away) }
+}
+/// The share of the hours left to work still to come `at` days from now.
+pub fn share_left(e: &RulesEmployee, at: f64) -> f64 {
+    worth_at(e, 1.0, at)
+}
+/// The parts of a value that coming later takes from in their own way: what
+/// it does for the coworkers (`team`), which goes on while the employee is
+/// away, and a Health kick's (`whole`), whose day comes at the end of the
+/// working life whenever the card is taken.
+#[derive(Clone, Copy, Default, PartialEq, Debug, serde::Deserialize)]
+pub struct Apart {
+    pub team: f64,
+    pub whole: f64,
+}
+impl Apart {
+    fn is_none(&self) -> bool {
+        self.team == 0.0 && self.whole == 0.0
+    }
+    fn plus(self, other: Apart) -> Apart {
+        Apart { team: self.team + other.team, whole: self.whole + other.whole }
+    }
+    fn scaled(self, by: f64) -> Apart {
+        Apart { team: self.team * by, whole: self.whole * by }
+    }
+}
+
+/// A later card's or hand's value were it taken now, and the parts of it
+/// set apart (`Apart`); the rest is earned over the hours left to work.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Worth {
+    pub value: f64,
+    pub apart: Apart,
+}
+impl Worth {
+    /// A value all earned over the hours left to work.
+    pub fn worked(value: f64) -> Worth {
+        Worth { value, apart: Apart::default() }
+    }
+    /// What it is worth taken `at` days from now (`worth_at` for the part
+    /// worked for).
+    pub fn on(self, e: &RulesEmployee, at: f64) -> f64 {
+        let Apart { team, whole } = self.apart;
+        if self.apart.is_none() {
+            return worth_at(e, self.value, at);
+        }
+        let days = working_days(e);
+        if at >= days {
+            return 0.0;
+        }
+        worth_at(e, self.value - team - whole, at) + team * (days - at) / days + whole
+    }
+    fn plus(self, other: Worth) -> Worth {
+        Worth { value: self.value + other.value, apart: self.apart.plus(other.apart) }
+    }
+    fn scaled(self, by: f64) -> Worth {
+        Worth { value: self.value * by, apart: self.apart.scaled(by) }
+    }
+    fn minus(self, other: Worth) -> Worth {
+        self.plus(other.scaled(-1.0))
+    }
 }
 /// `paidProduction`: the Production the wage is paid on, never below 1.
 pub fn paid_production(e: &RulesEmployee) -> f64 {
@@ -119,13 +193,17 @@ pub fn tool_events(
     events
 }
 
-/// `careerBonus`: the average bonus over the working days left.
+/// `careerBonus`: the average bonus over the hours left to work. An event
+/// counts for the part of them it lasts: for none if it ends before the
+/// employee is back from an absence. Specialization comes `rate` points a
+/// day, less the days the absence misses.
 pub fn career_bonus(e: &RulesEmployee, rate: f64) -> f64 {
-    let days = working_days(e);
+    let (life, away) = (working_days(e), away_days(e));
+    let days = life - away;
     let mut events = 0.0;
     for event in e.events.iter().chain(e.tool_events.iter()) {
-        let share =
-            if days != 0.0 { (event.hours_left.max(0.0) / (days * 24.0)).min(1.0) } else { 0.0 };
+        let lasts = (event.hours_left - away * 24.0).max(0.0);
+        let share = if days != 0.0 { (lasts / (days * 24.0)).min(1.0) } else { 0.0 };
         events += event.delta / 100.0 * (share - 1.0);
     }
     let bonus = e.bonus + events;
@@ -135,8 +213,9 @@ pub fn career_bonus(e: &RulesEmployee, rate: f64) -> f64 {
     }
     let mut extra = 0.0;
     let mut k = 0.0;
-    while k < days {
-        extra += room.min(k * rate);
+    while k < life {
+        let worked = if k < away { ((k + 1.0).min(life) - away).max(0.0) } else { 1.0 };
+        extra += room.min((k - e.missed_days) * rate) * worked;
         k += 1.0;
     }
     bonus + extra / days / 100.0
@@ -432,6 +511,12 @@ fn situation_of(p: &Peer) -> Rc<Situation> {
 fn is_active(p: &Peer, day: f64) -> bool {
     p.model.as_ref().is_none_or(|m| day < working_days(m))
 }
+/// The share of the day from `day` on that coworker `p` is back at work:
+/// while they are away, nothing a trait does for them earns anything. They
+/// count as a coworker all the same.
+fn presence(p: &Peer, day: f64) -> f64 {
+    p.model.as_ref().map_or(1.0, |m| (day + 1.0 - m.away_hours / 24.0).clamp(0.0, 1.0))
+}
 
 /// The ordinary pass: only Production counts.
 struct OrdinaryPass<'a> {
@@ -599,12 +684,14 @@ pub struct TraitResult {
     pub value: Option<f64>,
     pub outcomes: Vec<ArgumentOutcome>,
     pub wage_base: f64,
+    /// The part of the value the coworkers have of it.
+    pub team: f64,
     pub note: Note,
 }
 
 impl TraitResult {
     fn flat(value: Option<f64>, note: Note) -> TraitResult {
-        TraitResult { value, outcomes: Vec::new(), wage_base: 0.0, note }
+        TraitResult { value, outcomes: Vec::new(), wage_base: 0.0, team: 0.0, note }
     }
 }
 
@@ -647,11 +734,13 @@ struct PeerStretch {
     /// The coworkers a team happiness effect reaches.
     happiness_recipients: f64,
     /// Their output points an hour before bonuses, which a point of their
-    /// happiness raises by 1%.
+    /// happiness raises by 1%; those of someone away only for the part of
+    /// the day they are back (`presence`).
     happiness_points: f64,
     /// Rival's or Mentor's change to the roster's Production, settled with
-    /// the day's standing.
-    peer_production: Option<f64>,
+    /// the day's standing, each coworker's for the part of the day they
+    /// work, and the employee's own part of it.
+    peer_production: Option<(f64, f64)>,
 }
 
 /// The trait-value pass.
@@ -673,6 +762,9 @@ struct TraitValuePass<'a> {
     /// The output points the trait's own Production adds this hour, which
     /// its own happiness scales too.
     own_points: f64,
+    /// What the trait does for the coworkers this hour, which goes on while
+    /// the employee is away.
+    team: f64,
     paid: bool,
     paid_today: f64,
     male_coworkers: f64,
@@ -770,13 +862,15 @@ impl HourlyEffects for TraitValuePass<'_> {
                 .iter()
                 .filter(|p| is_active(p, self.day))
                 .map(|p| match &p.model {
-                    Some(m) => coworker_luck_finds(m, s, delta, self.held),
+                    Some(m) => presence(p, self.day) * coworker_luck_finds(m, s, delta, self.held),
                     None => unknown_coworker_luck_finds(s, delta),
                 })
                 .fold(0.0, |a, f| a + f),
             None => s.coworkers * unknown_coworker_luck_finds(s, delta),
         };
-        finds * self.context.toolbox_value
+        let value = finds * self.context.toolbox_value;
+        self.team += value;
+        value
     }
     fn wage(&mut self, factor: f64) -> f64 {
         -paid_points_per_hour(self.employee) * self.employee.wage_expectation * factor
@@ -786,10 +880,12 @@ impl HourlyEffects for TraitValuePass<'_> {
     }
     fn team_happiness(&mut self, delta: f64) -> f64 {
         let gain = self.gain(delta, self.situation.coworker_happiness) / 100.0;
-        match self.happiness_points {
+        let value = match self.happiness_points {
             Some(points) => points * self.sell_ratio * gain,
             None => self.happiness_recipients * self.coworker_base * gain,
-        }
+        };
+        self.team += value;
+        value
     }
     fn team_production(&mut self, delta: f64) -> f64 {
         let n = if self.situation.peers.is_some() {
@@ -799,7 +895,9 @@ impl HourlyEffects for TraitValuePass<'_> {
         } else {
             0.0
         };
-        n * delta / CFG.output_divisor * (1.0 + self.bonus) * self.sell_ratio
+        let value = n * delta / CFG.output_divisor * (1.0 + self.bonus) * self.sell_ratio;
+        self.team += value;
+        value
     }
     fn quick_study(&mut self) -> f64 {
         self.points_per_hour * (career_bonus(self.employee, 2.0) - self.bonus) * self.sell_ratio
@@ -865,6 +963,10 @@ fn peer_steps(e: &RulesEmployee, situation: &Situation, days: usize) -> Vec<usiz
     for p in situation.peers.iter().flat_map(|p| p.iter()) {
         let Some(m) = &p.model else { continue };
         retire.push(working_days(m));
+        // The day someone returns is a stretch of its own (`presence`).
+        if m.away_hours > 0.0 {
+            retire.extend([(m.away_hours / 24.0).floor(), (m.away_hours / 24.0).ceil()]);
+        }
         decades.push(m.age);
         decades.push(p.situation.as_ref().map_or(0.0, |x| x.tenure_days) + 1e-9);
         for q in p.situation.iter().flat_map(|x| x.peers.iter().flat_map(|q| q.iter())) {
@@ -927,7 +1029,8 @@ fn day_state(
         for (r, production) in productions.iter().enumerate() {
             if reached(r) {
                 happiness_recipients += 1.0;
-                happiness_points += production.max(1.0) / CFG.output_divisor;
+                happiness_points +=
+                    presence(active[r], day) * production.max(1.0) / CFG.output_divisor;
             }
         }
         let female_coworkers = active
@@ -966,7 +1069,10 @@ fn day_state(
             };
             let without = peer_production(&rows(false));
             let with = peer_production(&rows(true));
-            settled = Some(with.iter().zip(&without).fold(0.0, |v, (p, q)| v + p - q));
+            let works = std::iter::once(1.0).chain(active.iter().map(|p| presence(p, day)));
+            let all =
+                works.zip(with.iter().zip(&without)).fold(0.0, |v, (w, (p, q))| v + w * (p - q));
+            settled = Some((all, with[0] - without[0]));
             *situation = saved;
         }
         stretch.peers = Some(PeerStretch {
@@ -981,7 +1087,9 @@ fn day_state(
 }
 
 /// `traitValue`: the PP a trait adds over the working life; `held` prices
-/// having it now (Rehab is minus that).
+/// having it now (Rehab is minus that). While the employee is away, only
+/// what it does for the coworkers counts, and for a coworker who is away
+/// nothing until they are back.
 pub fn trait_value(
     code: &Code,
     e: &RulesEmployee,
@@ -1028,6 +1136,7 @@ pub fn trait_value(
     // Day by day over the whole days of the working life: a part day at
     // the end isn't counted.
     let n = working_days(e).floor() as usize;
+    let away = e.away_hours;
     let steps = peer_steps(e, &situation, n);
     let others = match &e.traits {
         Some(ts) => e.with_traits(ts.iter().filter(|h| !h.code.is(t)).cloned().collect()),
@@ -1068,6 +1177,7 @@ pub fn trait_value(
         happiness_recipients,
         happiness_points: None,
         own_points: 0.0,
+        team: 0.0,
         paid: crate::cfg::trait_production_paid() && !unpaid_production(t),
         paid_today: 0.0,
         male_coworkers,
@@ -1080,11 +1190,18 @@ pub fn trait_value(
         employed_days: 0.0,
     };
     let mut outcomes = Vec::with_capacity(arguments.len());
+    let mut reached = 0.0;
     for ArgumentChance { arg, probability } in arguments {
         let (mut total, mut wage_base) = (0.0, 0.0);
+        let mut team = 0.0;
         x.arg = arg.clone();
         x.luck = luck(arg.as_deref());
         for day_index in 0..n {
+            let day = day_index as f64;
+            // The hours of the day they work, and those hours' share of it.
+            let end = day * 24.0 + 24.0;
+            let start = (day * 24.0).max(away).min(end);
+            let present = (end - start) / 24.0;
             let stretch =
                 day_state(t, e, &others, &mut x.situation, day_index, &steps, &mut stretches);
             x.production_base = stretch.production_base;
@@ -1095,38 +1212,50 @@ pub fn trait_value(
                 if let Some(female) = peers.patch.female_coworkers {
                     x.male_coworkers = (peers.patch.coworkers - female).max(0.0);
                 }
-                if let Some(peer_production) = peers.peer_production {
-                    total +=
-                        peer_production / CFG.output_divisor * (1.0 + bonus) * sell_ratio * 24.0;
+                if let Some((all, own)) = peers.peer_production {
+                    team += (all - own) / CFG.output_divisor * (1.0 + bonus) * sell_ratio * 24.0;
+                    total += (all - own * (1.0 - present)) / CFG.output_divisor
+                        * (1.0 + bonus)
+                        * sell_ratio
+                        * 24.0;
                     continue;
                 }
             }
-            let day = day_index as f64;
             x.day = day;
             x.age = e.age + day;
             x.tenure_days = x.situation.tenure_days + day;
             x.employed_days = x.situation.employed_days + day;
-            // The held tool's part of the day: none once its hours run out.
+            // The held tool's part of the day: none once its hours run out,
+            // which wear only while they work.
             let tooled = if let Some(line) = &tool_line {
-                let (start, end) = (day * 24.0, day * 24.0 + 24.0);
-                line.iter().map(|x| (x.1.min(end) - x.0.max(start)).max(0.0)).sum::<f64>().min(24.0)
-                    / 24.0
+                let held = line.iter().map(|x| (x.1.min(end) - x.0.max(start)).max(0.0));
+                held.sum::<f64>().min(end - start) / 24.0
             } else if !holds_tool {
                 0.0
             } else {
-                tool_hours.map_or(1.0, |h| ((h - day * 24.0) / 24.0).clamp(0.0, 1.0))
+                tool_hours.map_or(present, |h| ((h + away - start) / 24.0).clamp(0.0, present))
             };
-            for (has_tool, share) in [(true, tooled), (false, 1.0 - tooled)] {
+            for (has_tool, share) in [(true, tooled), (false, present - tooled)] {
                 if share <= 0.0 {
                     continue;
                 }
                 x.situation.has_tool = has_tool;
                 x.paid_today = 0.0;
                 x.own_points = 0.0;
+                x.team = 0.0;
                 total += hourly(t, &mut x) * 24.0 * share;
+                team += x.team * 24.0 * share;
                 wage_base += x.paid_today * 24.0 * share;
             }
+            if present < 1.0 {
+                x.own_points = 0.0;
+                x.team = 0.0;
+                hourly(t, &mut x);
+                total += x.team * 24.0 * (1.0 - present);
+                team += x.team * 24.0 * (1.0 - present);
+            }
         }
+        reached += probability * team;
         outcomes.push(ArgumentOutcome { arg, probability, value: total, wage_base });
     }
     let value = outcomes.iter().fold(0.0, |a, o| a + o.probability * o.value);
@@ -1134,7 +1263,7 @@ pub fn trait_value(
     if outcomes.len() <= 1 {
         outcomes.clear();
     }
-    TraitResult { value: Some(value), outcomes, wage_base, note: Note::None }
+    TraitResult { value: Some(value), outcomes, wage_base, team: reached, note: Note::None }
 }
 
 fn is_negative(code: Option<&Code>) -> bool {
@@ -1619,10 +1748,23 @@ pub fn study_buddy<'a>(ctx: &'a Context, id: &str) -> Option<&'a crate::model::C
 
 // --- Card values ---
 
+/// A gained trait's value, and the coworkers' part of it
+/// (`TraitResult::team`).
+#[derive(Clone, Copy)]
+struct Gained {
+    value: Option<f64>,
+    team: f64,
+}
+impl Gained {
+    fn of(r: &TraitResult) -> Gained {
+        Gained { value: r.value, team: r.team }
+    }
+}
+
 /// A gained trait's value, kept in the memo.
 struct GainedValue {
     trait_id: Trait,
-    value: Option<f64>,
+    value: Gained,
 }
 
 /// A training's value at one depth, with later trainings counted or not
@@ -1631,7 +1773,7 @@ struct GainedValue {
 struct ValueAtDepth {
     depth: f64,
     future: bool,
-    value: f64,
+    value: Worth,
 }
 
 /// What an outcome leaves that its later hands are dealt by: the sum of
@@ -1676,16 +1818,16 @@ struct LaterGain {
     /// left for a Second Wind.
     spent: bool,
     /// What a later hand gains, at the rules' values (`LaterGain::value`).
-    value: Cell<Option<LaterValue>>,
+    value: Cell<Option<LaterWorth>>,
     /// The same for the last of them (`LaterGain::last`).
-    last: Cell<Option<LaterValue>>,
+    last: Cell<Option<LaterWorth>>,
 }
 
 impl LaterGain {
     /// What a later hand gains: the hand dealt from its pool, at its Luck,
     /// against the hand dealt now (`later_hand`).
     #[cfg(test)]
-    fn value(&self, e: &RulesEmployee, ctx: &Context, memo: &Memo) -> LaterValue {
+    fn value(&self, e: &RulesEmployee, ctx: &Context, memo: &Memo) -> LaterWorth {
         self.gains(e, ctx, memo, [true, false])[0]
     }
 
@@ -1697,7 +1839,7 @@ impl LaterGain {
         ctx: &Context,
         memo: &Memo,
         need: [bool; 2],
-    ) -> [LaterValue; 2] {
+    ) -> [LaterWorth; 2] {
         let cells = [&self.value, &self.last];
         let missing = [0, 1].map(|v| need[v] && cells[v].get().is_none());
         if missing.contains(&true) {
@@ -1737,9 +1879,9 @@ pub struct Memo {
     /// The pools those later hands are dealt from.
     later_pools: RefCell<Vec<LaterPool>>,
     /// A later hand's value now (`reroll_value` of `later_pool`).
-    later_hand: Cell<Option<LaterValue>>,
+    later_hand: Cell<Option<LaterWorth>>,
     /// The same for the last of them (`last_hand`).
-    last_hand: Cell<Option<LaterValue>>,
+    last_hand: Cell<Option<LaterWorth>>,
     /// A later hand's chances to take a Second Wind now, by its gain
     /// (`later_wind`).
     later_wind: std::cell::OnceCell<Rc<[Winds]>>,
@@ -1795,7 +1937,7 @@ struct SharedTrait {
     trait_id: Trait,
     employee: RulesEmployee,
     context: Context,
-    value: Option<f64>,
+    value: Gained,
 }
 
 thread_local! {
@@ -1828,8 +1970,8 @@ fn same_context(a: &Context, b: &Context) -> bool {
 }
 
 /// `trait_value` of gained trait `t`, from the shared values when kept.
-fn shared_trait_value(t: Trait, code: &Code, e: &RulesEmployee, ctx: &Context) -> Option<f64> {
-    let value = || trait_value(code, e, ctx, None, /* held */ false).value;
+fn shared_trait_value(t: Trait, code: &Code, e: &RulesEmployee, ctx: &Context) -> Gained {
+    let value = || Gained::of(&trait_value(code, e, ctx, None, /* held */ false));
     let Some(shared) = SHARED_TRAITS.with(|s| s.borrow().clone()) else { return value() };
     let employee = without_potential(e);
     let mut h = FastHasher::default();
@@ -1856,6 +1998,9 @@ fn shared_trait_value(t: Trait, code: &Code, e: &RulesEmployee, ctx: &Context) -
 }
 
 fn gained_trait(code: &Code, e: &RulesEmployee, ctx: &Context, memo: Option<&Memo>) -> Option<f64> {
+    gained(code, e, ctx, memo).value
+}
+fn gained(code: &Code, e: &RulesEmployee, ctx: &Context, memo: Option<&Memo>) -> Gained {
     let t = code.known();
     if let (Some(m), Some(t)) = (memo, t)
         && let Some(value) =
@@ -1865,7 +2010,7 @@ fn gained_trait(code: &Code, e: &RulesEmployee, ctx: &Context, memo: Option<&Mem
     }
     let value = match t {
         Some(t) => shared_trait_value(t, code, e, ctx),
-        None => trait_value(code, e, ctx, None, /* held */ false).value,
+        None => Gained::of(&trait_value(code, e, ctx, None, /* held */ false)),
     };
     if let (Some(m), Some(t)) = (memo, t) {
         m.gained_traits.borrow_mut().push(GainedValue { trait_id: t, value });
@@ -2234,7 +2379,7 @@ fn second_wind_after(
     // (`Later::spent`): the later Second Winds counted here are too few to
     // tell how much of the room the hands left would have taken. Each is
     // priced from the day it comes where the price can tell; otherwise
-    // it is today's hand, discounted to the working days left then.
+    // it is today's hand, discounted to the hours of work left then.
     let hands = later_hands_from(e, ctx, price, depth, memo, (&without, &with), (after, gain))?;
     Ok(added_trainings(
         &without,
@@ -2251,7 +2396,7 @@ fn second_wind_after(
 /// first (`added_trainings`), at `depth`: training k after the `after`
 /// already gone comes (k + after) / rate days on.
 /// Priced from that day where the price can tell (`Quote::dealt_on`);
-/// otherwise a later hand now, discounted to the working days left then.
+/// otherwise a later hand now, discounted to the hours of work left then.
 /// A hand priced from its day is dealt as the trainings after it allow: with
 /// the chance another follows it (`with`), from an employee with a training
 /// left, so it can hold Double down and Cram, though the employee has none
@@ -2269,7 +2414,6 @@ fn later_hands_from(
     (without, with): (&[Later], &[Later]),
     (after, gain): (f64, f64),
 ) -> Result<Vec<f64>, Stopped> {
-    let days = working_days(e);
     let own = (e.potential_left - after).max(0.0) + gain;
     let mut now = None;
     let mut hands = Vec::with_capacity(without.len().max(with.len()));
@@ -2292,11 +2436,12 @@ fn later_hands_from(
                 if follow > 0.0 {
                     let next =
                         RulesEmployee { potential_left: e.potential_left.max(1.0), ..e.clone() };
-                    hand += follow * later_training(&next, ctx, &then, depth, memo, false)?;
+                    hand += follow * later_training(&next, ctx, &then, depth, memo, false)?.value;
                 }
                 if follow < 1.0 {
                     let last = RulesEmployee { potential_left: 0.0, ..e.clone() };
-                    hand += (1.0 - follow) * later_training(&last, ctx, &then, depth, memo, false)?;
+                    hand += (1.0 - follow)
+                        * later_training(&last, ctx, &then, depth, memo, false)?.value;
                 }
                 hand
             }
@@ -2305,7 +2450,7 @@ fn later_hands_from(
                     Some(hand) => hand,
                     None => *now.insert(later_training(e, ctx, price, depth, memo, false)?),
                 };
-                hand * (days - at).max(0.0) / days
+                hand.on(e, at)
             }
         };
         hands.push(hand);
@@ -2321,15 +2466,27 @@ pub struct LaterValue {
     pub spent: f64,
 }
 
-impl LaterValue {
-    fn scaled(self, by: f64) -> LaterValue {
-        LaterValue { hand: self.hand * by, spent: self.spent * by }
+/// The same were the hand taken now, before the days it comes later take
+/// their part (`Worth`).
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct LaterWorth {
+    pub hand: Worth,
+    pub spent: Worth,
+}
+
+impl LaterWorth {
+    fn scaled(self, by: f64) -> LaterWorth {
+        LaterWorth { hand: self.hand.scaled(by), spent: self.spent.scaled(by) }
     }
-    fn plus(self, other: LaterValue) -> LaterValue {
-        LaterValue { hand: self.hand + other.hand, spent: self.spent + other.spent }
+    fn plus(self, other: LaterWorth) -> LaterWorth {
+        LaterWorth { hand: self.hand.plus(other.hand), spent: self.spent.plus(other.spent) }
     }
-    fn minus(self, other: LaterValue) -> LaterValue {
+    fn minus(self, other: LaterWorth) -> LaterWorth {
         self.plus(other.scaled(-1.0))
+    }
+    /// Both `at` days from now (`Worth::on`).
+    fn on(self, e: &RulesEmployee, at: f64) -> LaterValue {
+        LaterValue { hand: self.hand.on(e, at), spent: self.spent.on(e, at) }
     }
 }
 
@@ -2497,7 +2654,7 @@ fn later_training(
     depth: f64,
     memo: &Memo,
     boosted: bool,
-) -> Result<f64, Stopped> {
+) -> Result<Worth, Stopped> {
     let kept = if boosted { &memo.boosted } else { &memo.second_wind };
     if !price.is_given()
         && let Some(v) = kept
@@ -2515,7 +2672,7 @@ fn later_training(
     } else {
         e
     };
-    let v = outlook_quoted(e, ctx, price, depth - 1.0, memo)?.value;
+    let v = outlook_quoted(e, ctx, price, depth - 1.0, memo)?.worth();
     if !price.is_given() {
         kept.borrow_mut().push(ValueAtDepth { depth, future: ctx.future_training, value: v });
     }
@@ -2548,13 +2705,13 @@ fn dealt_hands(
     management: f64,
     spent: bool,
     need: [bool; 2],
-) -> [LaterValue; 2] {
+) -> [LaterWorth; 2] {
     let hand = reroll_values(pool, luck, management, false, need);
     let without = match spent.then(|| without_winds(e, pool)) {
         Some(Cow::Owned(pool)) => reroll_values(&pool, luck, management, false, need),
         _ => hand,
     };
-    [0, 1].map(|v| LaterValue { hand: hand[v], spent: without[v] })
+    [0, 1].map(|v| LaterWorth { hand: hand[v], spent: without[v] })
 }
 
 /// `cramCost`: the training Cram takes away, the last one left, less what
@@ -2567,7 +2724,7 @@ fn dealt_hands(
 /// it: the two differ by what one more training after a hand adds to it,
 /// which shrinks as more are left. Priced from the day of the last training
 /// where the price can tell (`Quote::dealt_on`); otherwise discounted to
-/// the working days left then. Valued at `depth`; at depth 0 its cards are
+/// the hours of work left then. Valued at `depth`; at depth 0 its cards are
 /// valued with no trainings after them.
 pub fn cram_cost<E>(
     e: &RulesEmployee,
@@ -2598,11 +2755,8 @@ fn cram_cost_quoted(
     };
     let until = e.potential_left / e.trainings_per_day;
     let hand = match price.dealt_on(until) {
-        Some(then) => later_training(dealt, ctx, &then, depth, dealt_memo, false)?,
-        None => {
-            later_training(dealt, ctx, price, depth, dealt_memo, false)? * (days - until).max(0.0)
-                / days
-        }
+        Some(then) => later_training(dealt, ctx, &then, depth, dealt_memo, false)?.value,
+        None => later_training(dealt, ctx, price, depth, dealt_memo, false)?.on(e, until),
     };
     Ok((hand - energy_on(&ctx.energy, until)).max(0.0))
 }
@@ -2617,7 +2771,7 @@ fn cram_cost_quoted(
 /// Rare row the cap left short of a hand deals none. Both are the rules'
 /// own later hand of the employee the Cram leaves, as dealt and without
 /// Second Winds (`later_hands_now`), the last hand's where no training
-/// follows it (`last_share`), discounted to the working days left on the
+/// follows it (`last_share`), discounted to the hours of work left on the
 /// hand's day. Nothing where the Cram leaves no training, or the room it
 /// leaves still holds no Second Wind. The same for every stat's Cram, and
 /// cheap once the employee it leaves has their later hands priced.
@@ -2626,8 +2780,8 @@ pub fn cram_room(e: &RulesEmployee, ctx: &Context, depth: f64, memo: &Memo) -> f
         return 0.0;
     }
     let (after, after_memo) = crammed(e, memo);
-    let (room, days) = (wind_room(&after), working_days(&after));
-    if room < least_wind() || days == 0.0 {
+    let room = wind_room(&after);
+    if room < least_wind() || working_days(&after) == 0.0 {
         return 0.0;
     }
     let winds = later_wind(&after, ctx, after_memo);
@@ -2635,21 +2789,21 @@ pub fn cram_room(e: &RulesEmployee, ctx: &Context, depth: f64, memo: &Memo) -> f
     let opened = CFG.cards.cram_potential_cost;
     let without = trainings_taken(left, room - opened, most, &winds);
     let with = trainings_taken(left, room, most, &winds);
-    let [later, last] = later_hands_now(&after, ctx, after_memo, [true, true]);
+    let [hand, last] = later_hands_now(&after, ctx, after_memo, [true, true]);
     added_trainings(
         &without,
         &with,
         |k| {
             let follow = 1.0 - last_share(&with, k as usize - 1);
             let at = k / after.trainings_per_day;
-            later.scaled(follow).plus(last.scaled(1.0 - follow)).scaled((days - at).max(0.0) / days)
+            hand.scaled(follow).plus(last.scaled(1.0 - follow)).on(&after, at)
         },
         |k| energy_on(&ctx.energy, k / after.trainings_per_day),
     )
 }
 
 /// `doubleDownValue`: the next hand dealt without commons, against an
-/// ordinary one, discounted to the working days left when it comes.
+/// ordinary one, discounted to the hours of work left when it comes.
 pub fn double_down_value<E>(
     e: &RulesEmployee,
     ctx: &Context,
@@ -2680,7 +2834,7 @@ fn double_down_quoted(
     // is priced once the hand's own training is gone, from now, so it is
     // put on the same footing.
     let until = 1.0 / e.trainings_per_day;
-    let scale = (days - until).max(0.0) / days;
+    let scale = share_left(e, until);
     if scale == 0.0 {
         return Ok(0.0);
     }
@@ -2694,7 +2848,7 @@ fn double_down_quoted(
     let hands = if price.is_given() { &given } else { price };
     let boosted = later_training(e, ctx, hands, depth, memo, true)?;
     let ordinary = later_training(e, ctx, hands, depth, memo, false)?;
-    Ok((boosted - ordinary) * scale)
+    Ok(boosted.minus(ordinary).on(e, until))
 }
 
 /// A Second Wind in the next hand, as Double down's hands value their
@@ -2708,8 +2862,7 @@ fn next_hand_wind(
     price: &Quote,
     memo: &Memo,
 ) -> Result<f64, Stopped> {
-    let days = working_days(e);
-    let scale = (days - 1.0 / e.trainings_per_day).max(0.0) / days;
+    let scale = share_left(e, 1.0 / e.trainings_per_day);
     if scale <= 0.0 {
         return Ok(0.0);
     }
@@ -2763,7 +2916,10 @@ fn new_card_value(
         // The days it adds come after the trainings left.
         Kind::HealthKick => {
             let end = path_end(e, ctx, memo);
-            hourly_profit(end.as_ref().map_or(e, |end| &end.employee), ctx) * 24.0 * c.delta
+            let profit = hourly_profit(end.as_ref().map_or(e, |end| &end.employee), ctx);
+            // Someone away past their last day misses some of these too.
+            let missed = (e.away_hours - working_days(e) * 24.0).clamp(0.0, 24.0 * c.delta);
+            profit * 24.0 * c.delta - profit * missed
         }
         Kind::Retrain => drill(c.into, c.delta) + drill(c.stat, -c.delta),
         // A trait this tool can't price counts as 0, as on a Wild Card.
@@ -2844,7 +3000,7 @@ fn same_codes(a: &[Code], b: &[Code]) -> bool {
 /// they deal, less the trainings that take one (`later_trainings`): a
 /// rarer hand deals one more often, and each hand that adds is worth a
 /// later hand less its energy. Each later hand is discounted to the
-/// working days left when it comes. Where the cap leaves no room for a
+/// hours of work left when it comes. Where the cap leaves no room for a
 /// Second Wind, a later hand is dealt from the pool without them
 /// (`Later::spent`): a trait whose Rehab keeps the Rare pool a hand's
 /// worth of cards is worth those hands once it is gone. With `stays`, the
@@ -2862,7 +3018,6 @@ pub fn later_hands_value(
     }
     let held = e.traits();
     let traits = traits.filter(|t| !same_codes(&codes_of(t), &codes_of(held)));
-    let days = working_days(e);
     let later = later_hand_gain(e, delta, traits, ctx, memo);
     let now = later_trainings(e, ctx, memo);
     let (before, after) = (valued_trainings(e, ctx, memo), &later.taken);
@@ -2887,15 +3042,16 @@ pub fn later_hands_value(
         Some(s) => (s.hands(e, ctx, memo, need), s.gains(e, &later, ctx, memo, need)),
         None => (later_hands_now(e, ctx, memo, need), later.gains(e, ctx, memo, need)),
     };
-    let dealt = |t: &[Later], k: usize, follows: LaterValue, last: LaterValue| {
+    let dealt = |t: &[Later], k: usize, follows: LaterWorth, last: LaterWorth| {
         let share = last_share(t, k);
         follows.scaled(1.0 - share).plus(last.scaled(share))
     };
-    let discount = |k: f64| (days - k / e.trainings_per_day).max(0.0) / days;
+    let day = |k: f64| k / e.trainings_per_day;
     let mut total = 0.0;
     for (k, later) in now.iter().enumerate() {
         let gain = dealt(&now, k, gain, last_gain);
-        total += (later.open() * gain.hand + later.spent * gain.spent) * discount((k + 1) as f64);
+        let gain = gain.on(e, day((k + 1) as f64));
+        total += later.open() * gain.hand + later.spent * gain.spent;
     }
     if *after != before {
         // The hands it adds or takes away, each a later hand after it,
@@ -2904,8 +3060,8 @@ pub fn later_hands_value(
         total += added_trainings(
             &before,
             after,
-            |k| dealt(longer, k as usize - 1, hand, last).scaled(discount(k)),
-            |k| energy_on(&ctx.energy, k / e.trainings_per_day),
+            |k| dealt(longer, k as usize - 1, hand, last).on(e, day(k)),
+            |k| energy_on(&ctx.energy, day(k)),
         );
     }
     total
@@ -3017,15 +3173,15 @@ fn hand_gains(
     later: &Pool,
     luck: f64,
     management: f64,
-    now: [LaterValue; 2],
+    now: [LaterWorth; 2],
     spent: bool,
     need: [bool; 2],
-) -> [LaterValue; 2] {
+) -> [LaterWorth; 2] {
     let dealt = dealt_hands(e, later, luck, management, spent, need);
     [0, 1].map(|v| match spent {
         false => {
-            let gain = dealt[v].hand - now[v].hand;
-            LaterValue { hand: gain, spent: gain }
+            let gain = dealt[v].hand.minus(now[v].hand);
+            LaterWorth { hand: gain, spent: gain }
         }
         true => dealt[v].minus(now[v]),
     })
@@ -3040,7 +3196,7 @@ fn hand_gains(
 pub struct Stays {
     cards: Vec<(Card, f64)>,
     /// The later hand now, and the last one (`last_hand`).
-    hand: [Cell<Option<LaterValue>>; 2],
+    hand: [Cell<Option<LaterWorth>>; 2],
     /// The pool now with the path cards at their given value.
     pool: std::cell::OnceCell<Pool>,
     /// Each outcome's pool with them, and what a later hand and the last
@@ -3052,7 +3208,7 @@ pub struct Stays {
 struct StayGain {
     later: Rc<LaterGain>,
     pool: Rc<Pool>,
-    gain: [Option<LaterValue>; 2],
+    gain: [Option<LaterWorth>; 2],
 }
 
 impl Stays {
@@ -3090,7 +3246,7 @@ impl Stays {
         ctx: &Context,
         memo: &Memo,
         need: [bool; 2],
-    ) -> [LaterValue; 2] {
+    ) -> [LaterWorth; 2] {
         let missing = [0, 1].map(|v| need[v] && self.hand[v].get().is_none());
         if missing.contains(&true) {
             let pool = self.pool.get_or_init(|| self.valued(&later_pool(e, ctx, memo), 1.0));
@@ -3113,7 +3269,7 @@ impl Stays {
         ctx: &Context,
         memo: &Memo,
         need: [bool; 2],
-    ) -> [LaterValue; 2] {
+    ) -> [LaterWorth; 2] {
         let at = self.gains.borrow().iter().position(|g| g.later.key.is(&later.key));
         let at = at.unwrap_or_else(|| {
             let scale = long_shot_chance_at(later.luck) / long_shot_chance_at(training_luck(e));
@@ -3157,7 +3313,7 @@ pub fn later_path_cards(e: &RulesEmployee, ctx: &Context, memo: &Memo) -> Vec<Ca
 /// A later hand's value now: the best card of a hand dealt from
 /// `later_pool`, with Reroll; and the same once the cap leaves no room for
 /// a Second Wind.
-fn later_hand(e: &RulesEmployee, ctx: &Context, memo: &Memo) -> LaterValue {
+fn later_hand(e: &RulesEmployee, ctx: &Context, memo: &Memo) -> LaterWorth {
     later_hands_now(e, ctx, memo, [true, false])[0]
 }
 
@@ -3169,7 +3325,7 @@ fn later_hands_now(
     ctx: &Context,
     memo: &Memo,
     need: [bool; 2],
-) -> [LaterValue; 2] {
+) -> [LaterWorth; 2] {
     let cells = [&memo.later_hand, &memo.last_hand];
     let missing = [0, 1].map(|v| need[v] && cells[v].get().is_none());
     if missing.contains(&true) {
@@ -3299,13 +3455,12 @@ fn wind_of(
     ctx: &Context,
     pool: &Pool,
     luck: f64,
-    hand: f64,
+    hand: Worth,
     memo: &Memo,
     held: &[Held],
 ) -> Vec<Winds> {
-    let days = working_days(e);
     let count = most_trainings(e).min(trainings_left(e) + wind_room(e));
-    if wind_room(e) <= 0.0 || days <= 0.0 || count < 1.0 {
+    if wind_room(e) <= 0.0 || hours_left(e) <= 0.0 || count < 1.0 {
         return Vec::new();
     }
     let mut valued = pool.clone();
@@ -3317,11 +3472,11 @@ fn wind_of(
     if !any {
         return Vec::new();
     }
-    let dealt = reroll_value(&valued, luck, ctx.management, false);
+    let dealt = reroll_worth(&valued, luck, ctx.management, false);
     for c in valued.0.iter_mut().flatten().filter(|c| c.card.kind == Kind::SecondWind) {
         c.value = wind_value(e, ctx, c.card.gain, dealt);
     }
-    valued.0[1].push(PoolCard { card: Card::new(Kind::Reroll), value: dealt });
+    valued.0[1].push(PoolCard::worth(Card::new(Kind::Reroll), dealt));
     let odds = hand_odds(luck, ctx.management, false);
     // A bad trait changes the hands only where the Rare ones hold no Rehab
     // yet: another is in the same group.
@@ -3334,8 +3489,13 @@ fn wind_of(
         Some(_) => wild_card_risk(&codes_of(held), ctx.situation.gender.as_deref()).unwrap_or(0.0),
         None => 0.0,
     };
-    let picks =
-        WindPicks { days, rate: rate_of(e), count: count as usize, risk, bad: rehab.is_some() };
+    let picks = WindPicks {
+        employee: e,
+        rate: rate_of(e),
+        count: count as usize,
+        risk,
+        bad: rehab.is_some(),
+    };
     let mut rows: [Option<Vec<Picked>>; 5] = Default::default();
     for (r, row) in rows.iter_mut().enumerate() {
         if odds[r] > 0.0 && valued.0[r].len() as f64 >= CFG.hand_size {
@@ -3380,8 +3540,8 @@ struct Picked {
 }
 
 /// The later trainings `wind_of` counts, and how it weighs their cards.
-struct WindPicks {
-    days: f64,
+struct WindPicks<'a> {
+    employee: &'a RulesEmployee,
     rate: f64,
     count: usize,
     /// The share of a Wild Card's traits that are bad.
@@ -3390,29 +3550,35 @@ struct WindPicks {
     bad: bool,
 }
 
-impl WindPicks {
+impl WindPicks<'_> {
     fn of(&self, cards: &[PoolCard]) -> Vec<Picked> {
         let k = CFG.hand_size;
         let groups = HandGroups::of(cards);
         let base: Vec<f64> = cards.iter().map(|c| c.value).collect();
-        // Without a Second Wind, the cards weigh the same at every training.
-        let winds = cards.iter().any(|c| c.card.kind == Kind::SecondWind && c.value > 0.0);
+        // The cards weigh the same at every training without a Second Wind
+        // or one with a part set apart.
+        let wind = |c: &PoolCard| c.card.kind == Kind::SecondWind && c.value > 0.0;
+        let apart = |c: &PoolCard| c.card.kind != Kind::Reroll && !c.apart.is_none();
+        let moves = cards.iter().any(|c| wind(c) || apart(c));
         let mut picked: Vec<Picked> = Vec::with_capacity(self.count);
         for t in 1..=self.count {
-            if !winds && let Some(first) = picked.first() {
+            if !moves && let Some(first) = picked.first() {
                 picked.push(first.clone());
                 continue;
             }
-            let scale = self.days / (self.days - t as f64 / self.rate);
+            let at = t as f64 / self.rate;
+            let scale = 1.0 / share_left(self.employee, at);
             let mut values = base.clone();
             for (v, c) in values.iter_mut().zip(cards) {
-                if c.card.kind == Kind::SecondWind && *v > 0.0 {
+                if wind(c) {
                     *v *= scale;
+                } else if !c.apart.is_none() && scale.is_finite() {
+                    *v = Worth { value: *v, apart: c.apart }.on(self.employee, at) * scale;
                 }
             }
             let mut p = Picked::default();
             for (i, c) in cards.iter().enumerate() {
-                let wind = c.card.kind == Kind::SecondWind && c.value > 0.0;
+                let wind = wind(c);
                 let risk = match c.card.kind {
                     Kind::CutCorners if self.bad => 1.0,
                     Kind::WildCard if self.bad => self.risk,
@@ -3485,22 +3651,18 @@ fn rehab_card(e: &RulesEmployee, ctx: &Context, pool: &Pool, memo: &Memo) -> Opt
         .filter(|c| c.card.kind == Kind::CutCorners)
         .max_by(|a, b| a.value.total_cmp(&b.value))?;
     let code = cut.card.code.clone()?;
-    let value = -null_as_zero(gained_trait(&code, e, ctx, Some(memo)));
-    Some(PoolCard { card: Card::with_code(Kind::Rehab, code), value })
+    let lost = gained(&code, e, ctx, Some(memo));
+    Some(PoolCard::without(code, lost, e))
 }
 
 /// A Second Wind dealt in a later hand, as `second_wind_value` prices one
 /// at a training's `hand`: its trainings after the ones left.
-fn wind_value(e: &RulesEmployee, ctx: &Context, gain: f64, hand: f64) -> f64 {
-    let days = working_days(e);
-    if days <= 0.0 {
-        return 0.0;
-    }
+fn wind_value(e: &RulesEmployee, ctx: &Context, gain: f64, hand: Worth) -> f64 {
     let mut total = 0.0;
     let mut j = 1.0;
     while j <= gain {
         let until = (e.potential_left + j) / e.trainings_per_day;
-        total += (hand * (days - until).max(0.0) / days - energy_on(&ctx.energy, until)).max(0.0);
+        total += (hand.on(e, until) - energy_on(&ctx.energy, until)).max(0.0);
         j += 1.0;
     }
     total
@@ -3587,6 +3749,7 @@ fn after_pool(
         later.0[1].retain(|c| c.card.kind != Kind::Reroll);
         for c in later.0.iter_mut().flatten().filter(|c| c.card.kind == Kind::HealthKick) {
             c.value += kick_gains(&next, &c.card, &gained, &no_future);
+            c.apart.whole = c.value;
         }
         let scale = long_shot_chance_at(after) / long_shot_chance_at(training_luck(e));
         for (cards, before) in later.0.iter_mut().zip(now.0.iter()) {
@@ -3655,12 +3818,12 @@ fn find_from<'a>(list: &[&'a PoolCard], c: &Card, at: &Cell<usize>) -> Option<&'
 fn with_bad_traits(
     e: &RulesEmployee,
     base: &Pool,
-    gained: &[&Held],
+    gained_now: &[&Held],
     ctx: &Context,
     memo: &Memo,
 ) -> Pool {
     let ruled_out = |t: &Code| {
-        gained.iter().any(|g| g.code == *t || t.known().is_some_and(|t| conflicts(&g.code, t)))
+        gained_now.iter().any(|g| g.code == *t || t.known().is_some_and(|t| conflicts(&g.code, t)))
     };
     let mut pool = base.clone();
     for cards in pool.0.iter_mut() {
@@ -3670,27 +3833,27 @@ fn with_bad_traits(
             _ => true,
         });
     }
-    let cost = |code: &Code| null_as_zero(gained_trait(code, e, ctx, Some(memo)));
-    let mut added = 0.0;
-    for g in gained {
-        let value = -cost(&g.code);
-        added += value;
-        pool.0[2].push(PoolCard { card: Card::with_code(Kind::Rehab, g.code.clone()), value });
+    let mut added = Worth::default();
+    for g in gained_now {
+        let lost = gained(&g.code, e, ctx, Some(memo));
+        let rehab = PoolCard::without(g.code.clone(), lost, e);
+        added = added.plus(rehab.taken());
+        pool.0[2].push(rehab);
     }
     let held: Vec<&Held> = e.traits().iter().filter(|h| is_negative(Some(&h.code))).collect();
-    if held.len() + gained.len() >= 2 {
+    if held.len() + gained_now.len() >= 2 {
         match pool.0[4].iter_mut().find(|c| c.card.kind == Kind::RehabAll) {
-            Some(all) => all.value += added,
+            Some(all) => {
+                all.value += added.value;
+                all.apart = all.apart.plus(added.apart);
+            }
             None => {
-                let now: f64 = held
-                    .iter()
-                    .map(|h| {
-                        -trait_value(&h.code, e, ctx, h.arg.clone(), /* held */ true)
-                            .value
-                            .unwrap_or(0.0)
-                    })
-                    .sum();
-                pool.0[4].push(PoolCard { card: Card::new(Kind::RehabAll), value: now + added });
+                for h in held {
+                    let lost = trait_value(&h.code, e, ctx, h.arg.clone(), /* held */ true);
+                    let rehab = PoolCard::without(h.code.clone(), Gained::of(&lost), e);
+                    added = added.plus(rehab.taken());
+                }
+                pool.0[4].push(PoolCard::worth(Card::new(Kind::RehabAll), added));
             }
         }
     }
@@ -3707,20 +3870,20 @@ fn combined_pool(now: &Pool, singles: &[Rc<Pool>]) -> Pool {
     for (r, cards) in now.0.iter().enumerate() {
         let mut at = vec![0; singles.len()];
         for c in cards {
-            let mut value = c.value;
+            let mut worth = c.taken();
             let mut kept = true;
             for (i, single) in singles.iter().enumerate() {
                 let rest = &single.0[r][at[i]..];
                 match rest.iter().position(|x| x.card == c.card) {
                     Some(k) => {
-                        value += rest[k].value - c.value;
+                        worth = worth.plus(rest[k].taken().minus(c.taken()));
                         at[i] += k + 1;
                     }
                     None => kept = false,
                 }
             }
             if kept {
-                pool.0[r].push(PoolCard { card: c.card.clone(), value });
+                pool.0[r].push(PoolCard::worth(c.card.clone(), worth));
             }
         }
     }
@@ -3773,7 +3936,7 @@ pub struct PathStep {
     /// at the rules' values: a hand whose Negotiation or Long contract a
     /// card taken before it blocks takes its next best card, and the path
     /// counts only the stats that card changes (`blocked_value`).
-    pub replaced: f64,
+    pub replaced: Worth,
     /// Only where a trait compares Production (`production_compared`): the
     /// chance a later training's best card raises Production by 1, 2, 3
     /// and 4 points or more.
@@ -3837,10 +4000,13 @@ struct HandGroups {
 
 impl HandGroups {
     fn of(cards: &[PoolCard]) -> HandGroups {
+        HandGroups::keyed(cards.iter().map(|c| hand_group(&c.card)))
+    }
+
+    fn keyed(groups: impl ExactSizeIterator<Item = u32>) -> HandGroups {
         let mut keys: Vec<u32> = Vec::new();
-        let mut of = Vec::with_capacity(cards.len());
-        for c in cards {
-            let key = hand_group(&c.card);
+        let mut of = Vec::with_capacity(groups.len());
+        for key in groups {
             of.push(match keys.iter().position(|&x| x == key) {
                 Some(g) => g,
                 None => {
@@ -3934,7 +4100,7 @@ pub fn path_step(e: &RulesEmployee, ctx: &Context, memo: &Memo) -> PathStep {
         }
         let without = taken_stats(e, ctx, &floored, luck);
         step.floored = without.stats;
-        step.replaced = without.off_path - taken.off_path;
+        step.replaced = without.off_path.minus(taken.off_path);
     }
     if production_compared(e, ctx) {
         (step.rises, step.held) = held_steps(e, ctx, &pool, luck);
@@ -4005,15 +4171,15 @@ struct Taken {
     drop: f64,
     /// What its best cards that change no stat are worth: the path counts
     /// nothing of them.
-    off_path: f64,
+    off_path: Worth,
 }
 
 /// The stat changes a hand dealt from `pool` adds on average, its best card
 /// taken, and the base expectation its Negotiation or Long contract lowers.
 fn taken_stats(e: &RulesEmployee, ctx: &Context, pool: &Pool, luck: f64) -> Taken {
-    let mut taken = Taken { stats: PathStats::default(), drop: 0.0, off_path: 0.0 };
+    let mut taken = Taken { stats: PathStats::default(), drop: 0.0, off_path: Worth::default() };
     for (r, i, p) in taken_chances(pool, luck, ctx.management) {
-        let PoolCard { card, value } = &pool.0[r][i];
+        let PoolCard { card, .. } = &pool.0[r][i];
         let lowers = lowers_expectation(card.kind);
         let mut change = PathStats::default();
         for o in card_outcomes(e, card, ctx) {
@@ -4029,7 +4195,7 @@ fn taken_stats(e: &RulesEmployee, ctx: &Context, pool: &Pool, luck: f64) -> Take
         taken.stats.responsibility += p * change.responsibility;
         taken.stats.wage_expectation += p * change.wage_expectation;
         if !lowers && change == PathStats::default() {
-            taken.off_path += p * value;
+            taken.off_path = taken.off_path.plus(pool.0[r][i].taken().scaled(p));
         }
     }
     taken
@@ -4157,8 +4323,7 @@ pub fn blocked_value(
     before: f64,
     after: f64,
 ) -> f64 {
-    let days = working_days(e);
-    if step.replaced == 0.0 || step.drop <= 0.0 || days <= 0.0 {
+    if step.replaced == Worth::default() || step.drop <= 0.0 {
         return 0.0;
     }
     let lowering = |room: f64| count.min(room.max(0.0) / step.drop);
@@ -4168,10 +4333,10 @@ pub fn blocked_value(
     let mut k = from.floor();
     while k < to {
         let share = (to.min(k + 1.0) - from.max(k)).max(0.0);
-        total += share * (days - (k + 1.0) / rate).max(0.0) / days;
+        total += share * step.replaced.on(e, (k + 1.0) / rate);
         k += 1.0;
     }
-    total * step.replaced
+    total
 }
 
 /// The trainings left, as whole trainings.
@@ -4187,31 +4352,35 @@ pub fn rate_of(e: &RulesEmployee) -> f64 {
 /// The share of the trainings left taken, on average over day `day` (from
 /// 0) of the working days: training k comes k / rate days on, as
 /// `future_luck_value` has it, `hands` the chance it takes a card
-/// (`later_hands`).
-pub fn path_share(hands: &[f64], rate: f64, day: f64) -> f64 {
+/// (`later_hands`). On the day of a return, `away` days from now, over the
+/// part of it worked: the trainings taken before the return count whole.
+pub fn path_share(hands: &[f64], rate: f64, day: f64, away: f64) -> f64 {
     let count: f64 = hands.iter().sum();
     if count <= 0.0 {
         return 0.0;
     }
+    let end = day + 1.0;
+    let start = if away < end { day.max(away) } else { day };
     let mut share = 0.0;
     for (k, chance) in hands.iter().enumerate() {
-        share += chance * (day + 1.0 - (k + 1) as f64 / rate).clamp(0.0, 1.0);
+        share += chance * ((end - (k + 1) as f64 / rate) / (end - start)).clamp(0.0, 1.0);
     }
     share / count
 }
 
 /// The share of the working days' value counted at the path's end: the
-/// trainings left's share taken, on average over the working days.
-fn path_weight(hands: &[f64], rate: f64, days: f64) -> f64 {
+/// trainings left's share taken, on average over the `days` left, the
+/// first `away` of which earn nothing.
+fn path_weight(hands: &[f64], rate: f64, days: f64, away: f64) -> f64 {
     let count: f64 = hands.iter().sum();
-    if count <= 0.0 || days <= 0.0 {
+    if count <= 0.0 || days <= away {
         return 0.0;
     }
     let mut total = 0.0;
     for (k, chance) in hands.iter().enumerate() {
-        total += chance * (days - (k + 1) as f64 / rate).max(0.0);
+        total += chance * (days - ((k + 1) as f64 / rate).max(away)).max(0.0);
     }
-    total / (count * days)
+    total / (count * (days - away))
 }
 
 /// `path_end`: the employee once the trainings left are taken, the later
@@ -4238,7 +4407,7 @@ pub fn path_end(e: &RulesEmployee, ctx: &Context, memo: &Memo) -> Option<Rc<Path
             if step == PathStep::default() {
                 return None;
             }
-            let weight = path_weight(&hands, rate_of(e), days);
+            let weight = path_weight(&hands, rate_of(e), days, away_days(e));
             if weight == 0.0 {
                 return None;
             }
@@ -4595,8 +4764,9 @@ pub fn crossing_spread(
     end: f64,
     shifts: &Shifts,
 ) -> f64 {
-    let days = working_days(e);
-    if step.rises == [0.0; 4] || days <= 0.0 {
+    let (days, away) = (working_days(e), away_days(e));
+    let worked = days - away;
+    if step.rises == [0.0; 4] || worked <= 0.0 {
         return 0.0;
     }
     // The comparisons change most where the employee meets a coworker:
@@ -4623,10 +4793,12 @@ pub fn crossing_spread(
     // Training k is taken on day (k + 1) / rate, as `path_weight` has it;
     // the chances after it count until the next.
     let rate = rate_of(e);
-    let day = |k: usize| ((k + 1) as f64 / rate).min(days);
-    let mut along = day(0) / days * shift(0);
+    // Counted in days of work: those away add nothing.
+    let day = |k: usize| ((k + 1) as f64 / rate).max(away).min(days) - away;
+    let mut along = day(0) / worked * shift(0);
     for (k, chances) in slots.iter().enumerate() {
-        let share = if k + 1 < slots.len() { day(k + 1) - day(k) } else { days - day(k) } / days;
+        let share =
+            if k + 1 < slots.len() { day(k + 1) - day(k) } else { worked - day(k) } / worked;
         if share <= 0.0 {
             continue;
         }
@@ -4636,7 +4808,7 @@ pub fn crossing_spread(
             }
         }
     }
-    let weight = path_weight(hands, rate, days);
+    let weight = path_weight(hands, rate, days, away);
     along - (1.0 - weight) * shift(0) - weight * at(end)
 }
 
@@ -5000,6 +5172,26 @@ pub fn model_only<T>(r: Result<T, Infallible>) -> T {
 pub struct PoolCard {
     pub card: Card,
     pub value: f64,
+    /// The parts of its value a later day takes from in their own way.
+    pub apart: Apart,
+}
+impl PoolCard {
+    fn new(card: Card, value: f64) -> PoolCard {
+        PoolCard::worth(card, Worth::worked(value))
+    }
+    fn worth(card: Card, Worth { value, apart }: Worth) -> PoolCard {
+        PoolCard { card, value, apart }
+    }
+    /// The Rehab that takes away `code`, worth losing what it is worth.
+    fn without(code: Code, lost: Gained, e: &RulesEmployee) -> PoolCard {
+        let team = if away_days(e) > 0.0 { -lost.team } else { 0.0 };
+        let worth = Worth { value: -null_as_zero(lost.value), apart: Apart { team, whole: 0.0 } };
+        PoolCard::worth(Card::with_code(Kind::Rehab, code), worth)
+    }
+    /// What it is worth taken now.
+    fn taken(&self) -> Worth {
+        Worth { value: self.value, apart: self.apart }
+    }
 }
 impl Serialize for PoolCard {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -5279,7 +5471,7 @@ fn pool_quoted(
                 card_value(e, &card, ctx, depth, memo)
             };
             if let Some(v) = v {
-                pool.0[rarity_index].push(PoolCard { card, value: v });
+                pool.0[rarity_index].push(PoolCard::new(card, v));
             }
         }
     }
@@ -5288,17 +5480,17 @@ fn pool_quoted(
     for h in &negatives {
         let card = Card::with_code(Kind::Rehab, h.code.clone());
         let v = value(&card)?;
-        pool.0[2].push(PoolCard { card, value: v });
+        pool.0[2].push(PoolCard::new(card, v));
     }
     if negatives.len() >= 2 {
         let card = Card::new(Kind::RehabAll);
         let v = value(&card)?;
-        pool.0[4].push(PoolCard { card, value: v });
+        pool.0[4].push(PoolCard::new(card, v));
     }
     let positives = eligible_traits(&codes, ctx.situation.gender.as_deref(), &[Polarity::Positive]);
     for &t in &positives {
         let v = gained_value(t)?;
-        pool.0[3].push(PoolCard { card: Card::with_code(Kind::Habit, Code::Known(t)), value: v });
+        pool.0[3].push(PoolCard::new(Card::with_code(Kind::Habit, Code::Known(t)), v));
     }
     for i in 0..positives.len() {
         for j in i + 1..positives.len() {
@@ -5314,13 +5506,13 @@ fn pool_quoted(
                 Some(v) if price.is_given() => v,
                 _ => gained_value(a)? + gained_value(b)?,
             };
-            pool.0[4].push(PoolCard { card, value: v });
+            pool.0[4].push(PoolCard::new(card, v));
         }
     }
     if !eligible_traits(&codes, ctx.situation.gender.as_deref(), &ALL_POLARITIES).is_empty() {
         let card = Card::new(Kind::WildCard);
         let v = value(&card)?;
-        pool.0[2].push(PoolCard { card, value: v });
+        pool.0[2].push(PoolCard::new(card, v));
     }
     for t in cut_corners_traits(&codes, ctx.situation.gender.as_deref()) {
         for stat in Stat::ALL {
@@ -5331,7 +5523,7 @@ fn pool_quoted(
                 ..Card::new(Kind::CutCorners)
             };
             let v = value(&card)?;
-            pool.0[1].push(PoolCard { card, value: v });
+            pool.0[1].push(PoolCard::new(card, v));
         }
     }
     for id in ctx.situation.coworker_ids.iter() {
@@ -5346,12 +5538,50 @@ fn pool_quoted(
                 continue;
             }
             let v = value(&card)?;
-            pool.0[1].push(PoolCard { card, value: v });
+            pool.0[1].push(PoolCard::new(card, v));
         }
     }
-    let reroll = reroll_value(&pool, training_luck(e), ctx.management, e.training_boost);
-    pool.0[1].push(PoolCard { card: Card::new(Kind::Reroll), value: reroll });
+    // A trait or a Study buddy does as much for the coworkers a day while
+    // the employee is away: only then does a later day take from that part
+    // otherwise.
+    let away = away_days(e) > 0.0;
+    for c in pool.0.iter_mut().flatten() {
+        if c.card.kind == Kind::HealthKick {
+            c.apart.whole = c.value;
+        } else if away {
+            c.apart.team = team_part(e, &c.card, ctx, memo);
+        }
+    }
+    let reroll = reroll_worth(&pool, training_luck(e), ctx.management, e.training_boost);
+    pool.0[1].push(PoolCard::worth(Card::new(Kind::Reroll), reroll));
     Ok(pool)
+}
+
+/// What a card does for the coworkers (`Apart::team`): the part of a trait
+/// that reaches them, and what a Study buddy learns.
+fn team_part(e: &RulesEmployee, c: &Card, ctx: &Context, memo: &Memo) -> f64 {
+    let gain = |code: &Code| gained(code, e, ctx, Some(memo)).team;
+    let held = |code: &Code| {
+        let held = e.traits().iter().find(|h| h.code == *code);
+        held.map_or(0.0, |h| trait_value(code, e, ctx, h.arg.clone(), /* held */ true).team)
+    };
+    match c.kind {
+        Kind::Habit | Kind::CutCorners => c.code.as_ref().map_or(0.0, gain),
+        Kind::HabitPair => c.codes.iter().flat_map(|cs| cs.iter()).map(gain).sum(),
+        Kind::Rehab => -c.code.as_ref().map_or(0.0, held),
+        Kind::RehabAll => {
+            let bad = e.traits().iter().filter(|h| is_negative(Some(&h.code)));
+            -bad.map(|h| held(&h.code)).sum::<f64>()
+        }
+        Kind::WildCard => {
+            let gender = ctx.situation.gender.as_deref();
+            let traits = eligible_traits(&codes_of(e.traits()), gender, &ALL_POLARITIES);
+            let all: f64 = traits.iter().map(|&t| gain(&Code::Known(t))).sum();
+            all / traits.len().max(1) as f64
+        }
+        Kind::StudyBuddy => study_buddy_share(c, ctx),
+        _ => 0.0,
+    }
 }
 
 /// `choose(n, k)`: the binomial coefficient.
@@ -5382,11 +5612,11 @@ pub fn hand_odds(luck: f64, management: f64, boosted: bool) -> [f64; 5] {
 /// Reroll's value: on each interval between Uncommon card values,
 /// E[new hand] = a + bR; hands holding Reroll take max(R, best of the rest).
 /// A boosted hand's Reroll deals a boosted hand.
-pub fn reroll_value(pool: &Pool, luck: f64, management: f64, boosted: bool) -> f64 {
+pub fn reroll_worth(pool: &Pool, luck: f64, management: f64, boosted: bool) -> Worth {
     reroll_values(pool, luck, management, boosted, [true, false])[0]
 }
 
-/// `reroll_value` of `pool` as dealt (`[0]`), and as the last hand (`[1]`):
+/// `reroll_worth` of `pool` as dealt (`[0]`), and as the last hand (`[1]`):
 /// without Cram and Double down, which the game deals only where a training
 /// follows. Each is worked out where `need` asks for it, 0 otherwise. Only
 /// Common hands deal the two, so the last hand's other rarities are the
@@ -5397,12 +5627,69 @@ pub fn reroll_values(
     management: f64,
     boosted: bool,
     need: [bool; 2],
+) -> [Worth; 2] {
+    let values = hand_values(pool, luck, management, boosted, need);
+    let odds = hand_odds(luck, management, boosted);
+    [0, 1].map(|i| {
+        let apart =
+            if need[i] { hand_apart(pool, &odds, values[i], i == 1) } else { Apart::default() };
+        Worth { value: values[i], apart }
+    })
+}
+
+/// The parts set apart of a hand's value `value` (`reroll_values`), a Reroll
+/// in it dealing another: each card's own at its chance to be the hand's
+/// best. With `last`, Cram and Double down are left out.
+fn hand_apart(pool: &Pool, odds: &[f64; 5], value: f64, last: bool) -> Apart {
+    if pool.0.iter().flatten().all(|c| c.apart.is_none()) {
+        return Apart::default();
+    }
+    let k = CFG.hand_size;
+    let dealt = |c: &&PoolCard| !last || !matches!(c.card.kind, Kind::Cram | Kind::DoubleDown);
+    let count = |r: usize| pool.0[r].iter().filter(dealt).count() + usize::from(r == 1);
+    let open: Vec<usize> = (0..5).filter(|&r| odds[r] > 0.0 && count(r) as f64 >= k).collect();
+    let norm = open.iter().fold(0.0, |s, &r| s + odds[r]);
+    let (mut apart, mut again) = (Apart::default(), 0.0);
+    for &r in &open {
+        let set_apart = pool.0[r].iter().any(|c| !c.apart.is_none());
+        if !set_apart && r != 1 {
+            continue;
+        }
+        let mut keys: Vec<u32> =
+            pool.0[r].iter().filter(dealt).map(|c| hand_group(&c.card)).collect();
+        let mut values: Vec<f64> = pool.0[r].iter().filter(dealt).map(|c| c.value).collect();
+        if r == 1 {
+            keys.push(Kind::Reroll as u32);
+            values.push(value);
+        }
+        let groups = HandGroups::keyed(keys.into_iter());
+        let chance = |i: usize| odds[r] / norm * groups.best_chance(&values, i, k);
+        for (i, c) in pool.0[r].iter().filter(dealt).enumerate() {
+            if !c.apart.is_none() {
+                apart = apart.plus(c.apart.scaled(chance(i)));
+            }
+        }
+        if r == 1 {
+            again = chance(values.len() - 1);
+        }
+    }
+    if again < 1.0 { apart.scaled(1.0 / (1.0 - again)) } else { apart }
+}
+
+/// `reroll_values`' values alone.
+fn hand_values(
+    pool: &Pool,
+    luck: f64,
+    management: f64,
+    boosted: bool,
+    need: [bool; 2],
 ) -> [f64; 2] {
     let cram = |c: &PoolCard| matches!(c.card.kind, Kind::Cram | Kind::DoubleDown);
     let mut out = [0.0; 2];
     let mut need = need;
     if need[1] && pool.0[1..].iter().flatten().any(cram) {
-        out[1] = reroll_value(&without_crams(pool), luck, management, boosted);
+        let only = [true, false];
+        out[1] = hand_values(&without_crams(pool), luck, management, boosted, only)[0];
         need[1] = false;
     }
     let hands = Hands {
@@ -5647,6 +5934,8 @@ pub struct RarityOutlook {
 }
 pub struct Outlook {
     pub value: f64,
+    /// The parts of the value a later day takes from in their own way.
+    pub apart: Apart,
     pub rarities: Vec<RarityOutlook>,
 }
 impl Serialize for RarityOutlook {
@@ -5659,10 +5948,17 @@ impl Serialize for RarityOutlook {
         m.end()
     }
 }
+impl Outlook {
+    pub fn worth(&self) -> Worth {
+        Worth { value: self.value, apart: self.apart }
+    }
+}
 impl Serialize for Outlook {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let mut m = s.serialize_struct("Outlook", 2)?;
+        let mut m = s.serialize_struct("Outlook", 4)?;
         m.serialize_field("value", &self.value)?;
+        m.serialize_field("team", &self.apart.team)?;
+        m.serialize_field("whole", &self.apart.whole)?;
         m.serialize_field("rarities", &self.rarities)?;
         m.end()
     }
@@ -5702,7 +5998,21 @@ fn outlook_quoted(
             value: expected_best(&pool.groups(r), CFG.hand_size),
         })
         .collect();
-    Ok(Outlook { value: rarities.iter().fold(0.0, |a, x| a + x.probability * x.value), rarities })
+    let mut apart = Apart::default();
+    for (&r, row) in open.iter().zip(&rarities) {
+        let cards = &pool.0[r];
+        if cards.iter().all(|c| c.apart.is_none()) {
+            continue;
+        }
+        let groups = HandGroups::of(cards);
+        let values: Vec<f64> = cards.iter().map(|c| c.value).collect();
+        for (i, c) in cards.iter().enumerate().filter(|(_, c)| !c.apart.is_none()) {
+            let chance = row.probability * groups.best_chance(&values, i, CFG.hand_size);
+            apart = apart.plus(c.apart.scaled(chance));
+        }
+    }
+    let value = rarities.iter().fold(0.0, |a, x| a + x.probability * x.value);
+    Ok(Outlook { value, apart, rarities })
 }
 
 fn expected_best_of_hand(vals: &[f64], k: usize) -> f64 {
@@ -5862,28 +6172,28 @@ pub fn hire_production(t: Trait, age: f64, situation: &Situation) -> f64 {
 }
 
 /// `potentialValue`: the trainings a potential holds, net of what the same
-/// energy earns elsewhere (`alternative`).
+/// energy earns elsewhere (`alternative`), each worth `training` were it
+/// taken now (the model's own next training when None).
 pub fn potential_value(
     e: &RulesEmployee,
     ctx: &Context,
     potential: f64,
     alternative: f64,
-    training_value: Option<f64>,
+    training: Option<Worth>,
     memo: &Memo,
 ) -> f64 {
     let days = working_days(e);
     if days == 0.0 || potential == 0.0 {
         return 0.0;
     }
-    let per_training = match training_value {
+    let per_training = match training {
         Some(v) => v,
-        None => model_only(training_outlook(e, ctx, &Price::Model, 1.0, memo)).value,
+        None => model_only(training_outlook(e, ctx, &Price::Model, 1.0, memo)).worth(),
     };
     let mut total = 0.0;
     let mut k = 0.0;
     while k < potential {
-        total += (per_training * (days - k / e.trainings_per_day).max(0.0) / days - alternative)
-            .max(0.0);
+        total += (per_training.on(e, k / e.trainings_per_day) - alternative).max(0.0);
         k += 1.0;
     }
     total
@@ -6560,6 +6870,179 @@ mod tests {
         close(value_of(Trait::Foreman, &e, &ctx), 0.09 * 24.0 * points);
     }
 
+    /// 10 days left, 8 Production at a bonus of 50% and no wage, back in
+    /// `away_hours`.
+    fn back_in(away_hours: f64) -> RulesEmployee {
+        RulesEmployee {
+            production: 8.0,
+            retire_in_days: Some(10.0),
+            wage_expectation: 0.0,
+            bonus: 0.5,
+            potential_left: 0.0,
+            away_hours,
+            ..RulesEmployee::default()
+        }
+    }
+
+    // 10 days left and away for 24 hours: 216 hours to earn in, not 240.
+    #[test]
+    fn a_card_counts_only_the_hours_worked() {
+        let point = Card::drill(Stat::Production, 1.0);
+        let value = |e: &RulesEmployee, c: &Card| {
+            card_value(e, c, &Context::default(), 1.0, &Memo::default()).unwrap()
+        };
+        for (away, hours) in [(0.0, 240.0), (6.0, 234.0), (24.0, 216.0), (239.0, 1.0)] {
+            close(value(&back_in(away), &point), 1.5 / 4.0 * hours);
+            close(value_of(Trait::OldFriends, &back_in(away), &Context::default()), 0.0);
+            // +20% of 2 points an hour, after 30 days in the company.
+            let long = Situation { tenure_days: 30.0, ..Situation::default() };
+            let ctx = Context { situation: Rc::new(long), ..Context::default() };
+            close(value_of(Trait::Veteran, &back_in(away), &ctx), 0.2 * 2.0 * hours);
+        }
+        // Away past their last day: nothing, and not less.
+        for away in [240.0, 300.0] {
+            assert_eq!(value(&back_in(away), &point), 0.0);
+            assert_eq!(value_of(Trait::Patriot, &back_in(away), &at_home()), 0.0);
+            assert_eq!(share_left(&back_in(away), 1.0), 0.0);
+        }
+        // A Health kick adds a day at 2 points an hour and +50%, of which
+        // someone away for 6 hours past their last day misses 6 hours.
+        let kick = Card { delta: 1.0, ..Card::new(Kind::HealthKick) };
+        for (away, hours) in [(0.0, 24.0), (24.0, 24.0), (246.0, 18.0), (270.0, 0.0)] {
+            close(value(&back_in(away), &kick), 3.0 * hours);
+        }
+    }
+    fn at_home() -> Context {
+        let situation = Situation { home_core: Some(true), ..Situation::default() };
+        Context { situation: Rc::new(situation), ..Context::default() }
+    }
+
+    // What a trait does for the coworkers goes on while its holder is away:
+    // Foreman whole, Comic without its own -1 Production, and Mentor's +2 to
+    // a weaker coworker without its own -1.
+    #[test]
+    fn a_trait_still_reaches_the_coworkers_while_its_holder_is_away() {
+        let ctx = |production: f64| Context {
+            situation: Rc::new(Situation {
+                coworkers: 1.0,
+                coworker_happiness: Some(50.0),
+                peers: Some(Rc::from([leaving(production, 20.0, None)])),
+                ..Situation::default()
+            }),
+            ..Context::default()
+        };
+        let points = 4.0 / 4.0;
+        for (away, hours) in [(0.0, 240.0), (24.0, 216.0), (30.0, 210.0), (300.0, 0.0)] {
+            let e = back_in(away);
+            close(value_of(Trait::Foreman, &e, &ctx(4.0)), 0.09 * points * 240.0);
+            let own = 1.5 / 4.0 * hours;
+            close(value_of(Trait::Comic, &e, &ctx(4.0)), 0.10 * points * 240.0 - own);
+            let bonus = 1.0 + career_bonus(&e, 1.0);
+            let mentor = (2.0 * 240.0 - hours) / 4.0 * bonus;
+            close(value_of(Trait::Mentor, &e, &ctx(4.0)), mentor);
+        }
+    }
+
+    // Nothing a trait does for a coworker counts while they are away: two at
+    // 4 Production, one back after 36 hours, so 240 and 204 hours of theirs.
+    #[test]
+    fn a_trait_does_nothing_for_a_coworker_who_is_away() {
+        let absent = |mut p: Peer| {
+            let model = p.model.as_deref().unwrap().clone();
+            p.model = Some(Rc::new(RulesEmployee { away_hours: 36.0, ..model }));
+            p
+        };
+        let ctx = |second: Peer| Context {
+            toolbox_value: 100.0,
+            situation: Rc::new(Situation {
+                coworkers: 2.0,
+                coworker_happiness: Some(50.0),
+                peers: Some(Rc::from([leaving(4.0, 20.0, None), second])),
+                ..Situation::default()
+            }),
+            ..Context::default()
+        };
+        let (e, there) = (back_in(0.0), leaving(4.0, 20.0, None));
+        let (all, less) = (ctx(there.clone()), ctx(absent(there)));
+        close(value_of(Trait::Foreman, &e, &less), 0.09 * (240.0 + 204.0));
+        let charm = value_of(Trait::LuckyCharm, &e, &less);
+        close(charm, value_of(Trait::LuckyCharm, &e, &all) * 444.0 / 480.0);
+        // Mentor: +2 for each of them, and its own -1 all along.
+        let bonus = 1.0 + career_bonus(&e, 1.0);
+        close(value_of(Trait::Mentor, &e, &less), (2.0 * 444.0 - 240.0) / 4.0 * bonus);
+        // They count as a coworker all along: Sociable's +25% for each.
+        close(value_of(Trait::Sociable, &e, &less), value_of(Trait::Sociable, &e, &all));
+    }
+
+    // An event counts for the hours worked while it lasts, a tool from its
+    // holder's return, and specialization for the days the absence leaves.
+    #[test]
+    fn the_average_bonus_is_over_the_hours_worked() {
+        let with = |away: f64, hours_left: f64| {
+            let events = Rc::new([crate::model::ProductionEvent { delta: 30.0, hours_left }]);
+            career_bonus(&RulesEmployee { events, ..back_in(away) }, 1.0)
+        };
+        // Today's 50% holds the event's 30.
+        close(with(0.0, 24.0), 0.20 + 0.30 * 24.0 / 240.0);
+        for hours in [1.0, 20.0, 24.0] {
+            close(with(24.0, hours), 0.20);
+        }
+        close(with(24.0, 78.0), 0.20 + 0.30 * 54.0 / 216.0);
+        // 18 points saved, 3 days left: +0, +1 and +2, the first day away.
+        let e = RulesEmployee { specialization: 18.0, retire_in_days: Some(3.0), ..back_in(24.0) };
+        close(career_bonus(&e, 1.0), 0.5 + 0.03 / 2.0);
+        // Back in the middle of the second: +1 for half a day, +2 for one.
+        close(
+            career_bonus(&RulesEmployee { away_hours: 36.0, ..e.clone() }, 1.0),
+            0.5 + 0.025 / 1.5,
+        );
+        // With a day of it missed: +0 and +1, or +0 and +2 at twice the rate.
+        let missed = RulesEmployee { away_hours: 36.0, missed_days: 1.0, ..e.clone() };
+        close(career_bonus(&missed, 1.0), 0.5 + 0.01 / 1.5);
+        close(career_bonus(&missed, 2.0), 0.5 + 0.02 / 1.5);
+        // Back after 12 hours with today's day still to come: +1, then the
+        // last 2 points of room.
+        let today = RulesEmployee { away_hours: 12.0, missed_days: -1.0, ..e };
+        close(career_bonus(&today, 1.0), 0.5 + (0.01 * 0.5 + 0.02 * 2.0) / 2.5);
+    }
+
+    // Handy's +40% on 2 points an hour while a tool with 48 hours left
+    // lasts: the same 48 hours, worked from the return, whether the tool's
+    // hours or the hours of the clock it is held over say so.
+    #[test]
+    fn a_held_tool_wears_from_the_return() {
+        let tooled = |situation: Situation| Context {
+            situation: Rc::new(Situation { has_tool: true, ..situation }),
+            ..Context::default()
+        };
+        for away in [0.0, 6.0, 24.0, 30.0] {
+            let e = back_in(away);
+            let hours = Situation { tool_hours: Some(48.0), ..Situation::default() };
+            close(value_of(Trait::Handy, &e, &tooled(hours)), 0.4 * 2.0 * 48.0);
+            let line = Rc::from([crate::model::ToolStretch(0.0, away + 48.0, 10.0)]);
+            let line = Situation { tool_line: Some(line), ..Situation::default() };
+            close(value_of(Trait::Handy, &e, &tooled(line)), 0.4 * 2.0 * 48.0);
+        }
+    }
+
+    // A hand dealt before the return is worth what one dealt now is; one
+    // after it, its share of the hours worked.
+    #[test]
+    fn a_later_hand_loses_only_hours_worked() {
+        for (away, at, share) in [
+            (0.0, 1.0, 9.0 / 10.0),
+            (24.0, 0.5, 1.0),
+            (24.0, 1.0, 1.0),
+            (24.0, 4.0, 6.0 / 9.0),
+            (36.0, 2.0, 8.0 / 8.5),
+            (24.0, 11.0, 0.0),
+        ] {
+            close(share_left(&back_in(away), at), share);
+        }
+        // Trainings on days 1 and 3 of the 9 worked days, from day 1.
+        close(path_weight(&[1.0, 0.0, 1.0], 1.0, 10.0, 1.0), (9.0 + 7.0) / 18.0);
+    }
+
     // Patriot adds 2 Production and 10 happiness, and happiness raises
     // every point of output, the 2 included. Held, both are in today's
     // figures, and the trait is worth the same.
@@ -6652,7 +7135,7 @@ mod tests {
         let step = PathStep { production: 1.0, rises: [0.0, 0.5, 0.0, 0.0], ..PathStep::default() };
         let end = path_employee(&e, &step, 1.0);
         close(end.production, 8.0);
-        let weight = path_weight(&[1.0], 1.0, working_days(&e));
+        let weight = path_weight(&[1.0], 1.0, working_days(&e), 0.0);
         assert!(weight > 0.9);
         let shifts = Shifts::default();
         let spread =
@@ -6674,7 +7157,7 @@ mod tests {
             &Shifts::default(),
         );
         let along = (1.0 / days) * 0.5 * passed + (days - 2.0) / days * 0.75 * passed;
-        let weight = path_weight(&[1.0, 1.0], 1.0, days);
+        let weight = path_weight(&[1.0, 1.0], 1.0, days, 0.0);
         close(spread, along - weight * production_shift(&e, &end, &ctx));
     }
 
@@ -7038,10 +7521,10 @@ mod tests {
     // them: the chances add up to 1 and weigh the values to its result.
     #[test]
     fn best_chances_weigh_to_the_expected_best() {
-        let card = |kind: Kind, value: f64| PoolCard { card: Card::new(kind), value };
+        let card = |kind: Kind, value: f64| PoolCard::new(Card::new(kind), value);
         let cards = [
-            PoolCard { card: Card::drill(Stat::Production, 1.0), value: 0.0 },
-            PoolCard { card: Card::drill(Stat::Luck, 1.0), value: 10.0 },
+            PoolCard::new(Card::drill(Stat::Production, 1.0), 0.0),
+            PoolCard::new(Card::drill(Stat::Luck, 1.0), 10.0),
             card(Kind::Negotiation, 5.0),
             card(Kind::HealthKick, 6.0),
         ];
@@ -7068,11 +7551,23 @@ mod tests {
             (&[1.0; 12][..], 1.0, 8.0),
             (&[1.0, 0.9, 0.5, 0.2][..], 1.0, 9.0),
         ] {
-            let shares: f64 = (0..days as usize).map(|d| path_share(hands, rate, d as f64)).sum();
-            close(shares, path_weight(hands, rate, days) * days);
+            // Over the days worked, of the day of a return the part worked.
+            for away in [0.0, 0.25, 1.0, 1.5, 2.75] {
+                let worked = |d: f64| (d + 1.0 - away).clamp(0.0, 1.0);
+                let shares: f64 = (0..days as usize)
+                    .map(|d| d as f64)
+                    .map(|d| worked(d) * path_share(hands, rate, d, away))
+                    .sum();
+                close(shares, path_weight(hands, rate, days, away) * (days - away));
+            }
         }
-        assert_eq!(path_share(&six, 1.0, 0.0), 0.0);
-        assert_eq!(path_share(&six, 1.0, 6.0), 1.0);
+        assert_eq!(path_share(&six, 1.0, 0.0, 0.0), 0.0);
+        assert_eq!(path_share(&six, 1.0, 6.0, 0.0), 1.0);
+        // Three trainings a day, all taken in the first 24 hours. Back after
+        // 12 hours: over the 12 worked, the one at 8 hours counts whole, the
+        // one at 16 for 8 of the 12, and the one at 24 not yet.
+        close(path_share(&[1.0; 3], 3.0, 0.0, 0.5), (1.0 + 8.0 / 12.0) / 3.0);
+        assert_eq!(path_share(&[1.0; 3], 3.0, 0.0, 2.0), 1.0 / 3.0);
     }
 
     // Without a Second Wind to take, every training left is taken and takes
@@ -7186,12 +7681,11 @@ mod tests {
         let (ctx, memo) = (Context::default(), Memo::default());
         assert!(later_cram(&e, &ctx, &memo) > 0.01);
         let hand = later_training(&e, &ctx, &Quote::Model, 1.0, &memo, false).ok().unwrap();
-        let days = working_days(&e);
         let added: f64 = [9.0, 10.0]
             .iter()
             .map(|k| {
                 let at = k / e.trainings_per_day;
-                (hand * (days - at) / days - energy_on(&ctx.energy, at)).max(0.0)
+                (hand.on(&e, at) - energy_on(&ctx.energy, at)).max(0.0)
             })
             .sum();
         close(model_only(second_wind_value(&e, 2.0, &ctx, 1.0, &Price::Model, &memo)), added);
@@ -7244,7 +7738,7 @@ mod tests {
         assert!(kinds.len() == 3 && three.iter().all(|k| kinds.contains(k)));
         assert!(later_trainings(&e, &ctx, &memo).iter().any(|t| t.spent > 0.0));
         let gain = later_hand_gain(&e, 0.0, Some(&[]), &ctx, &memo).value(&e, &ctx, &memo);
-        assert!(gain.spent < gain.hand - 1.0, "{gain:?}");
+        assert!(gain.spent.value < gain.hand.value - 1.0, "{gain:?}");
     }
 
     // A Rare pool of two cards (Second Wind +2 and Wild Card, no
@@ -7590,12 +8084,12 @@ mod tests {
         let memo = Memo::default();
         let step = path_step(&e, &ctx, &memo);
         // Without them a hand takes habits and Luck cards more often.
-        assert!(step.drop > 0.0 && step.replaced > 0.0, "{step:?}");
+        assert!(step.drop > 0.0 && step.replaced.value > 0.0, "{step:?}");
         let days = working_days(&e);
         let discount = |k: f64| (days - k) / days;
         // Room for two average drops without the card, none with it: the
         // first two trainings are blocked; half a drop's room, half of one.
-        let unit = PathStep { drop: 0.05, replaced: 10.0, ..PathStep::default() };
+        let unit = PathStep { drop: 0.05, replaced: Worth::worked(10.0), ..PathStep::default() };
         close(blocked_value(&e, &unit, 4.0, 0.1, 0.0), 10.0 * (discount(1.0) + discount(2.0)));
         close(
             blocked_value(&e, &unit, 4.0, 0.1, 0.025),
@@ -7690,19 +8184,24 @@ mod tests {
             trainings_per_day: 1.0,
             ..RulesEmployee::default()
         };
+        // Without a Health kick: with days this few left it is picked more
+        // often the later the hand comes, which only a timed price sees.
         let quote = |c: &Card| -> Result<Option<f64>, Stopped> {
-            Ok(card_value(&e, c, &ctx, 0.0, &Memo::default()))
+            Ok(match c.kind {
+                Kind::HealthKick => None,
+                _ => card_value(&e, c, &ctx, 0.0, &Memo::default()),
+            })
         };
         let price = Quote::Given(&quote);
         let memo = Memo::default();
         let hand = later_training(&e, &ctx, &price, 1.0, &memo, false).ok().unwrap();
-        assert!(hand > 0.0);
+        assert!(hand.value > 0.0);
         let wind = next_hand_wind(&e, 2.0, &ctx, 1.0, &price, &memo).ok().unwrap();
         let scale = 2.0 / 3.0;
-        close(wind * scale, hand / 3.0);
+        close(wind * scale, hand.on(&e, 2.0));
         // Priced by the day each comes: also days two and three.
         let timed = |c: &Card, d: Dealt| -> Result<Option<f64>, Stopped> {
-            Ok(quote(c)?.map(|v| v * (3.0 - d.at).max(0.0) / 3.0))
+            Ok(quote(c)?.map(|v| worth_at(&e, v, d.at)))
         };
         let timed = Quote::Timed(&timed, Dealt::default());
         close(next_hand_wind(&e, 2.0, &ctx, 1.0, &timed, &memo).ok().unwrap(), wind);
@@ -7710,6 +8209,13 @@ mod tests {
         // The rules' own price keeps a Second Wind in its hands at nothing.
         let rules = model_only(double_down_value(&e, &ctx, 1.0, &Price::Model, &Memo::default()));
         assert!(rules.is_finite());
+    }
+
+    /// A card worth `v` now, taken `at` days from now: a Health kick's day
+    /// is worth as much then.
+    fn later_value(e: &RulesEmployee, c: &Card, v: f64, at: f64) -> f64 {
+        let whole = if c.kind == Kind::HealthKick { v } else { 0.0 };
+        Worth { value: v, apart: Apart { team: 0.0, whole } }.on(e, at)
     }
 
     // Second Wind's added hands with a timed price are priced from the day
@@ -7726,7 +8232,6 @@ mod tests {
             retire_in_days: Some(20.0),
             ..RulesEmployee::default()
         };
-        let days = working_days(&e);
         let now = |c: &Card| -> Result<Option<f64>, ()> {
             Ok(card_value(&e, c, &ctx, 0.0, &Memo::default()))
         };
@@ -7741,7 +8246,7 @@ mod tests {
         // allow: the fourth, with a fifth after it, holds Double down and
         // Cram; the fifth, the last, is dealt with none left, so neither.
         let even = |c: &Card, d: Dealt| -> Result<Option<f64>, Stopped> {
-            Ok(now(c).unwrap().map(|v| v * (days - d.at).max(0.0) / days))
+            Ok(now(c).unwrap().map(|v| later_value(&e, c, v, d.at)))
         };
         let (without, with) =
             (trainings_taken(3.0, 0.0, 20.0, &[]), trainings_taken(5.0, 0.0, 20.0, &[]));
@@ -7762,9 +8267,9 @@ mod tests {
         };
         let last = RulesEmployee { potential_left: 0.0, ..e.clone() };
         assert_eq!(&hands[..3], &[0.0; 3]);
-        close(hands[3], today(&e) * (days - 4.0) / days);
-        close(hands[4], today(&last) * (days - 5.0) / days);
-        assert!((today(&last) - today(&e)).abs() > 1e-6);
+        close(hands[3], today(&e).on(&e, 4.0));
+        close(hands[4], today(&last).on(&e, 5.0));
+        assert!((today(&last).value - today(&e).value).abs() > 1e-6);
         // A sixth that follows the fifth half the time: the fifth is half
         // of each, the sixth dealt with none left.
         let mut more = with.clone();
@@ -7779,8 +8284,8 @@ mod tests {
             (0.0, 2.0),
         );
         let hands = hands.ok().unwrap();
-        close(hands[4], (today(&e) + today(&last)) / 2.0 * (days - 5.0) / days);
-        close(hands[5], today(&last) * (days - 6.0) / days);
+        close(hands[4], today(&e).plus(today(&last)).scaled(0.5).on(&e, 5.0));
+        close(hands[5], today(&last).on(&e, 6.0));
     }
 
     // A +3 Second Wind with one training left, and later trainings past its
@@ -7895,12 +8400,11 @@ mod tests {
                 ..e.clone()
             };
             let hand = |x: &RulesEmployee| {
-                model_only(training_outlook(x, &ctx, &Price::Model, 0.0, &Memo::default())).value
+                model_only(training_outlook(x, &ctx, &Price::Model, 0.0, &Memo::default())).worth()
             };
-            let days = working_days(&e);
             let until = left / e.trainings_per_day;
             let dealt = if left == 1.0 { &after } else { &e };
-            close(cost, hand(dealt) * (days - until) / days - energy_on(&ctx.energy, until));
+            close(cost, hand(dealt).on(&e, until) - energy_on(&ctx.energy, until));
             assert_eq!(cram_leaves_none(&e), left == 1.0);
             let pool = model_only(card_pool(&after, &ctx, &Price::Model, 0.0, &Memo::default()));
             let holds = |k: Kind| pool.0.iter().flatten().any(|c| c.card.kind == k);
@@ -8062,24 +8566,104 @@ mod tests {
         assert_eq!(count, 3, "a Long shot for each stat");
         let luck = e.training_luck.unwrap();
         let gain = |later: &Pool, now: &Pool| {
-            reroll_value(later, luck + delta, ctx.management, false)
-                - reroll_value(now, luck, ctx.management, false)
+            let dealt = |pool: &Pool, luck| reroll_worth(pool, luck, ctx.management, false);
+            dealt(later, luck + delta).minus(dealt(now, luck))
         };
         // The last hand is dealt without Cram and Double down: a later Cram
         // makes an earlier hand the last.
         let last = gain(&without_crams(&later), &without_crams(&now));
         let gain = gain(&later, &now);
         // Each training left that is taken, less the Crams of later hands.
-        let days = working_days(e);
         let taken = later_trainings(e, &ctx, &Memo::default());
         assert_eq!(taken.len(), e.potential_left as usize);
         (1..=taken.len())
             .map(|k| {
                 let share = last_share(&taken, k - 1);
-                let gain = gain * (1.0 - share) + last * share;
-                taken[k - 1].hand() * gain * (days - k as f64 / e.trainings_per_day).max(0.0) / days
+                let gain = gain.scaled(1.0 - share).plus(last.scaled(share));
+                taken[k - 1].hand() * gain.on(e, k as f64 / e.trainings_per_day)
             })
             .sum()
+    }
+
+    // Twenty days left, the first ten away. Of a hand worth 30, taken at
+    // day 15: 12 is worked for, half of whose ten days are gone; 8 reaches
+    // the coworkers on all twenty, five of which are left; a Health kick's
+    // 10 come at the end.
+    #[test]
+    fn a_later_day_takes_from_each_part_of_a_hand_in_its_own_way() {
+        let e = RulesEmployee {
+            retire_in_days: Some(20.0),
+            away_hours: 240.0,
+            ..RulesEmployee::default()
+        };
+        let hand = Worth { value: 30.0, apart: Apart { team: 8.0, whole: 10.0 } };
+        close(hand.on(&e, 0.0), 30.0);
+        close(hand.on(&e, 5.0), 12.0 + 6.0 + 10.0);
+        close(hand.on(&e, 15.0), 6.0 + 2.0 + 10.0);
+        assert_eq!(hand.on(&e, 20.0), 0.0);
+    }
+
+    // The part of a hand's value set apart is what it moves by as that part
+    // of its cards does.
+    #[test]
+    fn a_hands_parts_are_its_cards_at_their_chance_to_be_the_best() {
+        let ctx = Context::default();
+        let e = RulesEmployee { age: CFG.retire_age - 10.0, production: 5.0, ..reported(5.0) };
+        let memo = Memo::default();
+        let pool = later_pool(&e, &ctx, &memo);
+        let grown = |by: f64| {
+            let mut pool = (*pool).clone();
+            for c in pool.0.iter_mut().flatten().filter(|c| c.card.kind == Kind::HealthKick) {
+                assert!(c.value > 0.0 && c.apart == Apart { team: 0.0, whole: c.value });
+                c.value *= 1.0 + by;
+            }
+            reroll_values(&pool, 5.0, 10.0, false, [true, true])
+        };
+        for (now, more) in grown(0.0).into_iter().zip(grown(1e-6)) {
+            assert!(now.apart.whole > 0.0);
+            let moved = (more.value - now.value) / 1e-6;
+            assert!((moved - now.apart.whole).abs() < 1e-4 * moved, "{moved} {now:?}");
+        }
+        let grown = |by: f64| {
+            let price = |c: &Card| {
+                let v = card_value(&e, c, &ctx, 0.0, &memo);
+                Ok(v.map(|v| if c.kind == Kind::HealthKick { v * (1.0 + by) } else { v }))
+            };
+            model_only(training_outlook(&e, &ctx, &Price::Given(&price), 0.0, &memo))
+        };
+        let (o, more) = (grown(0.0), grown(1e-6));
+        let moved = (more.value - o.value) / 1e-6;
+        assert!((moved - o.apart.whole).abs() < 1e-4 * moved, "{moved} {:?}", o.apart);
+    }
+
+    // What a trait does for the coworkers goes on while its holder is away:
+    // the coworkers' part of a habit in a later hand is what they gain from
+    // it over all the days left.
+    #[test]
+    fn the_coworkers_part_of_a_later_habit_is_counted_apart_while_away() {
+        let situation = Rc::new(Situation { coworkers: 3.0, ..Situation::default() });
+        let ctx = Context { situation, coworker_output: Some(2.0), ..Context::default() };
+        let of = |away: f64, t: Trait| {
+            let e = RulesEmployee {
+                retire_in_days: Some(20.0),
+                away_hours: away * 24.0,
+                production: 5.0,
+                ..reported(5.0)
+            };
+            let pool = later_pool(&e, &ctx, &Memo::default());
+            let card = Card::with_code(Kind::Habit, Code::Known(t));
+            let habit = pool.0[3].iter().find(|c| c.card == card).unwrap().clone();
+            habit.taken()
+        };
+        // A Foreman does something for the coworkers alone, a Quick study
+        // for themselves alone.
+        let foreman = of(10.0, Trait::Foreman);
+        assert!(foreman.value > 0.0);
+        close(foreman.apart.team, foreman.value);
+        close(of(15.0, Trait::Foreman).apart.team, foreman.value);
+        assert_eq!(of(10.0, Trait::QuickStudy).apart, Apart::default());
+        // At work, coming later takes from all of it alike.
+        assert_eq!(of(0.0, Trait::Foreman).apart, Apart::default());
     }
 
     fn reported(luck: f64) -> RulesEmployee {
@@ -8266,7 +8850,7 @@ mod tests {
         let card = |delta: f64| Card::drill(Stat::Production, delta);
         let pool = |cards: &[(f64, f64)]| {
             let mut p = Pool::default();
-            p.0[0] = cards.iter().map(|&(d, value)| PoolCard { card: card(d), value }).collect();
+            p.0[0] = cards.iter().map(|&(d, value)| PoolCard::new(card(d), value)).collect();
             p
         };
         let now = pool(&[(1.0, 1.0), (2.0, 2.0), (3.0, 3.0)]);
