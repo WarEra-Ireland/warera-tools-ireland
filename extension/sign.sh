@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Has Mozilla sign the Firefox extension, unlisted: no page on Mozilla's
 # add-ons site, the signed file served from ours instead. Release Firefox,
-# on the desktop and on Android, installs only signed add-ons.
+# on the desktop and on Android, installs only signed add-ons. With --store,
+# submits it to Mozilla's add-on store instead, for everyone to find there.
 #
-#   WEB_EXT_API_KEY=… WEB_EXT_API_SECRET=… extension/sign.sh [--release]
+#   WEB_EXT_API_KEY=… WEB_EXT_API_SECRET=… extension/sign.sh [--release | --store]
+#   extension/sign.sh --store --pack
 #
 # The key and secret are the AMO account's API credentials (Developer Hub,
 # Manage API Keys: the JWT issuer and the JWT secret). web-ext reads them
@@ -30,27 +32,45 @@
 # serves with Firefox's update manifest and the newest version for Chrome's
 # notice (.github/scripts/extension-release.sh). Only for a commit on
 # origin/main.
+#
+# --store does 1 to 3 with the store's build (extension/build.sh store), then
+# uploads it with its source as a listed version, and stops there: Mozilla
+# publishes it, at once or after a person has reviewed it, and serves it
+# itself. Only for a commit on origin/main.
+#   With --pack it uploads nothing and needs no key. It leaves the two files to
+# submit by hand on the Developer Hub, extension/dist/signed/irish-tools-<version>-store.zip
+# and its source package. The first store version goes that way: the store
+# wants a licence and categories before it takes one, and the form asks for
+# them. Later versions keep them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-release=
-case ${1:-} in
-  '') ;;
-  --release) release=1 ;;
-  *) echo "sign: takes only --release" >&2; exit 2 ;;
-esac
-[[ -n ${WEB_EXT_API_KEY:-} && -n ${WEB_EXT_API_SECRET:-} ]] || { echo "sign: set WEB_EXT_API_KEY and WEB_EXT_API_SECRET" >&2; exit 2; }
+release= store= pack=
+for arg in "$@"; do
+  case $arg in
+    --release) release=1 ;;
+    --store) store=1 ;;
+    --pack) pack=1 ;;
+    *) echo "sign: takes only --release, --store and --pack" >&2; exit 2 ;;
+  esac
+done
+[[ -z $release || -z $store ]] || { echo "sign: --release is for the site's signed file, --store for Mozilla's store: one at a time" >&2; exit 2; }
+[[ -z $pack || -n $store ]] || { echo "sign: --pack goes with --store" >&2; exit 2; }
+[[ -n $pack || -n ${WEB_EXT_API_KEY:-} && -n ${WEB_EXT_API_SECRET:-} ]] || { echo "sign: set WEB_EXT_API_KEY and WEB_EXT_API_SECRET" >&2; exit 2; }
 [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo "sign: the checkout has changes: sign a commit" >&2; exit 1; }
 commit=$(git rev-parse HEAD)
-if [[ -n $release ]]; then
+if [[ -n $release || ( -n $store && -z $pack ) ]]; then
   git fetch --quiet origin main
-  git merge-base --is-ancestor "$commit" origin/main || { echo "sign: --release only for a commit on origin/main" >&2; exit 1; }
+  git merge-base --is-ancestor "$commit" origin/main || { echo "sign: ${store:+--store}${release:+--release} only for a commit on origin/main" >&2; exit 1; }
 fi
 
 export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+target=firefox
+[[ -z $store ]] || target=store
+build=extension/dist/$target
 wasm/build.sh
-extension/build.sh
-version=$(node -p 'require("./extension/dist/firefox/manifest.json").version')
+if [[ -n $store ]]; then extension/build.sh store; else extension/build.sh; fi
+version=$(node -p 'require(process.argv[1]).version' "./$build/manifest.json")
 
 out=extension/dist/signed
 mkdir -p "$out"
@@ -58,19 +78,19 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # --- The source package ---
-name=irish-tools-$version
-node - "$work/package.json" "$version" "$SOURCE_DATE_EPOCH" <<'JS'
-const fs = require('node:fs'), [file, version, stamp] = process.argv.slice(2);
+name=irish-tools-$version${store:+-store}
+node - "$work/package.json" "$version" "$SOURCE_DATE_EPOCH" "$target" <<'JS'
+const fs = require('node:fs'), [file, version, stamp, target] = process.argv.slice(2);
 const pkg = {
   name: 'irish-tools-extension-source',
   version,
   private: true,
   description: 'The source of the Irish tools Firefox extension, as Mozilla asks for it: see README.md.',
-  scripts: { 'build-for-amo': `wasm/build.sh && SOURCE_DATE_EPOCH=${stamp} extension/build.sh firefox` },
+  scripts: { 'build-for-amo': `wasm/build.sh && SOURCE_DATE_EPOCH=${stamp} extension/build.sh ${target}` },
 };
 fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
 JS
-cp extension/amo/README.md "$work/README.md"
+sed -e "s#extension/dist/firefox#$build#g" -e "s#extension/build.sh firefox#extension/build.sh $target#g" extension/amo/README.md > "$work/README.md"
 source=$out/$name-source.tar.gz
 git archive --format=tar.gz --prefix="$name/" --add-file="$work/README.md" --add-file="$work/package.json" -o "$source" "$commit" wasm js userscript extension
 
@@ -78,8 +98,23 @@ git archive --format=tar.gz --prefix="$name/" --add-file="$work/README.md" --add
 mkdir "$work/again"
 tar -xzf "$source" -C "$work/again"
 (cd "$work/again/$name" && npm run --silent build-for-amo)
-diff -r extension/dist/firefox "$work/again/$name/extension/dist/firefox" || { echo "sign: the source package builds something else" >&2; exit 1; }
+diff -r "$build" "$work/again/$name/$build" || { echo "sign: the source package builds something else" >&2; exit 1; }
 echo "sign: the source package builds the same files"
+
+# --- To the store ---
+if [[ -n $pack ]]; then
+  zip=$out/$name.zip
+  rm -f -- "$zip"
+  (cd "$build" && zip -q -X -r - .) > "$zip"
+  echo "sign: nothing uploaded. To submit on the Developer Hub: $zip, with $source as its source code"
+  exit 0
+fi
+if [[ -n $store ]]; then
+  # Not waited for: a person at Mozilla may review it first, which can take days.
+  npx --yes web-ext@10.10.0 sign --channel listed --approval-timeout 0 --source-dir "$build" --artifacts-dir "$work/web-ext" --upload-source-code "$source"
+  echo "sign: $version submitted to the store; its state is on the Developer Hub"
+  exit 0
+fi
 
 # --- Signed ---
 # web-ext keeps the upload's id in the build (.amo-upload-uuid), and takes it

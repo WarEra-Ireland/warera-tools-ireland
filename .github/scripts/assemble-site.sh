@@ -12,7 +12,7 @@
 #   userscript/           the in-game tools' sources, which the browser
 #                         extension is built from
 #   extension/            the browser extension's sources: what ships is its
-#                         install page (extension/site/index.html) and, once
+#                         page (extension/site/) and, once
 #                         .github/scripts/extension-release.sh has fetched it
 #                         into extension/dist/release/, the signed Firefox
 #                         extension, all under extension/
@@ -48,7 +48,7 @@ mkdir -p -- _site/js/wasm
 cp -- "${model[@]}" _site/js/wasm/
 node .github/scripts/stamp-tags.cjs _site
 mkdir -- _site/extension
-cp -- extension/site/index.html _site/extension/
+cp -r -- extension/site/. _site/extension/
 if [[ -d extension/dist/release ]]; then
   cp -- extension/dist/release/* _site/extension/
 fi

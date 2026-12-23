@@ -3,96 +3,911 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Irish tools for Firefox and Chrome</title>
+<title>Irish tools in the game · War Era browser extension</title>
+<meta name="description" content="A free browser extension for War Era: the best training card, craft and hire marked on the game's own pages, and what each fighter has left. For Firefox, Chrome and Brave.">
+<meta property="og:title" content="The Irish tools, inside the game">
+<meta property="og:description" content="A free browser extension for War Era. For Firefox on a computer or an Android phone, and Chrome or Brave on a computer.">
+<meta property="og:image" content="https://we.hawtre.net/extension/art/share.png">
+<meta property="og:url" content="https://we.hawtre.net/extension/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 3 2'%3E%3Crect width='1' height='2' fill='%23009A49'/%3E%3Crect x='1' width='1' height='2' fill='white'/%3E%3Crect x='2' width='1' height='2' fill='%23FF7900'/%3E%3C/svg%3E">
+<!-- The site's own light or dark choice, before anything is drawn. -->
+<script>
+  (() => {
+    let pref = null;
+    try { pref = localStorage.getItem('we-theme'); } catch { /* storage is off: the device's setting */ }
+    const light = matchMedia('(prefers-color-scheme: light)');
+    const set = () => { document.documentElement.dataset.theme = pref === 'light' || pref === 'dark' ? pref : light.matches ? 'light' : 'dark'; };
+    set();
+    light.addEventListener('change', set);
+  })();
+</script>
 <style>
-  :root { color-scheme: light dark; --page: #fff; --panel: #f4f7f8; --text: #1d2528; --soft: #5b6b70; --line: #d5dde0; --go: #1f7a4d; }
-  @media (prefers-color-scheme: dark) { :root { --page: #12191c; --panel: #182226; --text: #e3eaec; --soft: #93a6ab; --line: #2c3a3f; --go: #3fae74; } }
+  /* Saira, the game's typeface: a Latin subset at one weight. Its licence is saira-OFL.txt. */
+  @font-face { font-family: Saira; src: url(saira-600.woff2) format("woff2"); font-weight: 600; font-display: swap; }
+
+  :root {
+    --bg: #0b0d10; --panel: #14181d; --line: #2e3640; --text: #e6e9ee; --soft: #a1aab8;
+    --go: #4ade80; --link: #6cb0fb; --focus: #6cb0fb; --press: #1f7a4d; --press-lit: #26905b; --shade: 0 18px 50px rgb(0 0 0 / .45);
+    color-scheme: dark;
+  }
+  html[data-theme="light"] {
+    --bg: #f4f6f9; --panel: #fff; --line: #c9cfd8; --text: #131822; --soft: #4c5767;
+    --go: #166534; --link: #1d4ed8; --focus: #1d4ed8; --press: #1f7a4d; --press-lit: #186640; --shade: 0 18px 44px rgb(19 40 45 / .22);
+    color-scheme: light;
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.55 system-ui, sans-serif; }
-  main { max-width: 720px; margin: 0 auto; padding: 32px 16px 64px; }
-  h1 { margin: 0 0 6px; font-size: 1.5rem; }
-  h2 { margin: 28px 0 8px; font-size: 1.1rem; }
-  h3 { margin: 18px 0 6px; font-size: 1rem; }
-  p, li { color: var(--soft); }
-  p { margin: 0 0 10px; }
-  ol { margin: 0 0 10px; padding-left: 22px; }
-  li { margin-bottom: 4px; }
-  b, strong { color: var(--text); }
-  a { color: var(--go); }
-  .get { margin: 20px 0; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
-  .get a.button { display: inline-block; padding: 8px 18px; border-radius: 6px; background: var(--go); color: #fff; font-weight: 600; text-decoration: none; }
-  .get p { margin: 10px 0 0; }
-  code { font: .9em ui-monospace, monospace; color: var(--text); }
+  html { scroll-behavior: smooth; scroll-padding-top: 20px; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  a { color: var(--link); text-underline-offset: 3px; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+  h1, h2, h3 { font-family: Saira, "Segoe UI", Roboto, sans-serif; font-weight: 600; text-wrap: balance; }
+  h1 { margin: 0; font-size: clamp(2.3rem, 5.4vw, 3.7rem); line-height: 1.04; letter-spacing: -.02em; }
+  h2 { margin: 0; font-size: clamp(1.6rem, 3vw, 2.15rem); line-height: 1.15; letter-spacing: -.01em; }
+  h3 { margin: 0; font-size: 1.1rem; line-height: 1.3; }
+  p { margin: 0; }
+  .soft { color: var(--soft); }
+  .wide { max-width: 1160px; margin: 0 auto; padding: 0 20px; }
+  .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  [hidden] { display: none !important; }
+
+  .top { border-bottom: 1px solid var(--line); }
+  .top .wide { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 14px; padding-bottom: 14px; }
+  .top a { color: inherit; text-decoration: none; }
+  .top a:hover { color: var(--go); }
+  .brand { font-weight: 700; }
+
+  .hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 500px); gap: 56px; align-items: center; padding-top: 64px; padding-bottom: 72px; }
+  .hero .soft { margin-top: 18px; max-width: 34ch; font-size: 1.15rem; }
+  .get { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-top: 28px; }
+  .button { display: inline-flex; align-items: center; justify-content: center; min-height: 46px; padding: 0 22px; border: 0; border-radius: 8px; background: var(--press); color: #fff; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+  .button:hover { background: var(--press-lit); }
+  .small { margin-top: 16px; font-size: .9rem; color: var(--soft); }
+
+  .part { padding-top: 72px; padding-bottom: 72px; border-top: 1px solid var(--line); }
+  .say { display: grid; gap: 12px; max-width: 58ch; }
+  .say p { color: var(--soft); }
+  .beside { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 32px 56px; align-items: center; }
+  .beside.turned { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+  .beside.turned .say { order: 2; }
+  .row { display: grid; gap: 24px; align-items: start; margin-top: 32px; }
+  .two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+  /* --- The game's windows, as the game draws them, with the tools' marks (.m) on them --- */
+  .game { margin: 0; overflow: hidden; border-radius: 10px; background: #0D1416; color: #B5CBCF; box-shadow: 0 0 0 1px #293D41, var(--shade);
+    font: 600 14px/1.3 Saira, "Segoe UI", Roboto, sans-serif; font-variant-numeric: tabular-nums; }
+  .game > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; padding: 6px 8px 6px 14px; background: #131C1E; border-bottom: 1px solid #090E0F; color: #7AA1A9; }
+  .in { padding: 14px; }
+  .m { transition: opacity .18s; }
+  .game[data-off] .m { opacity: 0; visibility: hidden; }
+  .switch { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px; border: 0; border-radius: 6px; background: none; color: #B5CBCF; font: inherit; font-size: 13px; cursor: pointer; }
+  .switch:hover { background: #203033; }
+  .switch:focus-visible { outline-color: #9FCCAA; outline-offset: -2px; }
+  .switch i { position: relative; width: 32px; height: 18px; border-radius: 99px; background: #2A683E; box-shadow: inset 0 0 0 1px #43935D; transition: background .18s; }
+  .switch i::after { content: ""; position: absolute; top: 3px; left: 17px; width: 12px; height: 12px; border-radius: 50%; background: #E4EEF0; transition: left .18s; }
+  .switch[aria-checked="false"] i { background: #203033; box-shadow: inset 0 0 0 1px #405F65; }
+  .switch[aria-checked="false"] i::after { left: 3px; }
+  .flag { width: 15px; height: 10px; border-radius: 2px; flex: none; }
+
+  .b { display: inline-flex; align-items: center; justify-content: center; gap: 2px; padding: 0 4px; border: 1px solid #405F65; border-bottom-width: 2px; border-radius: 2px;
+    background: linear-gradient(115deg, #172225, #0D1416); color: #ACC4C9; font-size: 12px; line-height: 14px; white-space: nowrap; text-shadow: 1px 1px 0 #000; }
+  .b.green { background: linear-gradient(115deg, #102616, #0D1416); border-color: #2A683E; color: #9FCCAA; }
+  .b.red { background: linear-gradient(115deg, #371313, #0D1416); border-color: #943437; color: #F6A7A4; }
+  .b.amber { background: linear-gradient(115deg, #382B11, #0D1416); border-color: #6E5521; color: #D1BD97; }
+  .line { margin-top: 10px; font-size: 12.5px; line-height: 1.4; color: #7AA1A9; text-align: center; text-wrap: balance; }
+  .who { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 6px; background: #131C1E; box-shadow: 0 0 0 1px #090E0F; }
+  .who span:last-child { margin-left: auto; color: #9FCCAA; }
+  .dim { color: #7AA1A9; }
+  .hand { margin: 14px 0 12px; text-align: center; }
+
+  .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; text-align: center; }
+  .card .name { margin-bottom: 6px; font-size: 13px; }
+  .face { display: flex; flex-direction: column; min-height: 158px; border-radius: 6px; background: linear-gradient(155deg, #203033, #131C1E 65%); box-shadow: 0 0 0 1px #090E0F; font-size: 13px; line-height: 1.25; }
+  .face .art { display: flex; align-items: center; justify-content: center; gap: 3px; height: 74px; color: #E3BA79; font-size: 24px; text-shadow: 1px 2px #090E0F; }
+  .face .art svg { width: 32px; height: 32px; fill: currentColor; filter: drop-shadow(1px 2px 0 #090E0F); }
+  .face small { padding: 3px 5px 8px; font-size: 12px; color: #7AA1A9; }
+  .face footer { min-height: 26px; margin-top: auto; padding: 5px 2px; border-top: 1px solid #293D41; color: #9FCCAA; font-size: 12px; }
+  .card .m { margin-top: 6px; }
+
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .stat { position: relative; overflow: hidden; height: 20px; border-radius: 5px; background: #172225; box-shadow: 0 0 0 1px #090E0F; font-size: 12.5px; line-height: 20px; text-shadow: 1px 1px 0 #000; color: #E4EEF0; }
+  .stat > i { position: absolute; inset: 0 auto 0 0; }
+  .stat > span { position: relative; padding-left: 7px; }
+  .stat .waste { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, rgb(0 0 0 / .7) 0 2px, transparent 2px 4px); box-shadow: inset 2px 0 0 #fff; }
+  .stat .b { position: absolute; top: 0; right: 0; height: 100%; }
+  .clock { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 13px; }
+  .plan { width: min(270px, 100%); margin-top: 12px; padding: 12px; border: 1px solid #405F65; border-radius: 7px; background: #131C1E; font-size: 13px; line-height: 1.5; }
+  .plan > div { display: flex; align-items: center; gap: 6px; }
+  .plan strong { min-width: 44px; text-align: center; }
+  .plan .b { min-width: 34px; height: 30px; font-size: 13px; }
+  .plan > .do { margin-top: 8px; color: #9FCCAA; font-size: 16px; }
+  .plan .picks { margin-top: 9px; gap: 4px; }
+  .plan .picks .b { flex: 1; min-width: 0; font-size: 12px; }
+  .bars { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 14px; align-items: start; }
+  .bars .plan { margin: 0; }
+  .bars .stats { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+
+  .tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+  .tile { position: relative; border-radius: 6px; background: linear-gradient(to top, var(--tint, #203033), #0D1416); box-shadow: 0 0 0 1px #090E0F; text-align: center; }
+  .tile img { display: block; width: 100%; aspect-ratio: 1; padding: 5px; object-fit: contain; }
+  .tile span { display: block; padding-bottom: 3px; font-size: 13px; color: #8BADB4; text-shadow: 1px 1px 0 #000; }
+  .tile .act { position: absolute; top: 0; left: 0; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: #9FCCAA; background: linear-gradient(115deg, #20462D, #102616); box-shadow: 0 0 0 1px #090E0F; }
+  .tile .act.dism { color: #ACC4C9; background: linear-gradient(115deg, #203033, #172225); }
+  .act svg { width: 14px; height: 14px; fill: currentColor; fill-rule: evenodd; }
+  .means { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 16px; margin-top: 14px; font-size: 13px; }
+  .means span { display: inline-flex; align-items: center; gap: 6px; }
+  .means .act { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: #9FCCAA; background: linear-gradient(115deg, #20462D, #102616); }
+  .means .act.dism { color: #ACC4C9; background: linear-gradient(115deg, #203033, #172225); }
+  .rarities { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 6px; }
+  .rarity { position: relative; padding: 9px; border-radius: 6px; background: #131C1E; box-shadow: 0 0 0 1px #090E0F; }
+  .rarity.on { box-shadow: 0 0 0 1px #537B83; }
+  .rarity small { display: flex; align-items: center; gap: 3px; margin-top: 3px; font-size: 13px; }
+  .rarity img { width: 18px; height: 18px; }
+  .rarity .b { position: absolute; top: -7px; right: -2px; }
+  .crafts { display: grid; grid-template-columns: repeat(7, minmax(0, 50px)); justify-content: center; gap: 5px; margin-top: 16px; }
+  .crafts .tile { aspect-ratio: 1; }
+  .crafts .tile img { position: absolute; inset: 0; height: 100%; }
+  .crafts .tile img, .crafts .tile em { opacity: .55; }
+  .crafts .tile .b { position: absolute; top: 0; left: 0; padding: 0 1px; font-size: 11px; color: #ACC4C9; }
+  .crafts .tile.any { display: grid; place-items: center; font-size: 22px; }
+
+  .cand { padding: 9px; border-radius: 6px; background: #131C1E; box-shadow: 0 0 0 1px #090E0F; font-size: 13px; }
+  .cand .head { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 18px; }
+  .cand b { display: block; margin: 12px 0 2px; font-weight: 600; color: #E4EEF0; }
+  .cand dl { display: grid; grid-template-columns: 1fr auto; gap: 1px 6px; margin: 10px 0 0; }
+  .cand dt { color: #7AA1A9; } .cand dd { margin: 0; }
+
+  .fighter { display: flex; align-items: center; gap: 10px; height: 58px; border-top: 1px solid #1c292c; }
+  .fighter:first-child { border: 0; }
+  .fighter > i { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 6px; background: #203033; color: #7AA1A9; font-style: normal; }
+  .fighter > div { flex: 1; min-width: 0; }
+  .fighter p { display: flex; justify-content: space-between; gap: 8px; font-size: 13.5px; line-height: 1.3; }
+  .fighter p b { color: #E3A06C; font-weight: 600; }
+  .vitals { display: flex; align-items: center; gap: 5px; height: 16px; margin-top: 4px; font-size: 12px; text-shadow: 1px 1px 0 #000; }
+  .vital { position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: center; justify-content: center; gap: 2px; flex: 0 1 76px; height: 15px; border-radius: 4px; background: #111B1E; box-shadow: 0 0 0 1px #090E0F, inset 0 0 0 1px #243437; color: #F1F6F7; }
+  .vital i { position: absolute; z-index: -1; inset: 0 auto 0 0; background: linear-gradient(45deg, #166947, #258458); }
+  .vital.food i { background: linear-gradient(45deg, #8A3F35, #B15242); }
+  .vital svg, .pill svg { width: 12px; height: 12px; fill: currentColor; flex: none; }
+  .pill { display: inline-flex; align-items: center; gap: 2px; color: #9FCCAA; } .pill.down { color: #F6A7A4; }
+  .fit { display: block; }
+
+  /* --- The drawer --- */
+  .tools { display: grid; gap: 8px; margin-top: 28px; }
+  .pick { display: block; width: 100%; padding: 14px 16px; border: 1px solid transparent; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .pick:hover { background: var(--panel); }
+  .pick[aria-pressed="true"] { border-color: var(--line); background: var(--panel); }
+  .pick span { display: block; margin-top: 3px; color: var(--soft); font-size: .95rem; }
+  .pick b { font: 600 1.1rem/1.3 Saira, "Segoe UI", Roboto, sans-serif; }
+  .drawer-fit { width: min(400px, 100%); margin: 0 auto; }
+
+  .more { gap: 24px 40px; }
+  .more p { margin-top: 6px; color: var(--soft); }
+
+  /* --- Installing --- */
+  .routes { display: flex; flex-wrap: wrap; gap: 8px; margin: 28px 0; }
+  .routes a { padding: 10px 18px; border: 1px solid var(--line); border-radius: 8px; color: inherit; text-decoration: none; font-weight: 600; }
+  .routes a:hover { background: var(--panel); }
+  .routes a[aria-current] { border-color: var(--go); background: var(--panel); color: var(--go); }
+  .way { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 4fr); gap: 32px 56px; align-items: start; }
+  .route + .route { margin-top: 48px; }
+  .by-file summary { width: fit-content; margin-top: 32px; font-weight: 600; cursor: pointer; }
+  .by-file summary + .way { margin-top: 20px; }
+  .by-file summary[hidden] + .way { margin-top: 0; }
+  .steps { display: grid; gap: 20px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
+  .steps li { position: relative; min-height: 32px; padding: 3px 0 0 48px; counter-increment: step; }
+  .steps li::before { content: counter(step); position: absolute; top: 0; left: 0; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); font: 600 1rem/1 Saira, sans-serif; }
+  .steps .button { margin-top: 10px; }
+  .steps p { margin-top: 8px; font-size: .9rem; color: var(--soft); }
+  .note { display: grid; gap: 14px; padding: 20px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  .note p { font-size: .95rem; color: var(--soft); }
+  .note strong { display: block; color: var(--text); }
+  code { padding: 2px 6px; border-radius: 5px; background: var(--panel); border: 1px solid var(--line); font: .9em ui-monospace, Consolas, monospace; }
+  .copy { margin-left: 4px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: none; color: inherit; font: inherit; font-size: .85rem; cursor: pointer; }
+  .copy:hover { background: var(--panel); }
+  .end { padding-top: 28px; padding-bottom: 48px; border-top: 1px solid var(--line); font-size: .9rem; color: var(--soft); }
+
+  @media (max-width: 960px) {
+    .hero, .beside, .beside.turned, .way { grid-template-columns: minmax(0, 1fr); }
+    .hero { gap: 40px; padding-top: 44px; }
+    .hero .soft { max-width: 46ch; }
+    .beside.turned .say { order: 0; }
+    .two, .three { grid-template-columns: minmax(0, 1fr); }
+    .row > .game { width: 100%; max-width: 560px; margin-inline: auto; }
+    .part { padding-top: 52px; padding-bottom: 52px; }
+  }
+  @media (max-width: 560px) {
+    .wide { padding-left: 16px; padding-right: 16px; }
+    .bars { grid-template-columns: minmax(0, 1fr); }
+    .bars .plan { width: 100%; }
+    .in { padding: 12px 10px; }
+    .cards { gap: 6px; }
+    .cand { padding: 7px; font-size: 12px; }
+    .get .button { width: 100%; }
+    .steps li { padding-left: 44px; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; } }
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="flag" viewBox="0 0 3 2"><rect width="1" height="2" fill="#009A49"/><rect x="1" width="1" height="2" fill="#fff"/><rect x="2" width="1" height="2" fill="#FF7900"/></symbol>
+  <symbol id="craft" viewBox="0 0 24 24"><path d="M4 20 15 9l-2-2L2 18zm5-17 1-2q11 3 13 14l-2 1-5-7-1 1-3-3 1-1z"/></symbol>
+  <symbol id="open" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M2 10h20v11H2Zm9 2v3h2v-3ZM2 9V7a4 4 0 0 1 4-4h12a4 4 0 0 1 4 4v2Z"/></symbol>
+  <symbol id="sell" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M2 3h10l10 10-9 9L2 11Zm5 3a2 2 0 1 0 0 4 2 2 0 1 0 0-4"/></symbol>
+  <symbol id="dism" viewBox="0 0 24 24"><path d="M4 3l4 4-1 2-2 1-4-4a6 6 0 0 0 8 7l9 9 4-4-9-9A6 6 0 0 0 4 3"/></symbol>
+  <symbol id="heart" viewBox="0 0 24 24"><path d="M12 21C9 18 2 13 2 8a5.5 5.5 0 0 1 10-3 5.5 5.5 0 0 1 10 3c0 5-7 10-10 13Z"/></symbol>
+  <symbol id="food" viewBox="0 0 24 24"><path d="M3 2h2v7h2V2h2v7h2V2h2v7q0 3-4 4v9H7v-9q-4-1-4-4ZM21 2v20h-2.5v-8H16V7q0-5 5-5Z"/></symbol>
+  <symbol id="pill" viewBox="0 0 24 24"><path d="M4.22,11.29L11.29,4.22C13.64,1.88 17.43,1.88 19.78,4.22C22.12,6.56 22.12,10.36 19.78,12.71L12.71,19.78C10.36,22.12 6.56,22.12 4.22,19.78C1.88,17.43 1.88,13.64 4.22,11.29M5.64,12.71C4.59,13.75 4.24,15.24 4.6,16.57L10.59,10.59L14.83,14.83L18.36,11.29C19.93,9.73 19.93,7.2 18.36,5.64C16.8,4.07 14.27,4.07 12.71,5.64L5.64,12.71Z"/></symbol>
+  <symbol id="nopill" viewBox="0 0 24 24"><path d="M22.11 21.46L2.39 1.73L1.11 3L6.81 8.7L4.22 11.29C1.88 13.64 1.88 17.43 4.22 19.78C6.56 22.12 10.36 22.12 12.71 19.78L15.3 17.19L20.84 22.73L22.11 21.46M4.6 16.57C4.24 15.24 4.59 13.75 5.64 12.71L8.23 10.12L9.64 11.53L4.6 16.57M10.78 7.58L9.36 6.16L11.29 4.22C13.64 1.88 17.43 1.88 19.78 4.22C22.12 6.56 22.12 10.36 19.78 12.71L17.85 14.65L16.43 13.23L18.36 11.29C19.93 9.73 19.93 7.2 18.36 5.64C16.8 4.07 14.27 4.07 12.71 5.64L10.78 7.58Z"/></symbol>
+  <symbol id="again" viewBox="0 0 24 24"><path d="M19,8L15,12H18A6,6 0 0,1 12,18C11,18 10.03,17.75 9.2,17.3L7.74,18.76C8.97,19.54 10.43,20 12,20A8,8 0 0,0 20,12H23M6,12A6,6 0 0,1 12,6C13,6 13.97,6.25 14.8,6.7L16.26,5.24C15.03,4.46 13.57,4 12,4A8,8 0 0,0 4,12H1L5,16L9,12"/></symbol>
+  <symbol id="prod" viewBox="0 0 24 24"><path d="M14.79,10.62L3.5,21.9L2.1,20.5L13.38,9.21L14.79,10.62M19.27,7.73L19.86,7.14L19.07,6.35L19.71,5.71L18.29,4.29L17.65,4.93L16.86,4.14L16.27,4.73C14.53,3.31 12.57,2.17 10.47,1.37L9.64,3.16C11.39,4.08 13,5.19 14.5,6.5L14,7L17,10L17.5,9.5C18.81,11 19.92,12.61 20.84,14.36L22.63,13.53C21.83,11.43 20.69,9.47 19.27,7.73Z"/></symbol>
+  <symbol id="happy" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M7,9.5C7,8.7 7.7,8 8.5,8C9.3,8 10,8.7 10,9.5C10,10.3 9.3,11 8.5,11C7.7,11 7,10.3 7,9.5M12,17.23C10.25,17.23 8.71,16.5 7.81,15.42L9.23,14C9.68,14.72 10.75,15.23 12,15.23C13.25,15.23 14.32,14.72 14.77,14L16.19,15.42C15.29,16.5 13.75,17.23 12,17.23M15.5,11C14.7,11 14,10.3 14,9.5C14,8.7 14.7,8 15.5,8C16.3,8 17,8.7 17,9.5C17,10.3 16.3,11 15.5,11Z"/></symbol>
+  <symbol id="to" viewBox="0 0 24 24"><path d="M14 16.94V12.94H5.08L5.05 10.93H14V6.94L19 11.94Z"/></symbol>
+</svg>
+
+<div class="top"><div class="wide"><a class="brand" href="../">🇮🇪 War Era tools</a><a href="../#home">All tools</a></div></div>
+
 <main>
-  <h1>Irish tools for Firefox and Chrome</h1>
-  <p>The in-game tools as a browser extension: the Loot Advisor, Employee Training, the Fighting Build view, and the marks on your bars and in the Craft, Recruit and Train windows. They work on the site's own employee model.</p>
-  <p>Neither browser's add-on store lists it: you install it from here. <a href="#firefox">Firefox</a>, on a computer or an Android phone; <a href="#chrome">Chrome or Brave</a>, on a computer.</p>
-
-  <h2 id="firefox">Firefox</h2>
-  <p>Mozilla has checked and signed the file.</p>
-  <div class="get">
-    <a class="button" id="firefox-get" href="irish-tools.xpi" hidden>Install</a>
-    <p data-version="firefox">Looking for the newest version…</p>
+  <div class="wide hero">
+    <div>
+      <h1>The Irish tools, inside the game</h1>
+      <p class="soft">A free browser extension for War Era. It marks the training card, craft and candidate worth taking, right where you pick them.</p>
+      <div class="get"><a class="button" id="get" href="#install">Install the extension</a><a href="#bars" id="look">See what it does</a></div>
+      <p class="small" id="fits">For Firefox on a computer or an Android phone, and Chrome or Brave on a computer.</p>
+    </div>
+    <figure class="game" data-window>
+      <header>Train <button type="button" class="switch" role="switch" aria-checked="true"><svg class="flag" aria-hidden="true"><use href="#flag"/></svg>Irish tools<i aria-hidden="true"></i></button></header>
+      <div class="in" inert>
+        <div class="who"><span>Nora Whelan</span><span class="dim">Age 26</span><span>+₿4.20 /day</span></div>
+        <div class="hand">Common hand. <span class="dim">Pick one, the others are lost.</span></div>
+        <div class="cards">
+          <div class="card"><div class="name">Double down</div><div class="face"><div class="art" style="color:#ACC4C9"><svg><use href="#again"/></svg></div>Next hand is never Common<small>Nothing now</small><footer></footer></div><div class="m"><span class="b">+₿0.54/day</span></div></div>
+          <div class="card"><div class="name">Cram</div><div class="face"><div class="art"><svg><use href="#prod"/></svg>+3</div>Production<small>One training fewer</small><footer>+1.65 /day</footer></div><div class="m"><span class="b green">✓ +₿0.933/day</span></div></div>
+          <div class="card"><div class="name">Retrain</div><div class="face"><div class="art"><svg style="color:#9FCCAA"><use href="#happy"/></svg><svg style="width:15px;color:#7AA1A9"><use href="#to"/></svg><svg><use href="#prod"/></svg></div>Happiness to Production<small>2 points move</small><footer>+1.10 /day</footer></div><div class="m"><span class="b">+₿0.847/day</span></div></div>
+        </div>
+        <p class="line m">Take Cram: most a day over their 39 working days left.</p>
+      </div>
+      <figcaption class="unseen">The game's Train window. Under each card the extension writes the profit a day it adds over the employee's career, with a tick on the card to take.</figcaption>
+    </figure>
   </div>
 
-  <h3>On a computer</h3>
-  <ol>
-    <li>In Firefox, press <b>Install</b> above.</li>
-    <li>Firefox asks whether this site may install add-ons: <b>Continue to installation</b>, then <b>Add</b>.</li>
-    <li>Open the game, or reload its tab.</li>
-  </ol>
-  <p>Firefox looks for a new version once a day and updates the extension by itself.</p>
+  <section class="part" id="bars"><div class="wide beside">
+    <div class="say">
+      <h2>Spend it before the refill wastes it</h2>
+      <p>Stripes on your bars show what the next refill would waste, or what a pill's debuff holds back.</p>
+      <p>Going to bed or to work? Set when you'll be back, and it says how many hits to land and how much to eat so you return full.</p>
+    </div>
+    <figure class="game" data-window>
+      <header>Your bars <button type="button" class="switch" role="switch" aria-checked="true"><svg class="flag" aria-hidden="true"><use href="#flag"/></svg>Irish tools<i aria-hidden="true"></i></button></header>
+      <div class="in" inert>
+        <div class="clock"><span class="dim">23m 14s</span><span class="b green m">◷ 3h · 5 hits · Eat 3 ▾</span></div>
+        <div class="bars">
+          <div class="stats">
+            <div class="stat"><i style="width:98.5%;background:#2E9E6B"></i><u class="waste m" style="left:70.8%;width:27.7%"></u><span>Health 128 / 130</span></div>
+            <div class="stat"><i style="width:100%;background:#C0603A"></i><u class="waste m" style="left:70%;width:30%"></u><span>Hunger 10 / 10</span><span class="b amber m">use 3</span></div>
+            <div class="stat"><i style="width:97.1%;background:#3D74D9"></i><u class="waste m" style="left:90%;width:7.1%"></u><span>Energy 204 / 210</span><span class="b amber m">use 15</span></div>
+            <div class="stat"><i style="width:22%;background:#B8862E"></i><span>Production 10 / 45</span></div>
+          </div>
+          <div class="plan m">
+            <div><span style="flex:1">Back in</span><span class="b">−</span><strong>3h</strong><span class="b">+</span></div>
+            <div class="do">5 hits · Eat 3</div>
+            92 HP after hits, before eating. 3 refills before normal advice resumes.
+            <div class="picks"><span class="b">Auto</span><span class="b">1h</span><span class="b">2h</span><span class="b">3h</span><span class="b">4h</span><span class="b">6h</span></div>
+          </div>
+        </div>
+      </div>
+      <figcaption class="unseen">The game's bars for health, hunger, energy and production. Striped stretches show what to use, and a small panel plans five hits and three meals for a player who will be back in three hours.</figcaption>
+    </figure>
+  </div></section>
 
-  <h3>On an Android phone</h3>
-  <p>Firefox for Android installs add-ons from outside its store only from a file:</p>
-  <ol>
-    <li>In Firefox, press <b>Install</b> above. The file is downloaded.</li>
-    <li>Open <b>Settings → About Firefox</b> and tap the Firefox logo five times, until it says the debug menu is on.</li>
-    <li>Back in <b>Settings</b>, pick <b>Install extension from file</b>, choose the downloaded file, then <b>Add</b>.</li>
-    <li>Open the extension's page (<b>menu → Extensions → Irish tools</b>) and press <b>Allow</b> if it asks. Firefox on Android doesn't show when an extension is waiting for that.</li>
-  </ol>
-  <p>Whether Firefox on Android updates the extension by itself is not known yet. Check this page now and then, and install a newer version the same way.</p>
+  <section class="part"><div class="wide">
+    <div class="say">
+      <h2>Craft it, sell it or break it down</h2>
+      <p>Every rarity and item shows what a scrap earns crafted there, against selling it. The items you hold carry the best thing to do with them, at today's prices.</p>
+    </div>
+    <div class="row two">
+      <figure class="game" data-window>
+        <header>Craft Items <button type="button" class="switch" role="switch" aria-checked="true"><svg class="flag" aria-hidden="true"><use href="#flag"/></svg>Irish tools<i aria-hidden="true"></i></button></header>
+        <div class="in" inert>
+          <div class="rarities"><div class="rarity"><span style="color:#F6A7A4">Mythic</span><small><img src="art/scraps.webp" alt="" width="18" height="18" loading="lazy">1.46k <img src="art/steel.webp" alt="" width="18" height="18" loading="lazy">32</small><span class="b green m">+3.4%</span></div>
+<div class="rarity on"><span style="color:#C1C397">Legendary</span><small><img src="art/scraps.webp" alt="" width="18" height="18" loading="lazy">486 <img src="art/steel.webp" alt="" width="18" height="18" loading="lazy">16</small><span class="b m">+1.5%</span></div>
+<div class="rarity"><span style="color:#C9AFFD">Epic</span><small><img src="art/scraps.webp" alt="" width="18" height="18" loading="lazy">162 <img src="art/steel.webp" alt="" width="18" height="18" loading="lazy">8</small><span class="b m">+0.2%</span></div>
+<div class="rarity"><span style="color:#9EBFFF">Rare</span><small><img src="art/scraps.webp" alt="" width="18" height="18" loading="lazy">54 <img src="art/steel.webp" alt="" width="18" height="18" loading="lazy">4</small><span class="b m">−57%</span></div>
+<div class="rarity"><span style="color:#98CEB1">Uncommon</span><small><img src="art/scraps.webp" alt="" width="18" height="18" loading="lazy">18 <img src="art/steel.webp" alt="" width="18" height="18" loading="lazy">2</small><span class="b m">−89%</span></div>
+<div class="rarity"><span style="color:#ACC4C9">Common</span><small><img src="art/scraps.webp" alt="" width="18" height="18" loading="lazy">6 <img src="art/steel.webp" alt="" width="18" height="18" loading="lazy">1</small><span class="b m">−132%</span></div></div>
+          <div class="crafts"><div class="tile" style="--tint:#4a3516"><img src="art/tank.webp" alt="" width="50" height="50" loading="lazy"><span class="b m">−22%</span></div><div class="tile" style="--tint:#4a3516"><img src="art/boots.webp" alt="" width="50" height="50" loading="lazy"><span class="b m">+1.3%</span></div><div class="tile" style="--tint:#4a3516"><img src="art/chest.webp" alt="" width="50" height="50" loading="lazy"><span class="b m">−36%</span></div><div class="tile" style="--tint:#4a3516"><img src="art/gloves.webp" alt="" width="50" height="50" loading="lazy"><span class="b m">−11%</span></div><div class="tile" style="--tint:#4a3516"><img src="art/helmet.webp" alt="" width="50" height="50" loading="lazy"><span class="b m">−46%</span></div><div class="tile" style="--tint:#4a3516"><img src="art/pants.webp" alt="" width="50" height="50" loading="lazy"><span class="b m">−39%</span></div><div class="tile any">?<span class="b m">+1.5%</span></div></div>
+          <p class="line m">% a scrap crafted, against sold at ₿0.250</p>
+        </div>
+        <figcaption class="unseen">The game's craft window. Mythic is marked green at 3.4% over selling the scraps, and Common loses 132%.</figcaption>
+      </figure>
+      <figure class="game" data-window>
+        <header>Inventory <button type="button" class="switch" role="switch" aria-checked="true"><svg class="flag" aria-hidden="true"><use href="#flag"/></svg>Irish tools<i aria-hidden="true"></i></button></header>
+        <div class="in">
+          <div class="tiles" inert><div class="tile"><img src="art/scraps.webp" alt="" width="72" height="72" loading="lazy"><span>1,904</span><i class="act m"><svg><use href="#craft"/></svg></i></div>
+<div class="tile"><img src="art/steel.webp" alt="" width="72" height="72" loading="lazy"><span>80</span></div>
+<div class="tile"><img src="art/case1.webp" alt="" width="72" height="72" loading="lazy"><span>3</span><i class="act m"><svg><use href="#open"/></svg></i></div>
+<div class="tile"><img src="art/bread.webp" alt="" width="72" height="72" loading="lazy"><span>12</span></div>
+<div class="tile" style="--tint:#163520"><img src="art/gun.webp" alt="" width="72" height="72" loading="lazy"><span>51/10</span></div>
+<div class="tile" style="--tint:#1B3455"><img src="art/rifle.webp" alt="" width="72" height="72" loading="lazy"><span>78/11</span><i class="act dism m"><svg><use href="#dism"/></svg></i></div>
+<div class="tile" style="--tint:#39284D"><img src="art/boots.webp" alt="" width="72" height="72" loading="lazy"><span>22</span><i class="act m"><svg><use href="#sell"/></svg></i></div>
+<div class="tile" style="--tint:#39284D"><img src="art/chest.webp" alt="" width="72" height="72" loading="lazy"><span>22</span><i class="act m"><svg><use href="#sell"/></svg></i></div>
+<div class="tile" style="--tint:#203033"><img src="art/gloves.webp" alt="" width="72" height="72" loading="lazy"><span>1</span><i class="act dism m"><svg><use href="#dism"/></svg></i></div>
+<div class="tile" style="--tint:#39284D"><img src="art/gloves.webp" alt="" width="72" height="72" loading="lazy"><span>23</span><i class="act m"><svg><use href="#sell"/></svg></i></div>
+<div class="tile" style="--tint:#1B3455"><img src="art/helmet.webp" alt="" width="72" height="72" loading="lazy"><span>37</span><i class="act dism m"><svg><use href="#dism"/></svg></i></div>
+<div class="tile" style="--tint:#39284D"><img src="art/pants.webp" alt="" width="72" height="72" loading="lazy"><span>22</span><i class="act m"><svg><use href="#sell"/></svg></i></div></div>
+          <div class="means m"><span><i class="act"><svg><use href="#craft"/></svg></i>Craft</span><span><i class="act"><svg><use href="#open"/></svg></i>Open</span><span><i class="act"><svg><use href="#sell"/></svg></i>Sell</span><span><i class="act dism"><svg><use href="#dism"/></svg></i>Dismantle</span></div>
+        </div>
+        <figcaption class="unseen">The game's inventory. A small icon on each item says whether to craft, open, sell or dismantle it.</figcaption>
+      </figure>
+    </div>
+  </div></section>
 
-  <h2 id="chrome">Chrome and Brave, on a computer</h2>
-  <p>Without a store, Chrome and Brave take an extension only as a folder you load yourself, in their developer mode.</p>
-  <div class="get">
-    <a class="button" id="chrome-get" href="irish-tools.zip" hidden>Download</a>
-    <p data-version="chrome">Looking for the newest version…</p>
-  </div>
-  <ol>
-    <li>Press <b>Download</b> above, and unzip the file. It holds one folder, <b>irish-tools</b>. Keep it somewhere it can stay, not in a folder you clear out.</li>
-    <li>Open <code>chrome://extensions</code> (in Brave, <code>brave://extensions</code>) and turn on <b>Developer mode</b>, top right.</li>
-    <li>Press <b>Load unpacked</b> and choose the <b>irish-tools</b> folder.</li>
-    <li>Open the game, or reload its tab.</li>
-  </ol>
-  <p>Good to know:</p>
-  <ul>
-    <li><b>It doesn't update itself.</b> When a newer version is out, the tools' tab in the game carries an amber dot, and the drawer says so. Download the new file, unzip it over the same folder (replace the files), then press the reload arrow on the extension in <code>chrome://extensions</code>. Your settings are kept.</li>
-    <li><b>It is switched off whenever Developer mode is off.</b> Turn Developer mode back on and it works again.</li>
-    <li>Chrome may show a notice about extensions in developer mode. It is about this kind of install, not about anything the extension does.</li>
-    <li>Chrome and Brave on Android have no extensions. On a phone, use Firefox.</li>
-  </ul>
+  <section class="part"><div class="wide beside turned">
+    <div class="say">
+      <h2>Know a good hire when you're dealt one</h2>
+      <p>Each candidate is ranked against the hands you could still draw. The line under them says whether to hire, reroll or leave the slot empty, and which company they'd do best in.</p>
+    </div>
+    <figure class="game" data-window>
+      <header>Recruit <button type="button" class="switch" role="switch" aria-checked="true"><svg class="flag" aria-hidden="true"><use href="#flag"/></svg>Irish tools<i aria-hidden="true"></i></button></header>
+      <div class="in" inert>
+        <div class="cards" style="text-align:left">
+          <div class="cand"><div class="head"><span style="color:#9EBFFF">Rare</span><span class="b m">34%</span><span class="dim">1</span></div><b>Emil Hart</b><span class="dim">Age 33</span><dl><dt>Production</dt><dd>4</dd><dt>Luck</dt><dd>3</dd><dt>Happiness</dt><dd>2</dd></dl></div>
+          <div class="cand"><div class="head"><span style="color:#C9AFFD">Epic</span><span class="b green m">✓ 91%</span><span class="dim">2</span></div><b>Aoife Lang</b><span class="dim">Age 22</span><dl><dt>Production</dt><dd>7</dd><dt>Luck</dt><dd>4</dd><dt>Happiness</dt><dd>5</dd></dl></div>
+          <div class="cand"><div class="head"><span style="color:#ACC4C9">Common</span><span class="b red m">8%</span><span class="dim">3</span></div><b>Piotr Sands</b><span class="dim">Age 41</span><dl><dt>Production</dt><dd>2</dd><dt>Luck</dt><dd>2</dd><dt>Happiness</dt><dd>3</dd></dl></div>
+        </div>
+        <p class="line m">Hire the one marked ✓: it clears the bar (82%). Each figure: how many new hands' best they beat.</p>
+      </div>
+      <figcaption class="unseen">The game's Recruit window with three candidates. The second is marked with a tick at 91%, and a line says to hire them.</figcaption>
+    </figure>
+  </div></section>
 
-  <h2>Good to know</h2>
-  <ul>
-    <li>The tools are for citizens of The Emerald Accord's member countries, as on the site.</li>
-  </ul>
-</main>
-<script>
-  // The newest version, and the file of it for each browser.
-  const show = latest => {
-    for (const browser of ['firefox', 'chrome']) {
-      const file = latest?.[browser];
-      document.querySelector(`[data-version="${browser}"]`).textContent = file ? `Version ${latest.version}.` : 'No version is out yet.';
-      document.getElementById(`${browser}-get`).hidden = !file;
+  <section class="part"><div class="wide">
+    <div class="say">
+      <h2>See who still has a fight left in them</h2>
+      <p>Every fighter's health, food and pill timer, in their row. Press <b>Check damage left</b> to add up both sides, in what they wear, own and could buy. On a profile, see it for one player, with what the gear would cost.</p>
+    </div>
+    <div class="row three">
+      <figure class="game" data-window>
+        <header>Attackers <button type="button" class="switch" role="switch" aria-checked="true"><svg class="flag" aria-hidden="true"><use href="#flag"/></svg>Irish tools<i aria-hidden="true"></i></button></header>
+        <div class="in" inert style="padding-block:6px"><div class="fighter"><i>V</i><div><p><span>Volkharrow</span><b>1.92M</b></p><div class="vitals m"><span class="vital"><i style="width:88%"></i><svg><use href="#heart"/></svg>114</span><span class="vital food"><i style="width:74%"></i><svg><use href="#food"/></svg>7</span><span class="pill"><svg><use href="#pill"/></svg>5h12m</span></div></div></div>
+<div class="fighter"><i>M</i><div><p><span>Mirelle</span><b>1.4M</b></p><div class="vitals m"><span class="vital"><i style="width:41%"></i><svg><use href="#heart"/></svg>53</span><span class="vital food"><i style="width:90%"></i><svg><use href="#food"/></svg>9</span><span class="pill"><svg><use href="#pill"/></svg>2h40m</span></div></div></div>
+<div class="fighter"><i>T</i><div><p><span>Tam Lin</span><b>986k</b></p><div class="vitals m"><span class="vital"><i style="width:12%"></i><svg><use href="#heart"/></svg>16</span><span class="vital food"><i style="width:30%"></i><svg><use href="#food"/></svg>3</span><span class="pill down"><svg><use href="#nopill"/></svg>11h</span></div></div></div>
+<div class="fighter"><i>H</i><div><p><span>Hob Carrow</span><b>754k</b></p><div class="vitals m"><span class="vital"><i style="width:64%"></i><svg><use href="#heart"/></svg>83</span><span class="vital food"><i style="width:100%"></i><svg><use href="#food"/></svg>10</span></div></div></div>
+<div class="fighter"><i>S</i><div><p><span>Sable</span><b>610k</b></p><div class="vitals m"><span class="vital"><i style="width:96%"></i><svg><use href="#heart"/></svg>125</span><span class="vital food"><i style="width:55%"></i><svg><use href="#food"/></svg>6</span><span class="pill"><svg><use href="#pill"/></svg>7h25m</span></div></div></div>
+<div class="fighter"><i>J</i><div><p><span>Juniper Ash</span><b>402k</b></p><div class="vitals m"><span class="vital"><i style="width:0%"></i><svg><use href="#heart"/></svg>0</span><span class="vital food"><i style="width:10%"></i><svg><use href="#food"/></svg>1</span><span class="pill down"><svg><use href="#nopill"/></svg>9h</span></div></div></div></div>
+        <figcaption class="unseen">Battle rows, each with a fighter's health, food and the time left on their pill.</figcaption>
+      </figure>
+      <figure class="game">
+        <header>Damage left</header>
+        <div class="in" inert><div class="fit"><template shadowrootmode="open"><style>
+    :host { --page:#0D1416;--card:#131C1E;--field:#172225;--edge:#090E0F;--line:#293D41; --text:#B5CBCF;--muted:#7AA1A9;--faint:#4A6D74;--go:#9FCCAA;--bad:#F6A7A4;--warn:#D1BD97;--focus:#368651; --tr-common:#ACC4C9;--tr-uncommon:#98CEB1;--tr-rare:#9EBFFF;--tr-epic:#C9AFFD;--tr-legendary:#C1C397;--tr-mythic:#F6A7A4; display: block; width: min(420px, 100%); margin: 6px auto; flex-shrink: 0; text-align: left; letter-spacing: normal; text-transform: none; }
+    * { box-sizing: border-box; }
+    .buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
+    .buttons > span { display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;padding:0 4px;border-radius:2px;font-weight:var(--app-font-weight,600);font-size:.75rem;line-height:14px;white-space:nowrap;color:#ACC4C9;text-shadow:1px 1px 0 #000;background:linear-gradient(115deg,#172225,#0D1416);border:1px solid #405F65;border-bottom-width:2px; display: flex; max-width: 100%; padding: 4px 8px; line-height: 1.4; white-space: normal; cursor: pointer; }
+    .box { margin-top: 6px; padding: 8px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font-size: 12px; line-height: 1.35; font-weight: var(--app-font-weight, 600); font-variant-numeric: tabular-nums; }
+    .key { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-bottom: 7px; font-size: 11px; color: var(--muted); }
+    .key i { display: inline-block; width: 9px; height: 9px; margin-right: 4px; border-radius: 2px; }
+    .worn { background: #F0A35E; }
+    .owned { background: #B0672E; }
+    .most { background: repeating-linear-gradient(135deg,#6F4522 0 3px,#0D1416 3px 5px); }
+    .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px; }
+    .two > .left { text-align: right; }
+    .big { font-size: 22px; line-height: 1.2; color: #E4EEF0; }
+    .under, .note { font-size: 11px; color: var(--muted); }
+    .bar { display: flex; gap: 1px; height: 7px; background: var(--field); border-radius: 0 3px 3px 0; overflow: hidden; }
+    .left .bar { flex-direction: row-reverse; border-radius: 3px 0 0 3px; }
+    .bar i { flex: none; height: 100%; }
+    .total .bar { height: 14px; margin-top: 5px; }
+    .total { padding-bottom: 8px; }
+    .one { padding: 4px 0; border-top: 1px solid var(--line); min-width: 0; }
+    .who { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 2px; color: #E4EEF0; }
+    .who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .left .who { flex-direction: row-reverse; }
+    .note { padding-top: 6px; border-top: 1px solid var(--line); }
+    :host { width: 100% !important; margin: 0 !important; }
+  </style><div class="inside"><div class="buttons"><span>Damage left ↻</span><span>Show HP and food in rows</span></div><div class="box"><div class="key"><span><i class="worn"></i>wearing</span><span><i class="owned"></i>gear they own</span><span><i class="most"></i>gear they could buy</span></div>
+<div class="total two"><div class="left"><div>Defenders</div><div class="big">2.2M</div>
+<div class="under">830k as worn · 3.1M if they buy</div><div class="bar" aria-hidden="true"><i class="worn" style="width:25.94%"></i><i class="owned" style="width:43.13%"></i><i class="most" style="width:27.81%"></i></div></div><div class="right"><div>Attackers</div><div class="big">1.6M</div>
+<div class="under">810k as worn · 3.2M if they buy</div><div class="bar" aria-hidden="true"><i class="worn" style="width:25.31%"></i><i class="owned" style="width:24.69%"></i><i class="most" style="width:50.00%"></i></div></div></div><div class="two"><div class="left"><div class="one"><div class="who"><span>Bramblefoot</span><b>1.2M</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:19.52%"></i><i class="owned" style="width:37.62%"></i><i class="most" style="width:19.05%"></i></div></div></div><div class="right"><div class="one"><div class="who"><span>Volkharrow</span><b>900k</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:23.81%"></i><i class="owned" style="width:19.05%"></i><i class="most" style="width:57.14%"></i></div></div></div></div><div class="two"><div class="left"><div class="one"><div class="who"><span>Osk</span><b>700k</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:14.29%"></i><i class="owned" style="width:19.05%"></i><i class="most" style="width:9.52%"></i></div></div></div><div class="right"><div class="one"><div class="who"><span>Mirelle</span><b>500k</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:10.48%"></i><i class="owned" style="width:13.33%"></i><i class="most" style="width:14.29%"></i></div></div></div></div><div class="two"><div class="left"><div class="one"><div class="who"><span>Kestrel Nine</span><b>310k</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:5.71%"></i><i class="owned" style="width:9.05%"></i><i class="most" style="width:13.81%"></i></div></div></div><div class="right"><div class="one"><div class="who"><span>Tam Lin</span><b>200k</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:4.29%"></i><i class="owned" style="width:5.24%"></i><i class="most" style="width:4.76%"></i></div></div></div></div>
+<div class="note">3 defenders and 3 attackers listed here, all food eaten, battle bonuses counted. Could buy: up to the most they've spent on gear in a day.</div></div></div></template></div></div>
+        <figcaption class="unseen">The damage both sides have left: 2.2 million for the defenders and 1.6 million for the attackers, with the strongest three on each side.</figcaption>
+      </figure>
+      <figure class="game">
+        <header>On a profile</header>
+        <div class="in" inert><div class="fit"><template shadowrootmode="open"><style>
+    :host { --page:#0D1416;--card:#131C1E;--field:#172225;--edge:#090E0F;--line:#293D41; --text:#B5CBCF;--muted:#7AA1A9;--faint:#4A6D74;--go:#9FCCAA;--bad:#F6A7A4;--warn:#D1BD97;--focus:#368651; --tr-common:#ACC4C9;--tr-uncommon:#98CEB1;--tr-rare:#9EBFFF;--tr-epic:#C9AFFD;--tr-legendary:#C1C397;--tr-mythic:#F6A7A4; display: block; width: min(420px, 100%); margin: 8px auto 0; flex-shrink: 0; text-align: left; letter-spacing: normal; text-transform: none; }
+    * { box-sizing: border-box; }
+    .box { padding: 0 10px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font-size: 12px; line-height: 1.4; font-weight: var(--app-font-weight, 600); font-variant-numeric: tabular-nums; }
+    .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 36px; padding: 0; background: none; border: 0; font-size: 13px; font-family:var(--app-title-font,"Cascadia Mono",Consolas,Monaco,"Courier New",monospace);font-weight:var(--app-title-font-weight,600);letter-spacing:var(--app-title-tracking,normal); }
+    .head span { font-size: 16px; color: var(--muted); }
+    .key { display: flex; flex-wrap: wrap; gap: 2px 12px; padding-bottom: 8px; font-size: 11px; color: var(--muted); }
+    .key i { display: inline-block; width: 9px; height: 9px; margin-right: 4px; border-radius: 2px; }
+    .means { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; padding-bottom: 8px; }
+    .means div { padding: 5px 7px; background: var(--page); border-radius: 5px; font-size: 11px; line-height: 1.3; color: var(--muted); }
+    .means b { display: block; font-size: 13px; font-weight: inherit; color: #E4EEF0; }
+    .build { padding: 7px 0; border-top: 1px solid var(--line); }
+    .line { display: flex; justify-content: space-between; gap: 8px; }
+    .line > :last-child { text-align: right; white-space: nowrap; }
+    .name { color: #E4EEF0; }
+    .under { font-size: 11px; color: var(--muted); }
+    .under b { font-size: 13px; font-weight: inherit; color: #E4EEF0; white-space: nowrap; }
+    .free { color: var(--go); }
+    .pay { color: var(--warn); }
+    .kit { display: flex; align-items: center; gap: 3px; margin-top: 4px; font-size: 11px; color: var(--muted); }
+    .kit span { position: relative; width: 25px; height: 25px; border-radius: 4px; background: var(--field); }
+    .kit img { display: block; width: 100%; height: 100%; padding: 2px; object-fit: contain; }
+    .kit b { position: absolute; right: 1px; bottom: -1px; font-size: 10px; line-height: 1.2; font-weight: inherit; color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 1px 1px 0 #000; }
+    .kit em { margin-left: 3px; font-style: normal; }
+    .bar { display: flex; gap: 2px; height: 11px; margin: 5px 0 3px; }
+    .bar i { height: 100%; }
+    .bar i:last-child { border-radius: 0 3px 3px 0; }
+    .bar { position: relative; }
+    .now { background: #F0A35E; }
+    .bar .plain { position: absolute; top: -2px; bottom: -2px; width: 2px; height: auto; border-radius: 0; background: #E4EEF0; box-shadow: 0 0 0 1px var(--card); }
+    .key .plain { width: 2px; height: 11px; border-radius: 0; background: #E4EEF0; vertical-align: -2px; }
+    .cut { display: flex; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 11px; color: var(--warn); }
+    .cut::after { content: ""; flex: 1; border-top: 1px dashed #6E5521; }
+    .cut + .build, .over + .over { border: 0; }
+    .over { padding: 5px 0; }
+    .over .name { color: var(--text); }
+    .note { padding: 7px 0; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); }
+    :host { width: 100% !important; margin: 0 !important; }
+  </style><div class="box"><span class="head" data-fold>Damage right now<span aria-hidden="true">▴</span></span>
+<div class="key"><span><i class="now"></i>with a pill</span><span><i class="plain"></i>without one</span></div>
+<div class="means"><div><b>₿18k</b>wealth</div><div><b>₿540</b>most on gear in a day</div><div><b>₿210</b>dearest piece</div></div>
+<div class="build"><div class="line"><span class="name">Wearing now</span>
+<span class="free">no gear to buy</span></div><div class="kit"><div class="kit" style="margin:0" role="img" aria-label="uncommon weapon, rare helmet, rare chest, uncommon pants, common boots, rare gloves"><span style="background:#276144"><img loading="lazy" width="25" height="25" src="art/gun.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/helmet.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/chest.webp" alt=""></span><span style="background:#276144"><img loading="lazy" width="25" height="25" src="art/pants.webp" alt=""></span><span style="background:#44555a"><img loading="lazy" width="25" height="25" src="art/boots.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/gloves.webp" alt=""></span></div></div><div class="bar" aria-hidden="true"><i class="now" style="width:36.79%"></i><i class="plain" style="left:23.93%"></i></div>
+<div class="line under"><span><b>412k</b> · no pill 268k</span><span>₿96 ammo, food, pill</span></div></div><div class="build"><div class="line"><span class="name">Best they own</span>
+<span class="free">no gear to buy</span></div><div class="kit"><div class="kit" style="margin:0" role="img" aria-label="epic weapon, rare helmet, epic chest, rare pants, rare boots, rare gloves"><span style="background:#583582"><img loading="lazy" width="25" height="25" src="art/sniper.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/helmet.webp" alt=""></span><span style="background:#583582"><img loading="lazy" width="25" height="25" src="art/chest.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/pants.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/boots.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/gloves.webp" alt=""></span></div></div><div class="bar" aria-hidden="true"><i class="now" style="width:61.61%"></i><i class="plain" style="left:40.18%"></i></div>
+<div class="line under"><span><b>690k</b> · no pill 450k</span><span>₿118 ammo, food, pill</span></div></div><div class="build"><div class="line"><span class="name">Buying epic</span>
+<span class="pay">₿402 · 4 pieces</span></div><div class="kit"><div class="kit" style="margin:0" role="img" aria-label="epic weapon ×2, epic helmet, epic boots"><span style="background:#583582"><img loading="lazy" width="25" height="25" src="art/sniper.webp" alt=""><b>×2</b></span><span style="background:#583582"><img loading="lazy" width="25" height="25" src="art/helmet.webp" alt=""></span><span style="background:#583582"><img loading="lazy" width="25" height="25" src="art/boots.webp" alt=""></span></div><em>+ their own gear</em></div><div class="bar" aria-hidden="true"><i class="now" style="width:100.00%"></i><i class="plain" style="left:65.18%"></i></div>
+<div class="line under"><span><b>1.1M</b> · no pill 730k</span><span>₿131 ammo, food, pill</span></div></div>
+<div class="cut">More than they've spent on gear in a day</div><div class="build over"><div class="line"><span class="name">Buying legendary</span>
+<span class="pay">₿2,380 · 7 pieces</span></div><div class="kit"><div class="kit" style="margin:0" role="img" aria-label="legendary weapon ×3, legendary helmet, legendary chest, legendary pants, legendary gloves"><span style="background:#89622a"><img loading="lazy" width="25" height="25" src="art/tank.webp" alt=""><b>×3</b></span><span style="background:#89622a"><img loading="lazy" width="25" height="25" src="art/helmet.webp" alt=""></span><span style="background:#89622a"><img loading="lazy" width="25" height="25" src="art/chest.webp" alt=""></span><span style="background:#89622a"><img loading="lazy" width="25" height="25" src="art/pants.webp" alt=""></span><span style="background:#89622a"><img loading="lazy" width="25" height="25" src="art/gloves.webp" alt=""></span></div><em>+ their own gear</em></div>
+<div class="line under"><span><b>1.9M</b> · no pill 1.2M</span><span>₿140 ammo, food, pill</span></div></div>
+<div class="note">All food eaten, before battle bonuses. Gear read back to 6 Dec.</div></div></template></div></div>
+        <figcaption class="unseen">A profile's damage right now: in what they wear, in the best they own and in gear they could buy, with what it costs.</figcaption>
+      </figure>
+    </div>
+  </div></section>
+
+  <section class="part" id="drawer"><div class="wide beside">
+    <div>
+      <div class="say">
+        <h2>The bigger tools, one tab away</h2>
+        <p>A small flag sits on the edge of the game. Press it for the tool that goes with the page you're on.</p>
+      </div>
+      <div class="tools">
+        <button type="button" class="pick" data-show="loot" aria-pressed="true"><b>Loot Advisor</b><span>Your scraps, cases and items, and what each is worth crafted, opened or sold. On your inventory.</span></button>
+        <button type="button" class="pick" data-show="training" aria-pressed="false"><b>Employee Training</b><span>What to do next with your employees, ranked by what it adds a day. On your companies.</span></button>
+        <button type="button" class="pick" data-show="fighting" aria-pressed="false"><b>Fighting Build</b><span>Your damage a day, and four builds to fight with for what you'd spend. On your skills, profile and battles.</span></button>
+      </div>
+    </div>
+    <div class="drawer-fit"><div class="game" id="drawer-view"><template shadowrootmode="open"><style>
+    :host { --page:#0D1416;--card:#131C1E;--field:#172225;--edge:#090E0F;--line:#293D41; --text:#B5CBCF;--muted:#7AA1A9;--faint:#4A6D74;--go:#9FCCAA;--bad:#F6A7A4;--warn:#D1BD97;--focus:#368651; --tr-common:#ACC4C9;--tr-uncommon:#98CEB1;--tr-rare:#9EBFFF;--tr-epic:#C9AFFD;--tr-legendary:#C1C397;--tr-mythic:#F6A7A4; color: var(--text); font-size: .85rem; line-height: 1.3; font-weight: var(--app-font-weight, 600); letter-spacing: var(--app-font-tracking, normal); text-align: left; text-transform: none; }
+    * { box-sizing: border-box; }
+    button { font: inherit; color: inherit; cursor: pointer; }
+    a { color: inherit; text-decoration: none; }
+    .key { background:linear-gradient(115deg,#172225,#0D1416);border:1px solid #405F65;border-bottom-width:2px;border-radius:6px;color:#ACC4C9;font-weight:var(--app-font-weight,600);text-shadow:1px 1px 0 #000; }
+    .flag { width: 15px; height: 10px; border-radius: 2px; flex: none; }
+    .head { touch-action: none; cursor: grab; }
+    .full[hidden], .view[hidden] { display: none; }
+    .head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--page); box-shadow: 0 1px 0 var(--edge); z-index: 1; }
+    .head h2 { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; margin: 0; font-size: 1rem; white-space: nowrap; font-family:var(--app-title-font,"Cascadia Mono",Consolas,Monaco,"Courier New",monospace);font-weight:var(--app-title-font-weight,600);letter-spacing:var(--app-title-tracking,normal); }
+    .head h2 span { overflow: hidden; text-overflow: ellipsis; }
+    .head .key { cursor: pointer; }
+    .full { padding: 3px 8px; font-size: .75rem; white-space: nowrap; }
+    .body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 8px; }
+    .view { display: flex; flex-direction: column; gap: 8px; }
+    .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 12px; background: var(--page); box-shadow: 0 -1px 0 var(--edge); font-size: .75rem; color: var(--muted); }
+    .foot button { padding: 2px 8px; background: none; border: 1px solid transparent; border-bottom-width: 2px; border-radius: 6px; white-space: nowrap; }
+    .foot button[aria-pressed="true"] { background:linear-gradient(115deg,#172225,#0D1416);border:1px solid #405F65;border-bottom-width:2px;border-radius:6px;color:#ACC4C9;font-weight:var(--app-font-weight,600);text-shadow:1px 1px 0 #000; }
+    .foot span { margin-left: auto; }
+    .sec { padding: 10px 12px; background: var(--page); border-radius: 6px; box-shadow: 0 0 0 1px var(--edge); }
+    .sec-head { display: flex; align-items: center; gap: 8px; }
+    .sec-head h3 { margin: 0; font-size: .75rem; font-weight: inherit; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+    .grow { flex: 1; }
+    .go { display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;padding:0 4px;border-radius:2px;font-weight:var(--app-font-weight,600);font-size:.75rem;line-height:14px;white-space:nowrap;color:#9FCCAA;text-shadow:1px 1px 0 #000;background:linear-gradient(115deg,#102616,#0D1416);border:1px solid #2A683E;border-bottom-width:2px; }
+    .hold { display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;padding:0 4px;border-radius:2px;font-weight:var(--app-font-weight,600);font-size:.75rem;line-height:14px;white-space:nowrap;color:#ACC4C9;text-shadow:1px 1px 0 #000;background:linear-gradient(115deg,#172225,#0D1416);border:1px solid #405F65;border-bottom-width:2px; }
+    .mind { display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;padding:0 4px;border-radius:2px;font-weight:var(--app-font-weight,600);font-size:.75rem;line-height:14px;white-space:nowrap;color:#D1BD97;text-shadow:1px 1px 0 #000;background:linear-gradient(115deg,#382B11,#0D1416);border:1px solid #6E5521;border-bottom-width:2px; }
+    .verb { padding: 0 7px; font-size: .85rem; line-height: 17px; }
+    .tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 9px; }
+    .tag { display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;padding:0 4px;border-radius:2px;font-weight:var(--app-font-weight,600);font-size:.75rem;line-height:14px;white-space:nowrap;color:#ACC4C9;text-shadow:1px 1px 0 #000;background:linear-gradient(115deg,#203033,#131C1E); }
+    .tag.up { display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;padding:0 4px;border-radius:2px;font-weight:var(--app-font-weight,600);font-size:.75rem;line-height:14px;white-space:nowrap;color:#9FCCAA;text-shadow:1px 1px 0 #000;background:linear-gradient(115deg,#163520,#131C1E); }
+    .tag.down { display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;padding:0 4px;border-radius:2px;font-weight:var(--app-font-weight,600);font-size:.75rem;line-height:14px;white-space:nowrap;color:#F6A7A4;text-shadow:1px 1px 0 #000;background:linear-gradient(115deg,#4C1B1C,#131C1E); }
+    .track { display: flex; height: 8px; border-radius: 99px; background: rgb(0 0 0 / .5); overflow: hidden; }
+    .lt-bar { display: flex; align-items: center; gap: 8px; padding: 0 4px; font-size: .75rem; color: var(--muted); }
+    .lt-bar button { margin-left: auto; padding: 0 8px; }
+    .held { font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+    .basis { font-size: .75rem; color: var(--muted); }
+    .what { white-space: nowrap; text-shadow:1px 1px 0 #000; }
+    .cmp { display: grid; grid-template-columns: auto 1fr auto; gap: 5px 8px; align-items: center; margin-top: 9px; font-variant-numeric: tabular-nums; }
+    .cmp-row { display: contents; color: var(--muted); }
+    .cmp-row i { display: block; height: 8px; border-radius: 99px; background: rgb(0 0 0 / .5); overflow: hidden; }
+    .cmp-row b { display: block; height: 100%; border-radius: 99px; background: linear-gradient(45deg,#293D41,#405F65); }
+    .cmp-row em { font-style: normal; text-align: right; }
+    .cmp-row.win { color: var(--text); }
+    .cmp-row.win b { background: linear-gradient(45deg,#2A683E,#43935D); }
+    .rar { display: grid; grid-template-columns: auto minmax(48px, 1fr) 56px auto; gap: 6px 8px; align-items: center; margin-top: 11px; font-variant-numeric: tabular-nums; }
+    .rar-head span { font-size: .75rem; color: var(--muted); white-space: nowrap; }
+    .rar-head span:first-child { grid-column: 1 / 3; }
+    .rar-head span:nth-child(2) { text-align: right; }
+    .rar-row, .rar-head { display: contents; }
+    .rar-name { line-height: 1.2; white-space: nowrap; }
+    .rar-name small { display: block; font-size: .75rem; color: var(--muted); }
+    .rar-track { position: relative; height: 8px; border-radius: 99px; background: rgb(0 0 0 / .5); }
+    .rar-track::before { content: ""; position: absolute; left: 50%; top: -4px; bottom: -4px; width: 1px; background: var(--muted); }
+    .rar-track b { position: absolute; top: 0; bottom: 0; min-width: 2px; }
+    .rar-track .pos { left: 50%; border-radius: 0 99px 99px 0; background: linear-gradient(45deg,#293D41,#405F65); }
+    .rar-track .neg { right: 50%; border-radius: 99px 0 0 99px; background: linear-gradient(45deg,#802D30,#A93B3F); }
+    .rar-row.win .pos { background: linear-gradient(45deg,#2A683E,#43935D); }
+    .rar-track .cut.pos { border-radius: 0; -webkit-mask: linear-gradient(270deg, transparent, #000 16px); mask: linear-gradient(270deg, transparent, #000 16px); }
+    .rar-track .cut.neg { border-radius: 0; -webkit-mask: linear-gradient(90deg, transparent, #000 16px); mask: linear-gradient(90deg, transparent, #000 16px); }
+    .rar-pace { font-size: .75rem; color: var(--muted); text-align: right; line-height: 1.2; }
+    .rar-pace i { display: block; height: 5px; margin-bottom: 2px; border-radius: 99px; background: rgb(0 0 0 / .5); overflow: hidden; }
+    .rar-pace b { display: block; height: 100%; border-radius: 99px; background: linear-gradient(45deg,#293D41,#405F65); }
+    .rar-pct { text-align: right; color: var(--muted); }
+    .rar-row.win .rar-pct { color: var(--go); }
+    .view:has(.lt-bar) { container: loot / inline-size; }
+    @container loot (max-width: 340px) {.sec-head { flex-wrap: wrap; gap: 4px 7px; }
+    .sec-head .grow:has(+ .verb + .what) { flex-basis: 100%; height: 0; }
+    .rar { grid-template-columns: auto minmax(20px, 1fr) 44px auto; column-gap: 5px; }
+    .rar-head span { white-space: normal; }
+    .rar-pct { font-size: .75rem; }
+    .tags .tag { max-width: 100%; white-space: normal; }
     }
+    @keyframes lt-slide {from { transform: translateX(0); }
+    to { transform: translateX(186%); }
+    }.tv-bar { display: flex; align-items: center; gap: 8px; min-height: 22px; padding: 0 4px; font-size: .75rem; color: var(--muted); }
+    .tv-bar button { margin-left: auto; padding: 0 8px; }
+    @keyframes tv-slide {from { transform: translateX(0); }
+    to { transform: translateX(122%); }
+    }.tv-head { flex-wrap: wrap; row-gap: 4px; }
+    .tv-figure { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; color: var(--muted); }
+    .tv-figure b { font-size: 1.5rem; line-height: 1.1; color: var(--go); font-variant-numeric: tabular-nums; font-family:var(--app-title-font,"Cascadia Mono",Consolas,Monaco,"Courier New",monospace);font-weight:var(--app-title-font-weight,600);letter-spacing:var(--app-title-tracking,normal); text-shadow:1px 1px 0 #000; }
+    .tv-split { margin-top: 9px; gap: 2px; }
+    .tv-split i, .tv-key i { background: linear-gradient(45deg,#293D41,#405F65); }
+    .tv-split i.green, .tv-key i.green { background: linear-gradient(45deg,#2A683E,#43935D); }
+    .tv-keys { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 7px; font-size: .75rem; color: var(--muted); }
+    .tv-key { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+    .tv-key i { width: 8px; height: 8px; border-radius: 2px; }
+    .tv-key b { color: var(--text); font-weight: inherit; font-variant-numeric: tabular-nums; }
+    .tv-meters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+    .tv-meter .track { margin-top: 7px; }
+    .tv-meter .tags { margin-top: 7px; }
+    .tv-fill { background: linear-gradient(45deg,#2A683E,#43935D); }
+    .tv-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .tv-num small { font-size: .75rem; color: var(--muted); }
+    .tv-acts { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 8px; margin-top: 8px; }
+    .tv-act { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; row-gap: 3px; align-items: center; padding: 5px 0; border-top: 1px solid var(--line); }
+    .tv-act .verb { justify-self: start; }
+    .tv-main { min-width: 0; }
+    .tv-who, .tv-sub { display: block; overflow-wrap: anywhere; }
+    .tv-who { text-shadow:1px 1px 0 #000; }
+    .tv-sub { font-size: .75rem; color: var(--muted); }
+    .tv-val { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--go); }
+    .tv-val.neg { color: var(--bad); }
+    .tv-val small { font-size: .75rem; color: var(--muted); }
+    .tv-worth { grid-column: 2 / -1; height: 3px; }
+    .tv-more { display: block; padding-top: 5px; border-top: 1px solid var(--line); font-size: .75rem; color: var(--muted); }
+    .fv-bar { display: flex; align-items: center; gap: 8px; min-height: 22px; padding: 0 4px; font-size: .75rem; color: var(--muted); }
+    .fv-bar button { margin-left: auto; padding: 0 8px; }
+    @keyframes fv-slide {from { transform: translateX(0); }
+    to { transform: translateX(122%); }
+    }.fv-figure { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; color: var(--muted); }
+    .fv-figure b { font-size: 1.5rem; line-height: 1.1; color: var(--text); font-variant-numeric: tabular-nums; font-family:var(--app-title-font,"Cascadia Mono",Consolas,Monaco,"Courier New",monospace);font-weight:var(--app-title-font-weight,600);letter-spacing:var(--app-title-tracking,normal); text-shadow:1px 1px 0 #000; }
+    .fv-choose { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 6px 8px; align-items: center; margin-top: 9px; }
+    .fv-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+    .fv-chip { padding: 1px 7px; border: 1px solid var(--line); border-radius: 6px; background: none; font-size: .75rem; color: var(--muted); white-space: nowrap; }
+    .fv-chip[aria-pressed="true"] { background:linear-gradient(115deg,#172225,#0D1416);border:1px solid #405F65;border-bottom-width:2px;border-radius:6px;color:#ACC4C9;font-weight:var(--app-font-weight,600);text-shadow:1px 1px 0 #000; color: var(--text); }
+    .fv-from { margin-top: 6px; font-size: .75rem; color: var(--faint); }
+    [data-reference] .sec-head { justify-content:space-between; flex-wrap:wrap; font-size:13px; }
+    .fv-picks { margin-top: 4px; }
+    .fv-pick { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; align-items: center; width: 100%; padding: 8px 0 7px; border: 0; border-top: 1px solid var(--line); background: none; text-align: left; font-variant-numeric: tabular-nums; }
+    .fv-pick:first-child { border-top: 0; }
+    .fv-pick[disabled] { cursor: default; }
+    .fv-name { text-shadow:1px 1px 0 #000; }
+    .fv-name i { display: inline-block; width: 1em; font-style: normal; color: var(--muted); }
+    .fv-dmg { text-align: right; white-space: nowrap; }
+    .fv-track { grid-column: 1 / -1; position: relative; height: 8px; border-radius: 99px; background: rgb(0 0 0 / .5); }
+    .fv-track b { display: block; height: 100%; border-radius: 99px; background: linear-gradient(45deg,#2A683E,#43935D); }
+    .fv-track u { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--text); box-shadow: 0 0 0 1px var(--edge); }
+    .fv-sub { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; }
+    .pos { color: var(--go); }
+    .neg { color: var(--bad); }
+    .fv-slot { font-size: .75rem; color: var(--muted); }
+    .fv-key { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: .75rem; color: var(--muted); }
+    .fv-key span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+    .fv-key u { display: inline-block; width: 2px; height: 10px; background: var(--text); }
+    .fv-full { display: block; padding-top: 6px; border-top: 1px solid var(--line); font-size: .75rem; color: var(--muted); }
+    :host { display: block; font-variant-numeric: tabular-nums; }
+    button:focus-visible, a:focus-visible { outline: 2px dashed var(--focus); outline-offset: 1px; }
+    :is(.lt-bar, .tv-bar, .fv-bar) .key { display: grid; place-items: center; width: 28px; height: 22px; margin-left: auto; }
+    .head { cursor: default; background: var(--page); } .head .key { cursor: pointer; }
+    .body { display: grid; overflow: visible; background: var(--card); }
+    .view { grid-area: 1 / 1; visibility: hidden; min-width: 0; align-content: start; }
+    .view[data-shown] { visibility: visible; }
+  </style><div class="head"><h2><svg class="flag" viewBox="0 0 3 2" aria-hidden="true"><rect width="1" height="2" fill="#009A49"/><rect x="1" width="1" height="2" fill="#fff"/><rect x="2" width="1" height="2" fill="#FF7900"/></svg><span>Loot Advisor</span></h2><a class="full key" href="../#loot">Full tool ↗</a></div>
+<div class="body"><div class="view" data-name="loot" inert data-shown><div class="lt-bar"><span>Prices at 02:10 · inventory at 02:10</span>
+<span class="key">↻</span></div>
+<section class="sec">
+<div class="sec-head"><h3>Scraps</h3><span class="held">1,904</span><span class="grow"></span>
+<b class="verb go">Craft</b> <span class="what" style="color:var(--tr-mythic)">Random Mythic</span></div>
+<div class="cmp"><div class="cmp-row win"><span>Craft </span><i><b style="width:100.0%"></b></i><em>₿492.10</em></div><div class="cmp-row"><span>Sell</span><i><b style="width:96.7%"></b></i><em>₿476.00</em></div></div>
+<div class="tags"><span class="tag up">+3.4% over selling</span>
+<span class="tag">1,458 scraps + 32 steel a craft</span>
+<span class="tag">1 craft held</span></div>
+<div class="rar"><div class="rar-head"><span>A scrap crafted, against sold</span><span>sold a day</span><span></span></div>
+<div class="rar-row">
+<span class="rar-name"><span class="what" style="color:var(--tr-common)">Common</span><small>Random</small></span>
+<span class="rar-track"><b class="neg cut" style="width:50.0%"></b></span>
+<span class="rar-pace"><i><b style="width:55%"></b></i>872</span>
+<span class="rar-pct">−132%</span>
+</div><div class="rar-row">
+<span class="rar-name"><span class="what" style="color:var(--tr-uncommon)">Uncommon</span><small>Random</small></span>
+<span class="rar-track"><b class="neg cut" style="width:50.0%"></b></span>
+<span class="rar-pace"><i><b style="width:75%"></b></i>1,595</span>
+<span class="rar-pct">−89%</span>
+</div><div class="rar-row">
+<span class="rar-name"><span class="what" style="color:var(--tr-rare)">Rare</span><small>Random</small></span>
+<span class="rar-track"><b class="neg cut" style="width:50.0%"></b></span>
+<span class="rar-pace"><i><b style="width:79%"></b></i>1,765</span>
+<span class="rar-pct">−57%</span>
+</div><div class="rar-row">
+<span class="rar-name"><span class="what" style="color:var(--tr-epic)">Epic</span><small>Random</small></span>
+<span class="rar-track"><b class="pos" style="width:1.2%"></b></span>
+<span class="rar-pace"><i><b style="width:88%"></b></i>2,206</span>
+<span class="rar-pct">+0.2%</span>
+</div><div class="rar-row">
+<span class="rar-name"><span class="what" style="color:var(--tr-legendary)">Legendary</span><small>Random</small></span>
+<span class="rar-track"><b class="pos" style="width:9.0%"></b></span>
+<span class="rar-pace"><i><b style="width:70%"></b></i>1,416</span>
+<span class="rar-pct">+1.5%</span>
+</div><div class="rar-row win">
+<span class="rar-name"><span class="what" style="color:var(--tr-mythic)">Mythic</span><small>Random</small></span>
+<span class="rar-track"><b class="pos" style="width:20.0%"></b></span>
+<span class="rar-pace"><i><b style="width:29%"></b></i>236</span>
+<span class="rar-pct">+3.4%</span>
+</div></div>
+</section><section class="sec">
+<div class="sec-head"><h3>Cases</h3><span class="held">3</span><span class="grow"></span><b class="verb go">Open</b></div>
+<div class="cmp"><div class="cmp-row win"><span>Open</span><i><b style="width:100.0%"></b></i><em>₿11.88</em></div><div class="cmp-row"><span>Sell</span><i><b style="width:98.0%"></b></i><em>₿11.64</em></div></div>
+<div class="tags"><span class="tag up">+2.1% over selling</span></div>
+</section><section class="sec">
+<div class="sec-head"><h3>Elite Cases</h3><span class="basis">per case</span><span class="grow"></span><b class="verb hold">Sell</b></div>
+<div class="cmp"><div class="cmp-row"><span>Open</span><i><b style="width:79.5%"></b></i><em>₿21.43</em></div><div class="cmp-row win"><span>Sell</span><i><b style="width:100.0%"></b></i><em>₿26.96</em></div></div>
+</section><section class="sec">
+<div class="sec-head"><h3>Items</h3><span class="held">17</span></div>
+<div class="tags"><span class="tag up">Sell 4 · ₿186.83</span>
+<span class="tag">Dismantle 7 · 1,590 scraps</span>
+<span class="tag">Worn 6 · no price</span></div>
+</section></div><div class="view" data-name="training" inert><div class="tv-bar"><span role="status">Read at 02:06</span>
+<span class="key">↻</span></div>
+<section class="sec"><div class="sec-head tv-head"><h3>Profit to gain</h3><span class="grow"></span><span class="tag">Earning ₿136.12 a day</span></div>
+<div class="tv-figure"><b>+₿13.44</b><span>a day</span></div>
+<div class="track tv-split" aria-hidden="true"><i class="green" style="flex:0.6105"></i><i class="gray" style="flex:0.3895"></i></div>
+<div class="tv-keys"><span class="tv-key"><i class="green"></i>Assignments <b>+₿8.21</b></span><span class="tv-key"><i class="gray"></i>Hiring <b>+₿5.23</b></span></div>
+</section><section class="sec tv-meters">
+<div class="tv-meter"><div class="sec-head"><h3>Energy</h3><span class="grow"></span><span class="tv-num">10<small> / 100</small></span></div>
+<div class="track" aria-hidden="true"><b class="tv-fill" style="width:10.0%"></b></div><div class="tags"><span class="tag">full in 8h 59m</span></div></div>
+<div class="tv-meter"><div class="sec-head"><h3>Trained today</h3><span class="grow"></span><span class="tv-num">–</span></div>
+<div class="track" aria-hidden="true"></div><div class="tags"><span class="tag">No trainings left</span></div></div>
+</section><section class="sec">
+<div class="sec-head tv-head"><h3>Spend energy</h3><span class="grow"></span><span class="tag">No energy yet</span></div>
+<div class="tv-acts"><span class="tv-act"><b class="verb go">Replace</b><span class="tv-main"><span class="tv-who">Nora Whelan</span><span class="tv-sub">Harbour Lead</span></span><span class="tv-val">+₿5.234<small> a day</small></span><span class="track tv-worth" aria-hidden="true"><b class="tv-fill" style="width:100.0%"></b></span></span></div></section><section class="sec">
+<div class="sec-head tv-head"><h3>Assignments</h3><span class="grow"></span><span class="tag">7 steps</span><span class="tag up">+₿221.55 over careers</span></div>
+<div class="tv-acts"><span class="tv-act"><b class="verb go">Swap</b><span class="tv-main"><span class="tv-who">Ilse Marin and Tomas Reed</span></span><span class="tv-val">+₿2.826<small> a day</small></span><span class="track tv-worth" aria-hidden="true"><b class="tv-fill" style="width:93.2%"></b></span></span><span class="tv-act"><b class="verb go">Swap</b><span class="tv-main"><span class="tv-who">Wen Castell and Dara Finch</span></span><span class="tv-val">+₿3.033<small> a day</small></span><span class="track tv-worth" aria-hidden="true"><b class="tv-fill" style="width:100.0%"></b></span></span><span class="tv-act"><b class="verb go">Swap</b><span class="tv-main"><span class="tv-who">Andre Solis and Cara Mills</span></span><span class="tv-val">+₿1.219<small> a day</small></span><span class="track tv-worth" aria-hidden="true"><b class="tv-fill" style="width:40.2%"></b></span></span></div><span class="tv-more">4 more steps ↗</span></section><section class="sec">
+<div class="sec-head tv-head"><h3>Check</h3><span class="grow"></span></div>
+<div class="tv-acts"><span class="tv-act"><b class="verb mind">Disabled</b><span class="tv-main"><span class="tv-who">7 companies</span><span class="tv-sub">20 employees idle · planner moves 4 out</span></span></span></div></section></div><div class="view" data-name="fighting" inert><div class="fv-bar"><span role="status">Read at 02:07</span>
+<span class="key">↻</span></div>
+<section class="sec">
+<div class="sec-head"><h3>Your build</h3><span class="grow"></span><span class="tag">Your skills and equipped gear</span></div>
+<div class="fv-figure"><b>1,631,399</b><span>damage a day</span></div>
+<div class="fv-choose"><span class="fv-slot">Food</span><div class="fv-chips"><span class="fv-chip" aria-pressed="false">None</span><span class="fv-chip" aria-pressed="true">Bread</span><span class="fv-chip" aria-pressed="false">Cooked Fish</span><span class="fv-chip" aria-pressed="false">Steak</span></div>
+<span class="fv-slot">Pill</span><div class="fv-chips"><span class="fv-chip" aria-pressed="true">No pill</span><span class="fv-chip" aria-pressed="false">Pill</span></div></div>
+<div class="fv-from">Food from your inventory, pill if one is running now. Tap to change.</div>
+<div class="tags"><span class="tag">Similar roll pricing</span>
+<span class="tag">Income ₿985.53/day</span><span class="tag">Fighting ₿927.83/day</span><span class="tag up">Net +₿57.70/day</span>
+<span class="tag">₿0.57 per 1,000 damage</span></div>
+</section><section class="sec">
+<div class="sec-head"><h3>Builds to fight with</h3><span class="grow"></span><span class="tag">316,788 tried</span></div>
+<div class="fv-key"><span>Damage a day</span><span><u></u>yours</span></div>
+<div class="fv-picks"><span class="fv-pick" aria-expanded="false">
+<span class="fv-name"><i>▸</i>Saver</span>
+<span class="fv-dmg">2,838,548</span>
+<span class="fv-track"><b style="width:79.6%"></b><u style="left:45.8%"></u></span>
+<span class="fv-sub"><span class="tag up">Net +₿102.31/day</span><span class="tag">₿213 gear upfront</span><span class="tag">With pills</span></span>
+</span><span class="fv-pick" aria-expanded="false">
+<span class="fv-name"><i>▸</i>Self-funding</span>
+<span class="fv-dmg">3,109,758</span>
+<span class="fv-track"><b style="width:87.2%"></b><u style="left:45.8%"></u></span>
+<span class="fv-sub"><span class="tag up">Net +₿1.90/day</span><span class="tag">₿356 gear upfront</span><span class="tag">With pills</span></span>
+</span><span class="fv-pick" aria-expanded="false">
+<span class="fv-name"><i>▸</i>Moderate spender</span>
+<span class="fv-dmg">3,346,490</span>
+<span class="fv-track"><b style="width:93.9%"></b><u style="left:45.8%"></u></span>
+<span class="fv-sub"><span class="tag down">Net −₿99.68/day</span><span class="tag">₿369 gear upfront</span><span class="tag">With pills</span></span>
+</span><span class="fv-pick" aria-expanded="false">
+<span class="fv-name"><i>▸</i>Full spender</span>
+<span class="fv-dmg">3,565,599</span>
+<span class="fv-track"><b style="width:100.0%"></b><u style="left:45.8%"></u></span>
+<span class="fv-sub"><span class="tag down">Net −₿198.46/day</span><span class="tag">₿408 gear upfront</span><span class="tag">With pills</span></span>
+</span></div>
+<span class="fv-full">Your skills are kept as they are. Search longer, move skill points, edit a build ↗</span>
+</section></div></div>
+<div class="foot"><button type="button" data-show="loot" data-full="../#loot" aria-pressed="true">Loot Advisor</button><button type="button" data-show="training" data-full="../#training" aria-pressed="false">Employee Training</button><button type="button" data-show="fighting" data-full="../#fighting-build" aria-pressed="false">Fighting Build</button></div></template></div></div>
+  </div></section>
+
+  <section class="part"><div class="wide">
+    <h2>Also in it</h2>
+    <div class="row three more">
+      <div><h3>Whose side you're on</h3><p>Allies and pacts are named on battles, with a reminder to check MU orders when both sides are friends.</p></div>
+      <div><h3>Who can fight</h3><p>Count the War, Eco and Mixed builds in a Military Unit or a country, and who can still respec.</p></div>
+      <div><h3>A shopping list</h3><p>Save a fighting build with its gear for the days you'll fight. It ticks items off as you buy them.</p></div>
+    </div>
+  </div></section>
+
+  <section class="part" id="install"><div class="wide">
+    <h2>Install it</h2>
+    <nav class="routes" aria-label="Your browser"><a href="#firefox">Firefox</a><a href="#android">Firefox on Android</a><a href="#chrome">Chrome</a></nav>
+    <p class="note" id="other" hidden></p>
+
+    <div class="route" id="firefox">
+      <div class="way" data-store hidden>
+        <ol class="steps">
+          <li>In Firefox on your computer, open the tools' page in Mozilla's add-on store.<br><a class="button" href="https://addons.mozilla.org/firefox/addon/irish-tools@we.hawtre.net/">Open the store page</a><p>To find it yourself, open <code>about:addons</code> and search for <b>War Era tools</b>.</p><p>In another browser now? Copy the link and open it in Firefox. <button type="button" class="copy" data-copy="https://addons.mozilla.org/firefox/addon/irish-tools@we.hawtre.net/" hidden>Copy link</button></p></li>
+          <li>Press <b>Add to Firefox</b>, then <b>Add</b>.</li>
+          <li>Open the game, or reload its tab. The flag is on the edge of the page.</li>
+        </ol>
+        <div class="note"><p><strong>It updates itself</strong>Firefox gets new versions from the store.</p><p><strong>Installed it from this page before?</strong>You can keep that copy. It still updates itself.</p></div>
+      </div>
+      <details class="by-file" open><summary hidden>Install the signed file instead</summary><div class="way">
+        <ol class="steps">
+          <li>In Firefox on your computer, press Install.<br><a class="button" data-file="firefox" href="irish-tools.xpi" hidden>Install</a><p data-version="firefox">Looking for the newest version…</p><p data-file="firefox" hidden>In another browser now? Copy the link to the signed add-on and open it in Firefox. <button type="button" class="copy" data-copy="irish-tools.xpi" hidden>Copy link</button></p></li>
+          <li>Firefox asks if this site may install add-ons. Press <b>Continue to installation</b>, then <b>Add</b>.</li>
+          <li>Open the game, or reload its tab. The flag is on the edge of the page.</li>
+        </ol>
+        <div class="note"><p><strong>It updates itself</strong>Firefox looks for a new version once a day.</p><p><strong>If it downloads instead</strong>Open <code>about:addons</code>, press the gear and choose <b>Install Add-on From File</b>. Pick <b>irish-tools.xpi</b>, then <b>Add</b>.</p><p><strong>Signed by Mozilla</strong>Firefox only installs signed add-ons, and this one is.</p></div>
+      </div></details>
+    </div>
+
+    <div class="route" id="android">
+      <div class="way" data-store hidden>
+        <ol class="steps">
+          <li>In Firefox on your phone, open the tools' page in Mozilla's add-on store.<br><a class="button" href="https://addons.mozilla.org/firefox/addon/irish-tools@we.hawtre.net/">Open the store page</a><p>To find it yourself, go to <b>addons.mozilla.org</b> and search for <b>War Era tools</b>.</p><p>In another browser now? Copy the link and open it in Firefox. <button type="button" class="copy" data-copy="https://addons.mozilla.org/firefox/addon/irish-tools@we.hawtre.net/" hidden>Copy link</button></p></li>
+          <li>Press <b>Add to Firefox</b>, then <b>Add</b>.</li>
+          <li>Open <b>menu → Extensions → Irish tools</b> and press <b>Allow</b> if it asks. Firefox doesn't tell you when it's waiting for that.</li>
+          <li>Open the game, or reload its tab.</li>
+        </ol>
+        <div class="note"><p><strong>It updates itself</strong>Firefox gets new versions from the store.</p><p><strong>Only Firefox, on a phone</strong>Chrome and Brave on Android have no extensions.</p></div>
+      </div>
+      <details class="by-file" open><summary hidden>Install the signed file instead</summary><div class="way">
+        <ol class="steps">
+          <li>In Firefox on your phone, download the signed add-on.<br><a class="button" data-file="firefox" href="irish-tools.xpi" hidden>Download</a><p data-version="firefox">Looking for the newest version…</p><p data-file="firefox" hidden>In another browser now? Copy the link and open it in Firefox. <button type="button" class="copy" data-copy="irish-tools.xpi" hidden>Copy link</button></p></li>
+          <li>Open <b>Settings → About Firefox</b> and tap the Firefox logo five times, until it says the debug menu is on.</li>
+          <li>Back in <b>Settings</b>, press <b>Install extension from file</b>, choose <b>irish-tools.xpi</b>, then <b>Add</b>.</li>
+          <li>Open <b>menu → Extensions → Irish tools</b> and press <b>Allow</b> if it asks. Firefox doesn't tell you when it's waiting for that.</li>
+          <li>Open the game, or reload its tab.</li>
+        </ol>
+        <div class="note"><p><strong>Look here for updates</strong>We don't know yet if Firefox on Android updates it by itself. A newer version installs the same way.</p><p><strong>Only Firefox, on a phone</strong>Chrome and Brave on Android have no extensions.</p></div>
+      </div></details>
+    </div>
+
+    <div class="route way" id="chrome">
+      <ol class="steps">
+        <li>Download the file and unzip it. Keep the <b>irish-tools</b> folder somewhere it can stay: the browser runs it from there.<br><a class="button" data-file="chrome" href="irish-tools.zip" hidden>Download</a><p data-version="chrome">Looking for the newest version…</p></li>
+        <li>Open <code>chrome://extensions</code> <button type="button" class="copy" data-copy="chrome://extensions" hidden>Copy</button> in a new tab, and turn on <b>Developer mode</b>, top right.</li>
+        <li>Press <b>Load unpacked</b> and choose the <b>irish-tools</b> folder.</li>
+        <li>Open the game, or reload its tab. The flag is on the edge of the page.</li>
+      </ol>
+      <div class="note"><p><strong>Updating it</strong>An amber dot on the flag means a newer version is out. Download it, unzip it over the same folder, then press the reload arrow on the extension. Your settings are kept.</p><p><strong>Leave Developer mode on</strong>The extension is switched off while it's off. Chrome may remind you about it now and then: that's about how it was installed, not what it does.</p></div>
+    </div>
+  </div></section>
+
+  <section class="part"><div class="wide">
+    <h2>Good to know</h2>
+    <div class="row three more">
+      <div><h3>Who it's for</h3><p>Citizens of The Emerald Accord's member countries, as with the tools on this site.</p></div>
+      <div><h3>You do the playing</h3><p>It reads what the game shows you and adds to the page. It never presses the game's buttons for you.</p></div>
+      <div><h3>Where it runs</h3><p>Only on War Era's pages. It looks up game data through our server, and never asks for your password.</p></div>
+    </div>
+  </div></section>
+</main>
+
+<footer class="end"><div class="wide">The extension's panels here are its own, filled with made-up players and one day's prices. The game's windows around them are redrawn.</div></footer>
+
+<script>
+{
+  const all = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+  // --- The windows: with the extension's marks, or as the game has them ---
+
+  for (const button of all('.switch')) {
+    button.addEventListener('click', () => {
+      const on = button.getAttribute('aria-checked') !== 'true';
+      button.setAttribute('aria-checked', String(on));
+      button.closest('.game').toggleAttribute('data-off', !on);
+    });
+  }
+
+  // --- The drawer: one tool at a time, picked beside it or at its foot ---
+
+  const drawer = document.getElementById('drawer-view').shadowRoot;
+  const show = name => {
+    for (const view of all('.view', drawer)) view.toggleAttribute('data-shown', view.dataset.name === name);
+    for (const b of [...all('[data-show]'), ...all('[data-show]', drawer)]) b.setAttribute('aria-pressed', String(b.dataset.show === name));
+    const picked = drawer.querySelector(`[data-show="${name}"]`);
+    drawer.querySelector('h2 span').textContent = picked.textContent;
+    drawer.querySelector('.full').href = picked.dataset.full;
+  };
+  for (const root of drawer ? [document, drawer] : []) {
+    root.addEventListener('click', e => {
+      const name = e.target.closest?.('[data-show]')?.dataset.show;
+      if (name) show(name);
+    });
+  }
+
+  // --- Installing: the way for this browser, unless the address names another ---
+
+  const ua = navigator.userAgent, routes = all('.route').map(el => el.id);
+  const phone = /Android/.test(ua), apple = /iPhone|iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  const firefox = /Firefox\//.test(ua) && !apple, chrome = /Chrome\//.test(ua);
+  const own = firefox ? (phone ? 'android' : 'firefox') : phone ? 'android' : chrome && !apple ? 'chrome' : null;
+  const named = () => routes.find(id => `#${id}` === location.hash);
+  const route = () => {
+    const at = named() || own || 'firefox';
+    for (const el of all('.route')) el.hidden = el.id !== at;
+    for (const a of all('.routes a')) a.toggleAttribute('aria-current', a.hash === `#${at}`);
+  };
+  route();
+  // The browser goes to the steps the address names. Go up to the heading and
+  // the choice of browser over them, once its own scroll has begun.
+  const toInstall = () => { if (named()) requestAnimationFrame(() => document.getElementById('install').scrollIntoView()); };
+  addEventListener('hashchange', () => { route(); toInstall(); });
+  addEventListener('load', toInstall);
+
+  // True once Mozilla's add-on store lists it for everyone: the store is then
+  // the way to install it in Firefox, with the signed file folded under it.
+  const inStore = false;
+  for (const el of all('[data-store]')) el.hidden = !inStore;
+  for (const el of all('.by-file')) {
+    el.open = !inStore;
+    el.querySelector('summary').hidden = !inStore;
+  }
+
+  const get = document.getElementById('get'), other = document.getElementById('other');
+  if (own === 'firefox') get.textContent = 'Install for Firefox';
+  if (own === 'chrome') get.textContent = 'Install for Chrome';
+  if (own === 'android' && firefox) get.textContent = 'Install for Firefox';
+  if (own === 'android' && !firefox) other.textContent = 'On a phone it needs Firefox. Open this page there to install it.';
+  if (!own) other.textContent = apple ? "iPhones and iPads can't run it. Open this page on a computer, or in Firefox on an Android phone."
+    : "This browser can't run it. Open this page in Firefox, Chrome or Brave.";
+  other.hidden = !other.textContent;
+
+  // Addresses to copy: the signed add-on's, to open in Firefox, and the
+  // browser's own page for extensions, which a page can't link to.
+  for (const button of all('[data-copy]')) {
+    const label = button.textContent;
+    button.hidden = !navigator.clipboard;
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(new URL(button.dataset.copy, location.href).href);
+        button.textContent = 'Copied';
+        setTimeout(() => { button.textContent = label; }, 2000);
+      } catch { button.hidden = true; }
+    });
+  }
+
+  // The newest version, and the file of it for each browser.
+  const files = latest => {
+    for (const el of all('[data-version]')) el.textContent = latest?.[el.dataset.version] ? `Version ${latest.version}` : 'No version is out yet.';
+    for (const el of all('[data-file]')) el.hidden = !latest?.[el.dataset.file];
   };
   fetch('latest.json', { cache: 'no-cache' })
     .then(res => res.ok ? res.json() : null)
-    .then(show, () => show(null));
+    .then(files, () => files(null));
+}
 </script>
 </body>
 </html>

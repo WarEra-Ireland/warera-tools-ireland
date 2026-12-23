@@ -1419,6 +1419,9 @@ html[data-theme="light"] [data-cat="country"]    { --stg-cat: #0369a1; }
   width: 100%; font: inherit; text-align: left; cursor: pointer;
 }
 
+/* The browser extension's card, above the tools' own. */
+.ingame-card { margin-bottom: 14px; }
+
 /* Recent-username quick-pick chips */
 .stg-recent { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .stg-recent-label { color: var(--muted); font-size: 12px; }

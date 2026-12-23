@@ -4,7 +4,13 @@
 # Brave) into extension/dist/chrome/, that folder also zipped as
 # extension/dist/irish-tools-<version>.zip, to unzip and load unpacked.
 #
-#   extension/build.sh [firefox] [chrome]      (both, without either)
+#   extension/build.sh [firefox] [chrome] [store]      (firefox and chrome, without any)
+#
+# store is Firefox's build for Mozilla's add-on store, into
+# extension/dist/store/. The store updates the extension itself and refuses
+# an update_url, so that build has none. Mozilla takes a version number once
+# for an add-on, in the store or out of it, so the store's has a fourth part,
+# .1, and one commit can be signed both ways. All else is as in firefox.
 #
 # The tools' views and marks (userscript/src/) with the site's own modules,
 # in the order userscript/parts.list gives, run as a content script on the
@@ -59,7 +65,7 @@ cd "$(dirname "$0")/.."
 targets=("$@")
 (( ${#targets[@]} )) || targets=(firefox chrome)
 for t in "${targets[@]}"; do
-  [[ $t == firefox || $t == chrome ]] || { echo "build: no target $t (firefox, chrome)" >&2; exit 2; }
+  [[ $t == firefox || $t == chrome || $t == store ]] || { echo "build: no target $t (firefox, chrome, store)" >&2; exit 2; }
 done
 for f in js/wasm/employee_model.js js/wasm/employee_model_bg.wasm; do
   [[ -f $f ]] || { echo "build: no $f (wasm/build.sh writes it, or wasm/fetch.sh)" >&2; exit 1; }
@@ -67,7 +73,7 @@ done
 
 stamp=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
 # Year, month and day, hour and minute (UTC), each a plain number: 2026.1123.152.
-version=$(date -u -d "@$stamp" +%Y).$((10#$(date -u -d "@$stamp" +%m%d))).$((10#$(date -u -d "@$stamp" +%H%M)))
+commit_version=$(date -u -d "@$stamp" +%Y).$((10#$(date -u -d "@$stamp" +%m%d))).$((10#$(date -u -d "@$stamp" +%H%M)))
 worker=$(sed -n "s/^const WORKER_PROD = '\(.*\)';$/\1/p" js/shared.js)
 [[ $worker == https://* ]] || { echo "build: no WORKER_PROD in js/shared.js" >&2; exit 1; }
 # The site's page for the extension: where it is installed from, and its latest.json says the newest version.
@@ -114,8 +120,10 @@ for target in "${targets[@]}"; do
   rm -rf "$out"
   mkdir -p "$out"
   cp -r "$model" "$out/model"
+  version=$commit_version
+  [[ $target != store ]] || version+=.1
   case $target in
-    firefox) browser=Firefox host=(extension/src/frame-link.js) updates_itself=true latest=null page=$site ;;
+    firefox|store) browser=Firefox host=(extension/src/frame-link.js) updates_itself=true latest=null page=$site ;;
     chrome) browser=Chrome host=(extension/src/frame-link.js extension/src/page-link.js) updates_itself=false latest="'${site}latest.json'" page="${site}#chrome" ;;
   esac
 
@@ -161,7 +169,7 @@ for target in "${targets[@]}"; do
   {
     printf '// Written by extension/build.sh: the browser this build is for, and where the site says\n'
     printf '// its newest version (null where the browser updates the extension itself).\n'
-    printf "const RELEASE = { browser: '%s', latest: %s, page: '%s' };\n" "$target" "$latest" "$page"
+    printf "const RELEASE = { browser: '%s', latest: %s, page: '%s' };\n" "${browser,,}" "$latest" "$page"
   } > "$out/release.js"
   cp -- extension/src/{sites.js,background.js,frame.html,frame.js,options.html,options.js,icon.svg,icon-16.png,icon-32.png,icon-48.png,icon-128.png} "$out/"
   for f in "$out"/{sites,background,frame,options,release}.js; do node --check "$f"; done
@@ -177,7 +185,7 @@ const common = {
   description: "The Irish tools inside the game's own pages: your loot, employees, fighting builds and bars, on the real employee model.",
   homepage_url: 'https://we.hawtre.net/',
 };
-const manifest = target === 'firefox' ? {
+const manifest = target !== 'chrome' ? {
   ...common,
   icons: { 48: 'icon.svg', 96: 'icon.svg' },
   browser_specific_settings: {
@@ -186,7 +194,7 @@ const manifest = target === 'firefox' ? {
       strict_min_version: '140.0',
       data_collection_permissions: { required: ['websiteContent'] },
       // Fixed for good: a copy keeps the address it was installed with.
-      update_url: 'https://we.hawtre.net/extension/updates.json',
+      ...(target === 'store' ? {} : { update_url: 'https://we.hawtre.net/extension/updates.json' }),
     },
     gecko_android: { strict_min_version: '142.0' },
   },
