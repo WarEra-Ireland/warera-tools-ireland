@@ -10,6 +10,7 @@
  *    #clockin             Manager Check-In (empty)
  *    #clockin?u=toie      Manager Check-In auto-running for "toie"
  *    #training            Employee Training card guide (no username)
+ *    #loot                Loot Advisor (no username)
  *
  *  Params live inside the hash (after a literal '?') so the whole route
  *  is portable as one fragment and survives static hosting that doesn't
@@ -168,9 +169,17 @@
     writeHash(r.view, r.params);
   }
 
+  // Tools that changed their address: old links move to the new one.
+  const RENAMED = { scrap: 'loot' };
+
   // #home?tool=<tool> was each Irish tool's URL before they had their own;
   // old links move to the tool's own route.
   function upgradeLegacy(r) {
+    if (RENAMED[r.view]) {
+      r.view = RENAMED[r.view];
+      const qs = r.params.toString();
+      nativeReplaceState(null, '', `${location.pathname}${location.search}#${r.view}${qs ? `?${qs}` : ''}`);
+    }
     const tool = r.view === 'home' ? r.params.get('tool') : null;
     if (!tool || !ToolkitShell.supports(tool)) return;
     r.view = tool;

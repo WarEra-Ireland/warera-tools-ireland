@@ -58,6 +58,8 @@ js/
   wasm/           Built employee model: no-modules glue + .wasm (wasm/build.sh or wasm/fetch.sh; not in git)
   employee-training.js Employee Training (#training)
   sp-advisor-core.js Skill Point Advisor rules (cost curve, skill formulas)
+  loot-core.js    Loot Advisor rules: craft costs, roll prices, the sell line, case drops (also runs in Node)
+  loot.js         Loot Advisor (#loot, public; #scrap still opens it)
   fighting-core.js     Fighting build core: pure evaluateStrategy (damage, costs, ledger, pill phases)
   fighting-search.js   Fighting build search: deterministic, resumable frontier and role picks
   fighting-store.js    Saved fighting build snapshots (localStorage, JSON export/import)
@@ -208,6 +210,20 @@ Lists each active company and its current manager using `manager.getByCompanyId`
 The inactive filter uses the game's status. Sorting uses last login, with unknown timestamps last. Payroll is the sum of current hourly wages across all listed contracts multiplied by 3, 6 or 24 hours, assuming contracts and rates stay unchanged. It includes inactive managers and excludes unknown wages with a notice.
 
 This replaces the removed player-worker roster and wage timeline. Hourly payments do not indicate attendance, and the API exposes no manager check-in history. The existing `#clockin?u=toie` route, Irish citizenship restriction and bypass parameter remain supported.
+
+### Loot Advisor (`loot-core.js`, `loot.js`)
+
+Compares selling scraps with crafting gear and selling that, and selling cases with opening them. It reads no player data: scraps are compared per scrap, with no amount, and the case counts are typed. The page shows bars, tiles and a roll map (one square per roll, filled when it is worth listing) in place of prose; the rules sit behind its help button.
+
+A craft costs 6 / 18 / 54 / 162 / 486 / 1,458 scraps and 1 / 2 / 4 / 8 / 16 / 32 steel by rarity (the client's item table; not in `gameConfig`). Craft Random gives the rarity's weapon 30% of the time (`loot.weaponChancePercent`) and each armour piece 14%; choosing the item doubles the steel. Each stat is drawn evenly from the item's `dynamicStats` range. A full-condition item dismantles for every scrap it cost, so a weak roll loses only its steel.
+
+A roll's price comes from the item's `itemMarket` transactions (full condition, quantity 1) of the last 24 hours, or its newest 50 when it sold fewer; up to 300 are read. It is the median of that exact roll from three sales, otherwise of the five nearest sales, then made monotone so a better roll is never cheaper. Scraps are valued at the highest buy order, steel at the lowest sell order; both can be typed over.
+
+Each option (a rarity, at random or as one chosen item) gets a sell line. With rerolling it solves `E[max(price - line, 0)] = steel cost`: rolls above it are listed, the others dismantled and crafted again, and a scrap is worth `line / scraps`. When that falls below the scrap price, or with rerolling off, the line is the scraps' own sale value. The page ranks each rarity's best craft against selling, per scrap, with what one craft needs and gains, so the player picks what to save up for. Each craft also shows how fast its rolls sell: the market's sales a day of the items it lists, weighted by how often each is listed. Crafts worth within 1% of each other pay the same as far as a day's prices can tell, so a rarity's near-ties are shown together (a rarity's row opens its items under it: each one's chance in a random craft, what it pays when chosen, and its roll map, which sells a roll from what its scraps are worth in the best craft, whether the item was crafted or came out of a case) and the best craft is the fastest-selling of those within 1% of the most money. The figures are averages; an item priced on sales older than a day is tagged.
+
+A Case (`case1`) or Elite Case (`case2`) opens into one gear item. Its rarity comes from the client's loot table, cumulative percent from mythic down: Case 0.01 / 0.05 / 0.9 / 8 / 38 / 100, Elite Case 0.5 / 3 / 18 / 50 / 100 (no commons). The item and its roll follow Craft Random; the `openCase` transaction log agrees (4,000 openings of each, weapons 30%). A drop is treated like any item held, crafted or not: it is sold when it sells for at least what its scraps are worth, at the best craft's worth per scrap or the scrap price when no craft beats that, and dismantled otherwise. No margin is added: the roll maps show the prices, and the player judges what is worth the trouble of selling. A case sells at the highest buy order, which can be typed over; when buying at the lowest sell order to open pays, the tool says so (order-book trades carry no market tax; it is charged on the item market only).
+
+A switch turns the page from loot held to buying in. Every way to buy in is ranked by its return on everything spent: the scraps for each rarity's crafts, or a case to open, at the lowest sell order (which can be typed over), and the steel, with the re-crafts of weak rolls. What comes out is sold as it is for loot held, and a craft's row opens the same roll maps.
 
 ### Gear Softcap Advisor (`softcap.js`)
 

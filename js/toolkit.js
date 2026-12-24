@@ -30,7 +30,7 @@
  *       a panel, grouped by category.
  * ═══════════════════════════════════════════════════════════════════ */
 const ToolkitShell = (() => {
-  const TOOLS              = ['advisor', 'clockin', 'training', 'buddy-finder', 'products', 'wealth', 'mu', 'softcap', 'sp-advisor', 'roster'];
+  const TOOLS              = ['advisor', 'clockin', 'training', 'buddy-finder', 'products', 'wealth', 'mu', 'softcap', 'sp-advisor', 'loot', 'roster'];
   const USERNAME_DRIVEN    = new Set(['buddy-finder', 'advisor', 'clockin', 'training', 'products', 'wealth', 'softcap', 'sp-advisor']);
 
   const MODULES = {
@@ -44,6 +44,7 @@ const ToolkitShell = (() => {
     wealth:         () => WealthMonitorTool,
     softcap:        () => GearSoftcapTool,
     'sp-advisor':   () => SkillPointAdvisorTool,
+    loot:           () => LootAdvisorTool,
   };
 
   // Each tool's name, icon and explainer, shown in the tool list, on the
@@ -60,6 +61,7 @@ const ToolkitShell = (() => {
     mu:             { icon: '🪖', title: 'Irish Military Units', desc: `Military Units of Irish nationality, owned by Irish citizens, with a majority-Irish roster.` },
     softcap:        { icon: '🛡️', title: 'Gear Softcap Advisor', desc: `Find the cheapest chest, pants and boots that give the same armor and dodge.` },
     'sp-advisor':   { icon: '🧮', title: 'Skill Point Advisor', desc: `Where your next skill point should go for the most money a day, or the most damage in a war build, and a plan for the levels ahead without a reset.` },
+    loot:           { icon: '📦', title: 'Loot Advisor', desc: `Sell, craft or open what you hold, or buy in to craft: what scraps and cases are worth at the latest prices, and which rolls to sell or dismantle.` },
   };
 
   const $mount    = document.getElementById('stg-mount');
@@ -321,7 +323,7 @@ const ToolkitShell = (() => {
   // `key` picks the category's colour in styles.css.
   const CATEGORIES = [
     { key: 'production', icon: '🏭', name: 'Production', tools: ['advisor', 'clockin', 'training'] },
-    { key: 'profits',    icon: '💰', name: 'Profits',    tools: ['products', 'sp-advisor', 'buddy-finder', 'wealth'] },
+    { key: 'profits',    icon: '💰', name: 'Profits',    tools: ['products', 'sp-advisor', 'loot', 'buddy-finder', 'wealth'] },
     { key: 'combat',     icon: '⚔️', name: 'Combat',     tools: ['mu', 'softcap', 'roster'] },
   ];
   $nav.innerHTML = CATEGORIES.map(c => `<div class="stg-nav-group" data-cat="${c.key}">

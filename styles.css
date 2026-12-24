@@ -2468,6 +2468,164 @@ table.rs-table {
   .spa-table th, .spa-table td { padding: 5px 4px; }
 }
 
+/* Scrap Advisor: classes scoped with loot-. */
+.loot-out { margin-top: 14px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.loot-out h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.loot-out small { color: var(--muted); font-size: 12px; font-weight: 400; }
+.loot-up { color: var(--accent); }
+.loot-down { color: var(--danger); }
+.loot-rarity { font-weight: 600; }
+.loot-warn { color: var(--warn); font-size: 12px; white-space: nowrap; }
+.loot-none { color: var(--muted); font-size: 13px; padding: 6px 0; }
+.loot-tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+.loot-tag-best { color: var(--accent); border-color: var(--accent); }
+.loot-item-head .loot-tag { font-weight: 400; }
+/* One line always, so the maps of a row start level */
+.loot-item-head > span:first-child { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.loot-item-head .loot-pace { flex: none; grid-template-columns: 36px auto; min-width: 36px; }
+
+/* Prices: chips to type over */
+.loot-ticker { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-bottom: 12px; }
+.loot-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--panel); color: var(--muted); font-size: 12.5px; }
+.loot-chip input:not([type="checkbox"]) { width: 5.4em; font: inherit; font-weight: 600; color: var(--text); background: none; border: 0;
+  border-bottom: 1px dashed var(--border-strong); padding: 1px 2px; text-align: right; font-variant-numeric: tabular-nums; }
+.loot-chip input:focus-visible { outline: 2px solid var(--accent); border-radius: 3px; }
+.loot-check { padding: 4px 10px; cursor: pointer; color: var(--text); }
+.loot-check input { width: 15px; height: 15px; accent-color: var(--accent); }
+.loot-ticker-end { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+.loot-refresh { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; }
+.loot-refresh:disabled { opacity: .6; cursor: default; }
+
+/* Panels, tiles and the verdict in them */
+.loot-panel, .loot-tile { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-top: 12px; }
+.loot-panel-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 10px; }
+.loot-panel-head .loot-figure, .loot-tile-head .loot-figure { margin-left: auto; }
+.loot-figure { font-size: 20px; font-weight: 700; }
+.loot-figure small { font-size: 12.5px; }
+.loot-figure .loot-up { font-size: 14px; }
+.loot-figure .loot-big > span { font-size: 20px; }
+/* The question the page answers: loot held, or buying in */
+.loot-mode { margin-bottom: 12px; }
+.loot-mode button { padding: 7px 16px; font-size: 14px; }
+.loot-what { font-weight: 600; }
+.loot-verb { display: inline-block; padding: 2px 10px; border-radius: 6px; font-weight: 700; font-size: 13px; }
+.loot-go { background: var(--accent); color: var(--bg); }
+.loot-hold { background: var(--panel-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
+.loot-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0 12px; }
+.loot-tile { display: flex; flex-direction: column; }
+.loot-tile-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.loot-own { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
+.loot-n { font: inherit; font-weight: 700; color: var(--text); background: var(--panel-2); border: 1px solid var(--border-strong); border-radius: 7px;
+  padding: 2px 7px; min-width: 3.2em; max-width: 7em; text-align: right; font-variant-numeric: tabular-nums; }
+.loot-n:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.loot-do { list-style: none; margin: 12px 0 0; padding: 10px 0 0; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 6px; }
+.loot-do li { padding: 3px 9px; border-radius: 7px; background: var(--panel-2); font-size: 12.5px; }
+
+/* Two bars to compare */
+.loot-cmp { display: grid; gap: 5px; margin-top: 10px; }
+.loot-cmp-row { display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; align-items: center; color: var(--muted); font-size: 12.5px; }
+.loot-cmp-row i { height: 9px; border-radius: 5px; background: var(--panel-2); overflow: hidden; }
+.loot-cmp-row i b { display: block; height: 100%; border-radius: 5px; background: var(--border-strong); }
+.loot-cmp-row em { font-style: normal; min-width: 4.5em; text-align: right; }
+.loot-cmp-row.loot-win { color: var(--text); font-weight: 600; }
+.loot-cmp-row.loot-win i b { background: var(--accent); }
+
+/* What one case averages, under the bars for a count typed */
+.loot-each { margin-top: 8px; color: var(--muted); font-size: 12.5px; }
+.loot-each b { color: var(--text); font-weight: 600; }
+
+/* Bars either side of selling the scraps */
+.loot-side { display: grid; gap: 2px; }
+.loot-side-row, .loot-side-axis { display: grid; grid-template-columns: 210px 1fr 92px 132px; gap: 10px; align-items: center; }
+.loot-near { display: inline-block; width: 1.1em; color: var(--muted); font-weight: 600; }
+/* How fast it sells: sales a day on a log scale */
+.loot-pace { display: inline-grid; grid-template-columns: 52px auto; gap: 6px; align-items: center; min-width: 44px; }
+.loot-pace i { height: 6px; border-radius: 3px; background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--border); overflow: hidden; }
+.loot-pace i b { display: block; height: 100%; background: var(--text); opacity: .7; }
+.loot-pace small { font-variant-numeric: tabular-nums; }
+.loot-side-row { padding: 5px 6px; border: 0; border-radius: 7px; background: none; font: inherit; color: var(--text); text-align: left; cursor: pointer; }
+.loot-side-row:hover, .loot-side-row[aria-expanded="true"] { background: var(--panel-2); }
+.loot-chev { display: inline-block; width: 1.1em; color: var(--muted); font-size: 12px; }
+.loot-side-label { font-weight: 600; }
+.loot-side-label small { font-weight: 400; }
+/* A row that opens nothing */
+.loot-side-row[data-loot-flat] { cursor: default; }
+.loot-side-row[data-loot-flat]:hover { background: none; }
+/* An open rarity: its items and roll maps, set into the list */
+.loot-detail { margin: 4px 0 12px; padding: 12px 14px 4px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); }
+.loot-detail-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.loot-side-label small, .loot-side-val small { display: block; }
+.loot-side-track { position: relative; height: 14px; }
+.loot-side-track::before { content: ""; position: absolute; left: 50%; top: -5px; bottom: -5px; width: 1px; background: var(--border-strong); }
+.loot-side-track b { position: absolute; top: 2px; bottom: 2px; min-width: 2px; border-radius: 3px; }
+.loot-pos { left: 50%; background: var(--accent); }
+.loot-neg { right: 50%; background: var(--danger); opacity: .8; }
+.loot-clip { border-radius: 0 3px 3px 0; -webkit-mask: linear-gradient(90deg, transparent, #000 28px); mask: linear-gradient(90deg, transparent, #000 28px); }
+.loot-side-val { text-align: right; white-space: nowrap; }
+.loot-side-axis { padding: 4px 6px 0; color: var(--muted); font-size: 12px; }
+.loot-side-axis span { grid-column: 2; text-align: center; }
+.loot-side-axis span + span { grid-column: 3; text-align: left; }
+
+/* Roll map: one square per roll */
+.loot-seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 9px; }
+.loot-seg button { border: 0; background: none; font: inherit; font-size: 13px; font-weight: 600; color: var(--loot-c, var(--muted)); padding: 5px 11px; border-radius: 6px; cursor: pointer; min-height: 30px; }
+.loot-seg button[aria-pressed="true"] { background: var(--panel); box-shadow: 0 0 0 1px var(--loot-c, var(--border-strong)); color: var(--loot-c, var(--text)); }
+.loot-key { display: inline-flex; gap: 12px; align-items: center; color: var(--muted); font-size: 12px; }
+.loot-key i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; background: color-mix(in srgb, var(--border) 70%, transparent); }
+.loot-key i.loot-sell { background: var(--accent); }
+.loot-key i.loot-key-pace { width: 22px; height: 6px; vertical-align: 1px; opacity: .7; background: linear-gradient(90deg, var(--text) 60%, var(--panel-2) 60%); }
+.loot-item-own { margin: -2px 0 5px; color: var(--muted); font-size: 12.5px; }
+.loot-item-own b { font-weight: 600; color: var(--text); }
+.loot-items { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(0, 3fr); gap: 14px 22px; align-items: start; }
+.loot-armour { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px 22px; }
+.loot-weapon:empty { display: none; }
+.loot-weapon:empty + .loot-armour { grid-column: 1 / -1; }
+.loot-item-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; margin-bottom: 4px; font-weight: 600; }
+.loot-map { display: grid; gap: 2px; }
+.loot-map-row { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 2px; }
+.loot-map-y { grid-template-columns: 22px repeat(var(--n), minmax(0, 1fr)); }
+.loot-map-y > span { color: var(--muted); font-size: 11px; align-self: center; }
+.loot-dense .loot-map-row { column-gap: 0; }
+.loot-dense .loot-map-y > span { margin-right: 2px; }
+.loot-dense .loot-cell { border-radius: 0; }
+.loot-cell { height: 20px; padding: 0; border: 0; border-radius: 3px; font: inherit; font-size: 11px; color: var(--muted); cursor: pointer;
+  background: color-mix(in srgb, var(--border) 55%, transparent); }
+.loot-cell.loot-sell { color: var(--bg); font-weight: 600; background: color-mix(in srgb, var(--accent) calc(38% + var(--t) * 62%), var(--panel)); }
+.loot-cell { position: relative; }
+.loot-cell.loot-on { outline: 2px solid var(--text); outline-offset: 1px; z-index: 2; }
+/* The square tapped: its roll and price, kept inside the map at either end */
+.loot-cell.loot-on::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 7px); left: 50%; transform: translateX(-50%); padding: 3px 8px;
+  border-radius: 6px; background: var(--text); color: var(--bg); font-size: 12px; font-weight: 600; white-space: nowrap; pointer-events: none; box-shadow: 0 2px 8px #0006; }
+.loot-cell.loot-sell.loot-on::after { background: var(--accent); }
+.loot-cell.loot-tip-start::after { left: 0; transform: none; }
+.loot-cell.loot-tip-end::after { left: auto; right: 0; transform: none; }
+.loot-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.loot-map-axis { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin-top: 2px; }
+.loot-map-name { justify-content: center; }
+.loot-read { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; min-height: 34px; color: var(--muted); }
+.loot-read strong { color: var(--text); font-size: 16px; }
+
+@media (max-width: 760px) {
+  .loot-items { grid-template-columns: 1fr; }
+}
+@media (max-width: 600px) {
+  /* Two lines a row: the name and its figures, then the bar and the meter.
+     The meter keeps one width, so every bar's centre line falls level. */
+  .loot-side-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 10px; padding: 8px 6px; }
+  .loot-side-label { order: 1; flex: 1 1 40%; min-width: 0; }
+  .loot-side-val { order: 2; flex: 0 1 auto; max-width: 58%; white-space: normal; }
+  .loot-side-track { order: 3; flex: 1 1 calc(100% - 106px); height: 12px; align-self: center; }
+  .loot-side-row .loot-pace { order: 4; flex: 0 0 96px; align-self: center; }
+  .loot-side-axis { grid-template-columns: 1fr 96px; }
+  .loot-side-axis span { grid-column: 1; }
+  .loot-side-axis span + span { grid-column: 2; }
+  .loot-figure { margin-left: 0; }
+  .loot-seg button, .loot-refresh { min-height: 36px; }
+  .loot-cell { height: 24px; }
+  .loot-ticker-end { margin-left: 0; }
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  *  IRELAND DONATION DRAW
  *  Public government tool; all classes are scoped with idd-.
