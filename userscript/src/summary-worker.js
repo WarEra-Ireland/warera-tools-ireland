@@ -23,9 +23,10 @@
  *        `team`: { user, companies (EmployeeTeam.entries), homeIncomeTax,
  *        tools ({ rows, complete } from EmployeeTeam.readToolLog, or null) }; `market`:
  *        EmployeeTeam.market's answer.
- *        → { type: 'summary', id, summary, done } each time more of it is
- *          known: first with the planner still searching, then with its
- *          steps, then as the values land; done with the last
+ *        → { type: 'summary', id, summary, steps, done } each time more of
+ *          it is known: first with the planner still searching, then with
+ *          its steps, then as the values land; done with the last. `steps`:
+ *          what to do in the order to do it, by id (StepList)
  *        → { type: 'summary:progress', id, round, comparisons } as the
  *          planner searches, with `longer` once it tries other ways
  *        → { type: 'summary:kept', id, kept } when the plans to keep changed
@@ -48,7 +49,7 @@
  *    { kind: 'summary:train', n, employee, offers, drawnAt, potential, potentialMax }
  *        → { type: 'summary:train', n, train }: a dealt hand priced and
  *          picked from as the site's Train tab does it, on the team of the
- *          last summary once it is done (trainOf); `employee` their id,
+ *          last summary once it is planned (trainOf); `employee` their id,
  *          the rest as the game's Train window has the hand
  *  A newer summary takes the place of one still being worked out.
  *
@@ -64,9 +65,11 @@
   // message that arrived meanwhile is heard between two pieces.
   const waiting = [], channel = new MessageChannel();
   let turning = false;
-  const next = () => { if (!turning && waiting.length) { turning = true; channel.port2.postMessage(0); } };
+  // Pieces wait while a hand is judged: someone is looking at it.
+  const next = () => { if (!turning && waiting.length && !held?.judging) { turning = true; channel.port2.postMessage(0); } };
   channel.port1.onmessage = () => {
     turning = false;
+    if (held?.judging) return;
     const piece = waiting.shift();
     try { piece?.(); } finally { next(); }
   };
@@ -98,39 +101,75 @@
   function teamOf(raw, config, market) {
     const { user } = raw;
     const team = EconomySnapshot.teamOf({ user, homeIncomeTax: raw.homeIncomeTax, companies: raw.companies,
-      toolLog: raw.tools ? { owned: EmployeeAssignments.toolLogOf(user._id, raw.tools.rows), complete: raw.tools.complete } : null });
+      toolLog: raw.tools ? { owned: EmployeeAssignments.toolLogOf(user._id, raw.tools.rows, raw.tools.mine), complete: raw.tools.complete } : null });
     return EconomySnapshot.withSelfWork(team, user, config, market);
   }
+
+  // New hands judged by more workers beside this one (EmployeeSummary's
+  // shareJudging), each this same script, for as long as there are any left:
+  // one after another they take a phone half a minute.
+  const HELPERS = typeof Worker === 'function' ? EmployeeAssignments.plannerWorkers() - 1 : 0;
+  // How many of them judged some, the last time.
+  let helped = 0;
+  function shareJudging(about, take, landed) {
+    const crew = [], judged = new Set();
+    helped = 0;
+    try {
+      for (let n = 0; n < HELPERS; n++) {
+        const helper = new Worker(self.location.href);
+        crew.push(helper);
+        const more = () => { const i = take(); if (i == null) helper.terminate(); else helper.postMessage({ kind: 'summary:judge', i }); };
+        helper.onmessage = ({ data }) => { if (data?.type === 'summary:judged') { helped = judged.add(helper).size; landed(data.i, data.value); more(); } };
+        helper.onerror = e => { e.preventDefault?.(); helper.terminate(); };
+        helper.postMessage({ kind: 'summary:judges', about });
+        more();
+      }
+    } catch (error) { console.warn('[summary] judging new hands on one worker', error); }
+    return () => { for (const helper of crew) helper.terminate(); };
+  }
+  // As such a helper: what the candidates are judged on.
+  let judging = null;
 
   let current = null;
   // The team, prices and values of the last summary asked for: hands are
   // judged on them. `rerolls` follows the page's count; `team` takes a hand
-  // dealt after the read (trainOf); `ready` settles once the summary is done
-  // or given up, and `waiters` look again each time card values land.
+  // dealt after the read (trainOf); `waiters` look again each time card values land.
   // `planned` settles once its plan is there; hurry() has it take the best so far.
+  // `over` settles when a newer summary takes its place. `judging` counts the
+  // hands being judged, and `tells` hear how far that is.
   let held = null;
   function summarise({ id, team: rawTeam, market: rawMarket, rerolls = 0, kept: plans = null, longer = false }) {
     current?.stop();
     held?.abandon();
-    let live = true, plan = { running: true }, due = false, done, settled, hurried = !longer;
+    let live = true, plan = { running: true }, due = false, settled, hurried = !longer;
     const market = EmployeeSummary.marketOf(rawMarket), team = teamOf(rawTeam, rawMarket.config, market);
     const settings = EmployeeAssignments.sanitize(null).settings;
     const refuse = error => { if (live) { stop(); self.postMessage({ type: 'summary:error', id, error: error?.message || String(error) }); } };
-    const waiters = new Set();
-    const kept = { rerolls, team, waiters, ready: new Promise(resolve => { done = resolve; }), planned: new Promise(resolve => { settled = resolve; }),
+    const waiters = new Set(), tells = new Set();
+    let leave;
+    const kept = { rerolls, team, waiters, tells, judging: 0, over: new Promise(resolve => { leave = resolve; }), planned: new Promise(resolve => { settled = resolve; }),
       hurry() { hurried = true; },
       // A newer summary takes over: what waits on this one is told so.
-      abandon() { kept.gone = true; done(); settled(); for (const look of [...waiters]) look(); } };
+      abandon() { kept.gone = true; settled(); leave(); actions.stopJudging(); for (const look of [...waiters]) look(); } };
     const actions = EmployeeSummary.create({
       get team() { return kept.team; }, get market() { return market; }, get plan() { return plan; },
       taken: new Map(), cardSettings: () => settings, workerFactory: pricingHere, workers: 1,
       rank: kind => kind === 'feed' ? 0 : 1, rerolls: () => kept.rerolls,
       onPriced: () => { report(); for (const look of [...waiters]) look(); }, onKept: () => report(),
+      shareJudging,
+      onJudged: (done, of) => { for (const tell of tells) tell('hands', done, of); },
       // New hands on the bench, kept with the extension: given with each hand asked about, told back once more are judged.
       benchKept: EmployeeSummary.benchShelf({ read: () => kept.bench ?? null, write: o => { kept.bench = o; kept.benchTold = false; } }),
     });
     held = Object.assign(kept, { actions, market });
-    function stop() { live = false; actions.dropPricing(); done(); settled(); if (current?.stop === stop) current = null; }
+    function stop() {
+      live = false;
+      actions.dropPricing();
+      settled();
+      if (current?.stop === stop) current = null;
+      // What was still being priced for a hand is asked for again.
+      for (const look of [...waiters]) look();
+    }
     // The summary as it stands, once per turn however many values landed in it.
     function report() {
       if (due || !live) return;
@@ -140,7 +179,7 @@
         if (!live) return;
         try {
           const summary = actions.summary();
-          self.postMessage({ type: 'summary', id, summary, done: !summary.pending });
+          self.postMessage({ type: 'summary', id, summary, steps: StepList.of({ actions, team: kept.team, plan, summary }), done: !summary.pending });
           if (!summary.pending) stop();
         } catch (error) { refuse(error); }
       });
@@ -191,15 +230,56 @@
     });
   }
 
+  // Once the trainings of `kept`'s team are valued with its plan: what a
+  // reroll's energy earns otherwise goes by them. Who is worth keeping,
+  // which takes far longer, changes nothing about a hand. Waited for once: a
+  // hand dealt since then changes the team, and the next one doesn't wait
+  // for everyone to be valued again.
+  const valued = kept => new Promise(resolve => {
+    const look = () => {
+      if (!kept.gone && !kept.valued && !kept.actions.awaitingPlan()) {
+        kept.actions.feedRows();
+        if (kept.actions.feed.batch?.status === 'pending' && kept.actions.feed.jobs?.length) return;
+      }
+      kept.valued = true;
+      kept.waiters.delete(look);
+      resolve();
+    };
+    kept.waiters.add(look);
+    look();
+  });
+
+  // Once hands can be judged on `kept`'s team, or it is gone: planned, a
+  // search under way ending with the best it has, and valued.
+  async function usable(kept, tell) {
+    kept.hurry();
+    tell('plan');
+    await kept.planned;
+    tell('values');
+    await valued(kept);
+  }
+
   // A paid hand judged (EmployeeSummary's handVerdict), in brief: for each
   // candidate who could be priced, where they are worth most, their value
   // there, and where they rank among new hands' best; and for the hand,
   // what to do, the bar and the next reroll's price. PP and money. A hand
   // dealt where nobody works waits for new hands to be judged by the plan
-  // (benchReady), the first time for this team today.
-  async function handOf({ company, slots, boost = 0, scoutKept = false, rerolls, benchKept }) {
-    if (!held) return { error: 'Your employees have not been read yet.' };
-    const kept = held, { actions, team, market } = kept;
+  // (benchReady), the first time for this team today. `tell(stage, done, of)`
+  // hears what it waits for: 'plan', 'values', then 'hands' with how many of
+  // those new hands' candidates are judged.
+  async function handOf(data, tell) {
+    const kept = held;
+    if (!kept) return { error: 'Your employees have not been read yet.' };
+    await usable(kept, tell);
+    if (kept.gone) return AGAIN;
+    tell('hands');
+    kept.judging++;
+    kept.tells.add(tell);
+    try { return await judged(kept, data); } finally { kept.tells.delete(tell); kept.judging--; next(); }
+  }
+  const AGAIN = { error: 'Your employees were read again: judging this hand again.' };
+  async function judged(kept, { company, slots, boost = 0, scoutKept = false, rerolls, benchKept }) {
+    const { actions, team, market } = kept;
     if (Number.isFinite(rerolls)) kept.rerolls = rerolls;
     if (benchKept && typeof benchKept === 'object' && kept.benchTold !== false) kept.bench = benchKept;
     const entry = team.companies.find(x => x.company._id === company);
@@ -208,10 +288,11 @@
     const cands = (slots || []).map(EmployeeSummary.candFormOf);
     // A scouted hand's rerolls roll at the scout's Management only where Reroll all was seen to keep it.
     const management = boost > 0 && scoutKept ? EmployeeModel.CFG.recruiting.recruiterBoostLevels : 0;
-    let v = actions.handVerdict(cands, entry, { management });
+    let v = actions.handVerdict(cands, entry, { management }), workers = null;
     if (v.pending) {
-      await actions.benchReady(entry);
-      if (held?.actions !== actions) return { error: 'Your employees were read again: judging this hand again.' };
+      await Promise.race([actions.benchReady(entry), kept.over]);
+      if (kept.gone) return AGAIN;
+      workers = 1 + helped;
       v = actions.handVerdict(cands, entry, { management });
     }
     const name = x => actions.companyName(x.company);
@@ -231,6 +312,8 @@
       }),
       // With no slot left to hire into: whom the plan moves in here, or null when it disables the company.
       taker: v.take === 'noslot' ? actions.hirePlaces().find(p => p.entry === entry)?.without?.name ?? null : null,
+      // How many workers judged the new hands it waited for; null when it waited for none.
+      workers,
       // New hands judged since the page last kept them: to keep and give with the next hand.
       ...(kept.benchTold === false ? (kept.benchTold = true, { benchKept: kept.bench }) : {}),
     };
@@ -239,18 +322,19 @@
   // A dealt hand priced as the site's Train tab prices it (EmployeeSummary's
   // handRows, the pricer's values with the plan's moves and tools, the
   // career simulation, handPick), on the team of the last summary, once it
-  // is done. `employee`: their id; `offers`, `drawnAt`, `potential`,
+  // is planned and valued. `tell` as handOf's, its last stage 'cards' with
+  // how many of the careers are played. `employee`: their id; `offers`, `drawnAt`, `potential`,
   // `potentialMax` and `boosted` as the game's window has them, so a hand dealt after the
   // read is priced with the potential its draw spent. In brief: each card's
   // value (PP over the career, money, money a day over the working days
   // left), the card to take and why.
-  async function trainOf(data) {
+  async function trainOf(data, tell) {
     const started = performance.now();
     const h = held;
     if (!h) return { error: 'Your employees have not been read yet.' };
-    h.hurry();
-    await h.ready;
-    if (h.gone) return held && held !== h ? trainOf(data) : { error: 'Your employees have not been read yet.' };
+    await usable(h, tell);
+    if (h.gone) return held && held !== h ? trainOf(data, tell) : { error: 'Your employees have not been read yet.' };
+    tell('cards');
     const { actions, market } = h, pp = market.ppValue;
     const found = actions.findEmployee(data.employee);
     if (!found) return { error: "This employee isn't among yours as last read." };
@@ -271,15 +355,21 @@
     const rows = actions.handRows(emp, hand, { held: who });
     const job = actions.pricingJob(emp, rows.map(x => x.c));
     const key = JSON.stringify(['hand', job]);
-    // The pricer's answer, once it lands (its batch is changed in place).
+    // The pricer's answer, once it lands (its batch is changed in place): ahead of the summary's own values.
     const batch = await new Promise(resolve => {
       const look = () => {
-        const b = h.gone ? { status: 'fallback', reason: 'A newer read replaced this one.' } : actions.prepareCardPricing().request(key, [job], 0);
+        const b = h.gone ? { status: 'fallback', reason: 'A newer read replaced this one.' } : actions.prepareCardPricing().request(key, [job], -1);
         if (b.status !== 'pending') { h.waiters.delete(look); resolve(b); }
       };
       h.waiters.add(look);
       look();
     });
+    h.judging++;
+    try { return await played(h, { emp, hand, who, rows, batch, started }, tell); } finally { h.judging--; next(); }
+  }
+  // Its cards priced: the careers played with each, and the card to take.
+  async function played(h, { emp, hand, who, rows, batch, started }, tell) {
+    const { actions, market } = h, pp = market.ppValue;
     actions.withQuotes(rows, batch);
     // The career simulation the Train tab runs on every dealt hand, where the team can be planned.
     let career = null, simMs = null;
@@ -291,7 +381,13 @@
         const inputs = actions.handCareer(rows, emp._id);
         options = EmployeePlanner.careerOptions(inputs.snapshot, emp._id, hand.slots.map(slot => EmployeeSummary.slotCard(slot, hand.rarity, who)),
           { seed: EmployeeSummary.CAREER_SEED, start: 0, count: EmployeeSummary.CAREER_AUTO, energyValue: inputs.energyValue, arrangement: inputs.arrangement, plans: inputs.plans });
-        const outcome = await EmployeeCareer.run(options, {});
+        const all = EmployeeSummary.CAREER_AUTO;
+        let told = -Infinity;
+        const outcome = await EmployeeCareer.run(options, { onProgress: p => {
+          if (performance.now() - told < 100) return;
+          told = performance.now();
+          tell('cards', p.completed, all);
+        } });
         if (!outcome.cancelled) {
           career = { stats: EmployeeModel.api.careerMerge(undefined, outcome.result), arms: options.arms.map(a => a.slot), armPlans: options.arms.map(a => a.plan ?? 0), running: false,
             arrangement: inputs.arrangement, cardParts: inputs.cardParts, planKeys: inputs.planKeys, arrangements: inputs.arrangements };
@@ -341,18 +437,21 @@
     };
   }
 
+  // Tells the page how far the answer to `data` is.
+  const teller = ({ kind, n }) => (stage, done = null, of = null) => self.postMessage({ type: `${kind}:progress`, n, stage, done, of });
+
   function answer(data) {
     if (data.kind === 'summary:stop') { current?.stop(); return; }
+    if (data.kind === 'summary:judges') { judging = data.about; return; }
+    if (data.kind === 'summary:judge') { self.postMessage({ type: 'summary:judged', i: data.i, value: EmployeeSummary.judgeDealt(judging, data.i) }); return; }
     if (data.kind === 'summary:hurry') { if (current) held.hurry(); return; }
     if (data.kind === 'summary:train') {
-      trainOf(data).catch(error => ({ error: error?.message || String(error) }))
+      trainOf(data, teller(data)).catch(error => ({ error: error?.message || String(error) }))
         .then(train => self.postMessage({ type: 'summary:train', n: data.n, train }));
       return;
     }
     if (data.kind === 'summary:hand') {
-      // Judged with the plan: a search under way ends with the best it has.
-      held?.hurry();
-      Promise.resolve(held?.planned).then(() => handOf(data)).catch(error => ({ error: error?.message || String(error) }))
+      handOf(data, teller(data)).catch(error => ({ error: error?.message || String(error) }))
         .then(hand => self.postMessage({ type: 'summary:hand', n: data.n, hand }));
       return;
     }

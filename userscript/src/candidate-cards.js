@@ -13,7 +13,8 @@
  *  of the bar. Where the head can't be told, it sits half over the middle
  *  of the card's top edge. The card is pressable as a whole, so the marks
  *  let clicks through. Under the cards
- *  goes one line saying what to do with the hand and what the figures are.
+ *  goes one line saying what to do with the hand and what the figures are,
+ *  or a bar with what is being done while the hand is judged.
  */
 const CandidateCards = (() => {
   const MARK = 'data-irish-hire';
@@ -71,9 +72,10 @@ const CandidateCards = (() => {
   /**
    * Marks a window found by look(): each card with its mark from
    * `marks` (HireRules.marks: index → { text, scheme }), and
-   * under the cards a line of `legend` (plain text).
+   * under the cards a line of `legend` (plain text), or while there is
+   * none, the bar of `progress` (HandBar.progress).
    */
-  function mark(found, marks, legend) {
+  function mark(found, marks, legend, progress = null) {
     for (const { index, el } of found.cards) {
       const m = marks.get(index);
       if (!m || getComputedStyle(el).position === 'static') { el.querySelector(`:scope > [${MARK}]`)?.remove(); continue; }
@@ -91,12 +93,18 @@ const CandidateCards = (() => {
     // The cards sit in a row of their own: the line goes after it, in what holds it.
     const row = found.cards[0].el.parentElement, holder = row?.parentElement;
     if (!holder || !found.dialog.contains(holder) || !found.cards.every(c => row.contains(c.el))) return;
-    put(holder, 'legend', legend, () => {
-      const line = document.createElement('div');
-      line.style.cssText = 'margin-top:6px;pointer-events:none;font-size:.75rem;line-height:1.35;color:#7AA1A9;text-align:center;';
-      line.textContent = legend;
-      return line;
-    });
+    if (legend != null) {
+      put(holder, 'legend', legend, () => {
+        const line = document.createElement('div');
+        line.style.cssText = 'margin-top:6px;pointer-events:none;font-size:.75rem;line-height:1.35;color:#7AA1A9;text-align:center;';
+        line.textContent = legend;
+        return line;
+      });
+      return;
+    }
+    if (!progress) return;
+    put(holder, 'legend', 'progress', HandBar.make);
+    HandBar.set(holder.querySelector(`:scope > [${MARK}="legend|progress"]`), progress);
   }
 
   /** Takes the marks off the page. */

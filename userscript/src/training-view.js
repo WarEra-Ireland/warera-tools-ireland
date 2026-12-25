@@ -37,6 +37,8 @@ const TrainingView = (() => {
   let el = null, visible = false, loadToken = 0, error = '';
   // The last whole summary with whose it is and when it was read, and the one being worked out.
   let whole = null, coming = null;
+  // The team the worker was last given: { at (when it was read), username }.
+  let given = null;
   // Whose summary is on screen, being read or failed to read.
   let asked = null;
   // While reading or working out: { stage, note }.
@@ -78,12 +80,15 @@ const TrainingView = (() => {
       at('plan');
       // The better plans the planner found on earlier reads, kept with the extension.
       const plans = `kept-plans:${team.user._id}`;
+      given = { at: readAt, username };
       // The hands rerolled today make the next reroll dearer.
       const last = await ModelWorker.summary({ team, market, rerolls: HireMarks.rerollsToday(), kept: Bridge.get(plans, null), longer: !hurried }, {
         onKept: kept => Bridge.set(plans, kept),
         onProgress: p => at('plan', p.longer ? 'trying other ways' : p.round ? `round ${p.round}` : ''),
-        onUpdate: s => {
+        onUpdate: (s, steps) => {
           if (!mine()) return;
+          // While the first summary grows the list grows with it; a newer one replaces it once it is whole.
+          if (!s.pending || !whole) Guide.take(steps);
           if (s.pending !== 'plan') planned ??= performance.now() - began;
           coming = { summary: s, at: readAt, username };
           at(s.pending || 'keep');
@@ -95,6 +100,7 @@ const TrainingView = (() => {
     } catch (e) {
       if (!mine()) return;
       error = e.message || String(e);
+      if (given && given.at !== whole?.at) given = null;
     }
     coming = null;
     busy = null;
@@ -118,20 +124,24 @@ const TrainingView = (() => {
     const status = busy ? `${STAGE_TEXT[busy.stage]}${busy.note ? ` · ${esc(busy.note)}` : ''}…` : error ? `<span class="warn">${esc(error)}</span>` : `Read at ${clock(whole.at)}`;
     el.innerHTML = `<div class="tv-bar"><span role="status">${status}</span>
         <button type="button" class="key" data-refresh ${busy ? 'disabled' : ''} title="Read your employees again">${error && !shown ? 'Try again' : '↻'}</button></div>
-      ${steps}${shown ? TrainingCard.card(shown.summary) : ''}`;
+      ${steps}${shown ? TrainingCard.card(shown.summary, Guide.listHtml()) : ''}`;
   }
 
   // The view waits for the game to load the player and the alliance to answer, and follows who they are.
   GameData.onChange(names => { if (names.includes('user.getMe')) render(); });
   Player.onGate(render);
+  Guide.onChange(render);
+  // Something was done that changes what the rest is worth: read again, the last list staying meanwhile.
+  // One still being worked out is given up for it.
+  Guide.onStale(() => { if (Player.gate().ok && (whole || coming)) load({ hurry: true }); });
 
-  return {
-    name: 'training', title: 'Employee Training', css: `${CSS}${TrainingCard.CSS}`,
+  const api = {
+    name: 'training', title: 'Employee Training', css: `${CSS}${TrainingCard.CSS}${Guide.css}`,
     // The full tool, for the player the game says is playing.
     get href() { return `#training${Player.me()?.username ? `?u=${encodeURIComponent(Player.me().username)}` : ''}`; },
     mount(node) {
       el = node;
-      el.addEventListener('click', e => { if (e.target.closest('[data-refresh]') && !busy) load(); });
+      el.addEventListener('click', e => { if (Guide.press(e)) return; if (e.target.closest('[data-refresh]') && !busy) load(); });
     },
     shown() {
       visible = true;
@@ -141,6 +151,14 @@ const TrainingView = (() => {
     hidden() { visible = false; },
     /** When the employees of the player playing were last read for a whole summary, or null. */
     readAt: () => whole && whole.username === Player.me()?.username ? whole.at : null,
+    /** When the team the worker has for the player playing was read, or null: hands are judged on it before its summary is whole. */
+    teamAt: () => given && given.username === Player.me()?.username ? given.at : null,
+    /** Why the last read or summary failed, or null. */
+    failed: () => error || null,
+    /** For a hand in one of the game's windows: { error } when there is no team to judge it on and none is being read, or null. */
+    unread: () => error && !busy && !api.teamAt() ? { error: `your employees couldn't be read: ${error}` } : null,
+    /** And what it waits for (HandBar.progress's `at`): what the worker said, `at`, else what reading is at, else `then`, its own stage. */
+    waitsAt: (at, then) => at ?? (busy ? { stage: busy.stage } : api.teamAt() ? { stage: then } : null),
     /** Reads the employees (and works out the summary) unless that is under way or fresh: for the hire marks. */
     ensure() {
       if (busy) { hurried = true; ModelWorker.hurry(); return; }
@@ -151,4 +169,5 @@ const TrainingView = (() => {
     timing: () => !timing ? 'not worked out on this page yet'
       : `read in ${(timing.read / 1000).toFixed(1)} s, planned ${((timing.planned - timing.read) / 1000).toFixed(1)} s after, whole ${((timing.whole - timing.read) / 1000).toFixed(1)} s after reading`,
   };
+  return api;
 })();

@@ -44,6 +44,7 @@
     Dock.add(FightingView);
     Dock.add(DiagnosticsView);
     Dock.mount();
+    Guide.mount();
     // The page and its view as last followed: the view can change on the
     // same page, once the game has loaded who the player is.
     let followed = null;
@@ -55,6 +56,7 @@
       BarMarks.keep();
       HireMarks.keep();
       TrainMarks.keep();
+      Guide.keep();
       BattleIntel.keep();
       if (now === followed) return;
       followed = now;

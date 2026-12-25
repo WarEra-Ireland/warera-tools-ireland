@@ -62,6 +62,9 @@ const GameLook = (() => {
     return (globalThis.browser || globalThis.chrome)?.runtime?.getURL(file) ?? file;
   }
 
-  return { vars, titleFont, stroke, badge, key, keyLit, bar, ground, gearPicture };
+  /** A scheme's bright line, to mark something of the game's with. */
+  const lit = (scheme) => SCHEMES[scheme].lit;
+
+  return { vars, titleFont, stroke, badge, key, keyLit, bar, lit, ground, gearPicture };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = GameLook;

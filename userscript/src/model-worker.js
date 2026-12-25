@@ -42,9 +42,15 @@
  *    hurry()                            the summary being worked out goes on with
  *                                       the best plan found so far
  *    stopSummary()                      gives up the summary being worked out
- *    hand({ company, slots, … })        a paid hand judged on the last summary's team;
- *                                       `benchKept`: the last answer's, kept
- *    train({ employee, offers, … })     a dealt hand priced and picked from on it
+ *    hand({ company, slots, … }, { onProgress })
+ *                                       a paid hand judged on the last summary's team,
+ *                                       once it is planned; `benchKept`: the last
+ *                                       answer's, kept; onProgress({ stage ('plan',
+ *                                       'values', 'hands'), done, of })
+ *    train({ employee, offers, … }, { onProgress })
+ *                                       a dealt hand priced and picked from on it,
+ *                                       as soon; onProgress's last stage is 'cards'
+ *                                       (`done` of the `of` careers played)
  *
  *  and the fighting build search's (fighting-worker.js has them):
  *
@@ -126,6 +132,7 @@ const ModelWorker = (() => {
     else if (type === 'career:error') settle(`career:${data.id}`, null, Error(data.error));
     else if (type === 'summary:tables') settle('tables', data, data.error ? Error(data.error) : null);
     else if (type === 'summary:toolCodes') settle(`toolCodes:${data.n}`, data.tools, data.error ? Error(data.error) : null);
+    else if (type === 'summary:hand:progress' || type === 'summary:train:progress') asked.get(`${type.split(':')[1]}:${data.n}`)?.onProgress?.({ stage: data.stage, done: data.done, of: data.of });
     else if (type === 'summary:hand') settle(`hand:${data.n}`, data.hand, data.error ? Error(data.error) : null);
     else if (type === 'summary:train') settle(`train:${data.n}`, data.train, data.error ? Error(data.error) : null);
     else if (type === 'summary:kept') {
@@ -135,7 +142,7 @@ const ModelWorker = (() => {
     }
     else if (type === 'summary:progress') asked.get(`summary:${data.id}`)?.onProgress?.(data);
     else if (type === 'summary') {
-      asked.get(`summary:${data.id}`)?.onUpdate?.(data.summary);
+      asked.get(`summary:${data.id}`)?.onUpdate?.(data.summary, data.steps);
       if (data.done) settle(`summary:${data.id}`, data.summary);
     }
     else if (type === 'summary:error') settle(`summary:${data.id}`, null, Error(data.error));
@@ -262,16 +269,16 @@ const ModelWorker = (() => {
   // A paid hand judged on the last summary's team (the worker's handOf):
   // `company` its id, `slots` the candidates as the game has them, `boost`
   // the hand's Recruiter boost, `scoutKept` whether rerolls keep one.
-  function hand({ company, slots, boost = 0, scoutKept = false, rerolls = 0, benchKept = null }) {
+  function hand({ company, slots, boost = 0, scoutKept = false, rerolls = 0, benchKept = null }, { onProgress = null } = {}) {
     const n = next++;
-    return ask(`hand:${n}`, { kind: 'summary:hand', n, company, slots, boost, scoutKept, rerolls, benchKept });
+    return ask(`hand:${n}`, { kind: 'summary:hand', n, company, slots, boost, scoutKept, rerolls, benchKept }, { onProgress });
   }
   // A dealt hand priced and picked from as the site's Train tab does it, on
   // the last summary's team (the worker's trainOf): `employee` their id, the
   // rest as the game's Train window has the hand.
-  function train({ employee, offers, drawnAt = null, potential = null, potentialMax = null, boosted = null }) {
+  function train({ employee, offers, drawnAt = null, potential = null, potentialMax = null, boosted = null }, { onProgress = null } = {}) {
     const n = next++;
-    return ask(`train:${n}`, { kind: 'summary:train', n, employee, offers, drawnAt, potential, potentialMax, boosted });
+    return ask(`train:${n}`, { kind: 'summary:train', n, employee, offers, drawnAt, potential, potentialMax, boosted }, { onProgress });
   }
   function stopSummary() {
     wanted = 0;

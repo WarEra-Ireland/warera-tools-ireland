@@ -127,6 +127,7 @@ const EmployeeTrainingTool = (() => {
     },
     onKept: () => renderAfter(['team', 'fire', 'side', 'recruit']),
     onHands: () => renderAfter(['recruitResult']),
+    onJudged: (done, of) => hire.judged(done, of),
     // New hands on the bench take seconds to judge: kept for the day, per account.
     benchKept: EmployeeSummary.benchShelf({
       read: () => JSON.parse(localStorage.getItem(`tr-bench-hands-v1:${team?.userId}`) || 'null'),

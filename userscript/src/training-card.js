@@ -130,8 +130,8 @@ const TrainingCard = (() => {
     </section>`;
   }
 
-  /** The summary as HTML. */
-  function card(summary) {
+  /** The summary as HTML. `steps`: the guide's list as HTML, in place of the rows it takes in: all but what to check. */
+  function card(summary, steps = '') {
     const c = EmployeeSummaryCard.of(summary);
     if (!c.employees) return '<p class="note">No employees. Hire into one of your companies to start training.</p>';
     const spendBest = bestOf(c.spend.rows), planBest = bestOf(c.plan.rows);
@@ -140,11 +140,11 @@ const TrainingCard = (() => {
       + (c.scouts.perDay ? tag(c.scouts.left ? `${c.scouts.left}/${c.scouts.perDay} scouts left today` : 'No scout left today') : '');
     const planMeta = !c.plan.steps ? ''
       : tag(plural(c.plan.steps, 'step')) + (c.plan.fewer ? tag(`${c.plan.fewer.on} of ${c.plan.fewer.today} companies`) : '') + (c.plan.fewer?.cost ? tag(`Costs ₿${c.plan.fewer.cost.toFixed(2)} a day`, 'warn') : tag(`${money(c.plan.gain, 2)} over ${c.plan.horizon === 'career' ? 'careers' : plural(c.plan.days, 'day')}${c.plan.cancelled ? ', cut short' : ''}`, 'up'));
-    const list = section('Do now', '', c.now.rows.map(a => act(nowRow(a))).join(''), more(c.now.more, 'to do now', 'to do now'))
+    const list = (steps || section('Do now', '', c.now.rows.map(a => act(nowRow(a))).join(''), more(c.now.more, 'to do now', 'to do now'))
       + section('Spend energy', covers, c.spend.rows.map(a => spendRow(a, spendBest)).join(''), more(c.spend.more, 'action'))
-      + section('Assignments', planMeta, c.plan.rows.map(x => stepRow(x, planBest)).join(''), more(c.plan.more, 'step'))
+      + section('Assignments', planMeta, c.plan.rows.map(x => stepRow(x, planBest)).join(''), more(c.plan.more, 'step')))
       + section('Check', '', c.check.rows.map(a => act(checkRow(a))).join(''), more(c.check.more, 'to check', 'to check'));
-    return gainSection(c) + meterSection(c) + (list || (c.plan.running ? '' : '<p class="note">Nothing to do right now.</p>'));
+    return (steps ? '' : gainSection(c) + meterSection(c)) + (list || (c.plan.running ? '' : '<p class="note">Nothing to do right now.</p>')) + (steps ? gainSection(c) + meterSection(c) : '');
   }
 
   return { card, CSS };

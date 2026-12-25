@@ -9,7 +9,8 @@
  *  A card's mark goes under the card, in the card's own box, so it covers
  *  none of the game's figures (its "+x /day" sits at the card's foot). The
  *  card is pressable as a whole, so the marks let clicks through. Under the
- *  row of cards goes one line saying which card to take and why.
+ *  row of cards goes one line saying which card to take and why, or a bar
+ *  with what is being done while the hand is priced.
  */
 const TrainWindow = (() => {
   const MARK = 'data-irish-train';
@@ -54,9 +55,10 @@ const TrainWindow = (() => {
   /**
    * Marks a window found by look(): each card with its mark from `marks`
    * (TrainRules.marks: index → { text, scheme }), and under the cards a
-   * line of `legend` (plain text, or '' for none).
+   * line of `legend` (plain text), or while there is none, the bar of
+   * `progress` (HandBar.progress).
    */
-  function mark(found, marks, legend) {
+  function mark(found, marks, legend, progress = null) {
     for (const { index, el } of found.cards) {
       const m = marks.get(index);
       if (!m) { el.querySelector(`:scope > [${MARK}]`)?.remove(); continue; }
@@ -78,7 +80,14 @@ const TrainWindow = (() => {
     const row = found.cards[0].el.parentElement;
     if (!row || !found.dialog.contains(row) || !found.cards.every(c => row.contains(c.el))) return;
     const old = row.nextElementSibling?.hasAttribute(MARK) ? row.nextElementSibling : null;
-    if (!legend) { old?.remove(); return; }
+    if (!legend) {
+      let bar = old?.getAttribute(MARK) === 'progress' ? old : null;
+      if (!bar || !progress) old?.remove();
+      if (!progress) return;
+      if (!bar) { bar = HandBar.make(); bar.setAttribute(MARK, 'progress'); row.after(bar); }
+      HandBar.set(bar, progress);
+      return;
+    }
     if (old?.getAttribute(MARK) === `legend|${legend}`) return;
     old?.remove();
     const line = document.createElement('div');

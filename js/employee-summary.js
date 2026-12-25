@@ -28,6 +28,14 @@
  *    onKept()            the keep verdicts landed
  *    onHands()           new hands of a hand dealt on the bench were judged
  *                        (benchVerdict; optional)
+ *    onJudged(done, of)  how many of those new hands' candidates are judged,
+ *                        after each one (optional)
+ *    shareJudging(about, take, landed)
+ *                        has others judge some of those candidates at the
+ *                        same time: take() is the next one's index, or null
+ *                        when none is left, and landed(i, judgeDealt(about,
+ *                        i)) hands it in. `about` can be posted to a worker.
+ *                        Returns what ends it (optional)
  *    benchKept           where those new hands' values are kept from one
  *                        load to the next (benchShelf's; optional)
  *
@@ -291,6 +299,11 @@ const EmployeeSummary = (() => {
       of.forEach((d, i) => nats.set(d, list[i]));
     }
     return dealt.map((d, i) => ({ i, rec: newcomerRecord(formOfDealt(d, entry, nats.get(d)), entry, `dealt:${i}`, ppValue, now) }));
+  }
+  // A new hands' candidate judged, as its values are kept: the `i`th of
+  // `about` ({ bench, team, market, settings, company (the hand's), recs }).
+  function judgeDealt({ bench, team, market, settings, company, recs }, i) {
+    return benchValueOf(judgeNewcomer(bench, team, market, settings, team.companies.find(x => x.company._id === company), recs[i]));
   }
   // New hands of judged candidates (`values`: judgeNewcomer's or null, by
   // their place in dealCandidates' list), weighed at the owner's Management
@@ -1736,7 +1749,8 @@ const EmployeeSummary = (() => {
     // --- A hand dealt on the bench ---
     // New hands of one company at a time (benchPlan, dealtNewcomers), once
     // per team, prices, day and planner inputs: a candidate at a time, each
-    // in its own task, so the page or worker goes on meanwhile. They don't
+    // in its own task, so the page or worker goes on meanwhile, and shared
+    // with others where the host can (host.shareJudging). They don't
     // depend on the hand dealt, so every hand there is judged against them.
     // host.onHands() hears when they are in.
     let benchMemo = { key: null };
@@ -1745,23 +1759,42 @@ const EmployeeSummary = (() => {
       if (benchMemo.key === key) return benchMemo;
       benchMemo.stop?.();
       const { team, market } = host, settings = plannerSettings();
-      const job = { key, bench: benchPlan(team, market, settings), cands: new Map(), values: [], done: false, waiters: [], stop: null };
+      const job = { key, bench: benchPlan(team, market, settings), cands: new Map(), values: [], judged: 0, of: 0, done: false, waiters: [], stop: null };
       benchMemo = job;
       const finish = () => { job.done = true; for (const w of job.waiters.splice(0)) w(); host.onHands?.(); };
       if (!job.bench) { job.done = true; return job; }
       const dealt = dealtNewcomers(team, entry, market.ppValue, { now: job.bench.now });
+      job.of = dealt.length;
       // Kept from an earlier load today: done at once, before anyone waits.
       const shelf = host.benchKept || null, sign = shelf && benchSign(team, entry, settings, job.bench.now);
       const saved = sign && shelf.get(sign, dealt.length);
       if (saved) { job.values = saved; job.done = true; return job; }
-      let timer = null;
-      const step = () => {
-        job.values.push(benchValueOf(judgeNewcomer(job.bench, team, market, settings, entry, dealt[job.values.length].rec)));
-        if (job.values.length < dealt.length) timer = setTimeout(step, 0);
+      // Each index is judged once, here or by whom the host shares them
+      // with. Once all are handed out, those not in yet are judged here too,
+      // the last handed out first, so one that never answers holds nothing up.
+      const queue = dealt.map((_, i) => i), out = [];
+      let timer = null, leave = null;
+      const take = () => { const i = queue.shift(); if (i != null) out.push(i); return i ?? null; };
+      const landed = (i, value) => {
+        if (benchMemo !== job || job.done || job.values[i] !== undefined) return;
+        job.values[i] = value;
+        out.splice(out.indexOf(i), 1);
+        job.judged++;
+        host.onJudged?.(job.judged, dealt.length);
+        if (job.judged < dealt.length) return;
+        job.stop();
         // Some that could not be judged are not kept: the next load tries again.
-        else { if (shelf && job.values.every(Boolean)) shelf.set(sign, job.values); finish(); }
+        if (shelf && job.values.every(Boolean)) shelf.set(sign, job.values);
+        finish();
       };
-      job.stop = () => clearTimeout(timer);
+      const about = { bench: job.bench, team, market, settings, company: entry.company._id, recs: dealt.map(d => d.rec) };
+      const step = () => {
+        const i = take() ?? out.at(-1);
+        landed(i, judgeDealt(about, i));
+        if (!job.done) timer = setTimeout(step, 0);
+      };
+      job.stop = () => { clearTimeout(timer); leave?.(); };
+      leave = host.shareJudging?.(about, take, landed);
       timer = setTimeout(step, 0);
       return job;
     }
@@ -1775,7 +1808,8 @@ const EmployeeSummary = (() => {
     // (whom it moves onto the bench for them, or null), full (that company has
     // no slot today: others must move first), v: { total } }.
     // `pending` while the new hands are still being judged: the candidates
-    // are in, the bar and the take aren't. `days`: the plan's horizon.
+    // are in, the bar and the take aren't, and `judged` ({ done, of }) says
+    // how far that is. `days`: the plan's horizon.
     function benchVerdict(cands, entry, { management = 0 } = {}) {
       const job = benchJob(entry);
       const none = { ready: [], best: null, fresh: null, run: null, prices: null, reachable: false, take: null, bench: true, pending: false };
@@ -1792,9 +1826,10 @@ const EmployeeSummary = (() => {
           full: to !== entry && !v.swap && to.employees.filter(e => !e.leftAt).length >= headcountCap(to.company) };
         return [{ i, s: v.value, here: null, p }];
       });
-      if (!ready.length) return { ...none, pending: !job.done };
+      const judged = { done: job.judged, of: job.of };
+      if (!ready.length) return { ...none, pending: !job.done, judged };
       const best = ready.reduce((a, x) => x.s > a.s ? x : a);
-      if (!job.done) return { ...none, ready, best, pending: true, days: job.bench.days };
+      if (!job.done) return { ...none, ready, best, pending: true, judged, days: job.bench.days };
       const fresh = benchHands(job.values, { management: (team.management || 0) + management });
       const prices = rerollPrices(rerollsDone()), run = fresh.bar(prices), reachable = Number.isFinite(run.rerolls);
       const short = reachable && best.s < run.bar;
@@ -1921,6 +1956,18 @@ const EmployeeSummary = (() => {
       return { prod, wage, mgr, boxes, profit, priced };
     }
 
+    // What a Spend energy action (energyActions' ready) is worth a day,
+    // averaged over the working days it lasts; null without prices or days.
+    function actionPerDay(r) {
+      const pp = host.market?.ppValue;
+      if (!(pp > 0) || !Number.isFinite(r.value)) return null;
+      const days = r.kind === 'train' ? EC.workingDays(r.emp) : r.kind === 'replace' ? r.keep.run.days : r.run?.days;
+      return days > 0 ? (r.total ?? r.value) * pp / days : null;
+    }
+    const actionDetail = r => r.kind === 'train' ? `${plural(r.left, 'training')} left`
+      : r.kind === 'replace' ? keepWhy(r.keep)
+      : `${r.staff} of ${r.cap} slots used${r.once ? ` ${onceText(r.once)}` : ''} · ${runText(r.run)}`;
+
     // --- The summary ---
     // The loaded account in brief, for the Dashboard's card and the in-game
     // view, from the same rows as Next actions:
@@ -1954,14 +2001,7 @@ const EmployeeSummary = (() => {
       const energy = energyNow(), bar = host.team.energyBar;
       const { moved, ready, losing, fire } = energyActions();
       const pp = host.market?.ppValue > 0 ? host.market.ppValue : null;
-      const perDay = r => {
-        if (!pp || !Number.isFinite(r.value)) return null;
-        const days = r.kind === 'train' ? EC.workingDays(r.emp) : r.kind === 'replace' ? r.keep.run.days : r.run?.days;
-        return days > 0 ? (r.total ?? r.value) * pp / days : null;
-      };
-      const detail = r => r.kind === 'train' ? `${plural(r.left, 'training')} left`
-        : r.kind === 'replace' ? keepWhy(r.keep)
-        : `${r.staff} of ${r.cap} slots used${r.once ? ` ${onceText(r.once)}` : ''} · ${runText(r.run)}`;
+      const perDay = actionPerDay, detail = actionDetail;
       const at = entry => ({ companyId: entry.company._id, company: companyName(entry.company), itemCode: entry.company.itemCode });
       const who = emp => {
         const away = EC.awayOf(emp);
@@ -2039,7 +2079,7 @@ const EmployeeSummary = (() => {
       keepSessionOf, plannerSettings, keepSession, modelOf, prepareCardPricing, pricingJob, plannedTool, plannedTools, plannedMove, benched, benchedWhy, isOff, opens, closes, planTeam, countedAt, countedNames, awaitingPlan, sessionFor, toolboxValue, loadKey, actsHere, waitingHands,
       handRows, withQuotes, careerArrangement, careerInputs, handCareer, feedRows, energyValue, dailyActions, energyCurve, selfWorkValue, overflowWork, keepRows,
       scoutsLeft, handRun, rerollPrices, rerollsDone, newcomerImpact, hireImpact, plannedStaff, roomPlanned, onceOf, onceText, priceCandidate, hirePlaces, placements, handVerdict, benchVerdict, benchReady,
-      mismatchOf, fitFor, energyNow, energyFull, minutesTo10, energyActions, trainTagged, idleCompanies, refining, teamTotals, summary,
+      mismatchOf, fitFor, energyNow, energyFull, minutesTo10, energyActions, actionPerDay, actionDetail, trainTagged, idleCompanies, refining, teamTotals, summary,
       // The card pricer and the revision it prices, once something has asked for values.
       get pricer() { return cardPricer; },
       get revision() { return cardRevision; },
@@ -2068,6 +2108,11 @@ const EmployeeSummary = (() => {
         cardRevision = null;
         keepJob = null;
       },
+      /** Gives up judging new hands (benchReady never settles): for a team that is no longer the one asked about. */
+      stopJudging() {
+        benchMemo.stop?.();
+        benchMemo = { key: null };
+      },
       /** A new UTC day: the feed and the keep verdicts are worked out again. */
       newDay() {
         feedMemo.revision = null;
@@ -2077,7 +2122,7 @@ const EmployeeSummary = (() => {
   }
 
   return { create, companyOff, marketOf, handRarity, handKinds, heldOf, slotCard, pendingHand, liveHand, cardTitle, handPick, handFigures, careerPlans, careerArms: armsOf, stayingFigures, contractMove, decisive, CAREER_SEED, CAREER_AUTO, RARITY_NAME, words, traitName, todayUtc, objectId, companyIdle, employeeProfit, canAct, trainedToday, headcountCap, doneToday,
-    untilReset, plural, fmtPP, signedPP, gainLabel, NEW_HIRE_HAPPINESS, respHappiness, candResponsibility, numOrNull, hourlyWage, RARITIES, tierOf, maxStat, candMissing, candFormOf, newcomerRecord, benchPlan, judgeNewcomer, dealtNewcomers, benchHands, benchRank, benchHand, benchSign, benchShelf, BENCH_DEALT, NO_SIDES, countedText, keepVerdict, harmText, fireWhy, fireOnly, odds, rankText, keepWhy, overDays, runText, affordable, nextPrice, feedCosts, withTool, cardKey };
+    untilReset, plural, fmtPP, signedPP, gainLabel, NEW_HIRE_HAPPINESS, respHappiness, candResponsibility, numOrNull, hourlyWage, RARITIES, tierOf, maxStat, candMissing, candFormOf, newcomerRecord, benchPlan, judgeNewcomer, judgeDealt, dealtNewcomers, benchHands, benchRank, benchHand, benchSign, benchShelf, BENCH_DEALT, NO_SIDES, countedText, keepVerdict, harmText, fireWhy, fireOnly, odds, rankText, keepWhy, overDays, runText, affordable, nextPrice, feedCosts, withTool, cardKey };
 })();
 
 if (typeof module !== 'undefined') module.exports = EmployeeSummary;

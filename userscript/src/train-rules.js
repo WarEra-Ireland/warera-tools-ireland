@@ -41,11 +41,10 @@ const TrainRules = (() => {
 
   /**
    * The line under the cards, as plain text: the card to take, over what
-   * span the figures count, then any caveat. `waited`: seconds since the hand was asked about,
-   * while it is being priced.
+   * span the figures count, then any caveat.
    */
-  function legend(train, { waited = 0 } = {}) {
-    if (!train) return `Irish tools: working out this hand…${waited >= 2 ? ` (${Math.round(waited)} s)` : ''}`;
+  function legend(train) {
+    if (!train) return 'Irish tools: working out this hand…';
     if (train.error) return `Irish tools: ${train.error}`;
     const title = slot => train.cards.find(c => c.slot === slot)?.title || 'that card';
     if (train.best == null) return train.none ? 'Irish tools: none of these cards can be valued. Pick by the traits.' : 'Irish tools: working out this hand…';

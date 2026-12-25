@@ -17,7 +17,7 @@ const GameData = (() => {
   // Never read: the equipment for sale.
   const BARRED = /^itemOffer\./;
   // Each wanted procedure, with the test its input has to pass (null: any).
-  const wanted = new Map(), latest = new Map(), seen = new Map(), listeners = new Set();
+  const wanted = new Map(), acts = new Set(), latest = new Map(), seen = new Map(), listeners = new Set();
   let listening = false;
   // Answers held while the tools are still saying what they want (listen's
   // hold): [url, text, sent], in the order they came; null once settled.
@@ -31,6 +31,16 @@ const GameData = (() => {
   function want(name, when = null) {
     if (BARRED.test(name)) throw new Error(`${name} is not read.`);
     wanted.set(name, when);
+  }
+
+  /**
+   * Names something the player does in the game (a move, a training, a
+   * hire) to hear of once the game's server has accepted it: its input says
+   * what was done, so it is told whether or not the answer carries anything.
+   */
+  function wantAct(name) {
+    want(name);
+    acts.add(name);
   }
 
   function proceduresOf(url) {
@@ -79,7 +89,7 @@ const GameData = (() => {
       const when = wanted.get(name);
       if (when === undefined || (when && !when(inputs[i]))) return;
       const data = plain(entries[i]?.result?.data);
-      if (data === undefined) return;
+      if (data === undefined && !(acts.has(name) && entries[i]?.result)) return;
       const answer = { data, at: Date.now(), input: inputs[i] };
       latest.set(name, answer);
       answers.push(answer);
@@ -158,6 +168,6 @@ const GameData = (() => {
     for (const [url, text, sent] of answers) take(url, text, sent);
   }
 
-  return { want, take, note, tap, listen, settle, get, at, inputOf, onChange, seen: () => new Map(seen), isListening: () => listening };
+  return { want, wantAct, take, note, tap, listen, settle, get, at, inputOf, onChange, seen: () => new Map(seen), isListening: () => listening };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = GameData;

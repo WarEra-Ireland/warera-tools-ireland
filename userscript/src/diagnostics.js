@@ -124,6 +124,7 @@ const DiagnosticsView = (() => {
       `Craft window: ${CraftWindow.report()}`,
       `Recruit window: ${CandidateCards.report()} · ${HireMarks.report()}`,
       `Train window: ${TrainWindow.report()} · ${TrainMarks.report()}`,
+      `Guide: ${Guide.report()}`,
       `Listening to the game: ${GameData.isListening() ? 'yes' : 'no'}`,
       'Game data kept:', ...gameData(),
       `Procedures the game has called (${seen.length}):`, ...seen.map(([name, n]) => `  ${name} ×${n}`),

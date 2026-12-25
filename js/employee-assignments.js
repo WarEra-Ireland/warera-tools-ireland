@@ -181,19 +181,36 @@ const EmployeeAssignments = (() => {
   /* The transaction log lists each tool an account gets (toolbox openings,
    * crafting, item market buys) and loses (dismantling, item market sales),
    * with the game item ID its employees later show. Rows may come in any
-   * order. Returns the tools still owned: [{ id, type, bonus, at, how }]. */
-  function toolLogOf(userId, rows) {
-    const owned = new Map();
+   * order. Returns the tools still owned: [{ id, type, bonus, at, how }].
+   *
+   * A tool that wears out leaves no row. `mine`, where the game's own list
+   * was seen ({ at, tools: [{ _id, code, skills, state, maxState }] }, those
+   * in store and those in use), settles that: what the log had by then and
+   * the list lacks is gone, and the list's tools come with their `hours`
+   * left. */
+  function toolLogOf(userId, rows, mine = null) {
+    const owned = new Map(), lost = new Set();
     const sorted = rows.filter(x => x && typeof x === 'object' && Number.isFinite(Date.parse(x.createdAt)))
       .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
     for (const x of sorted) {
       const item = x.item, type = EM.toolTypeOfCode(item?.code);
       if (!type || typeof item._id !== 'string' || !ITEM_ID.test(item._id)) continue;
       const kind = x.transactionType;
-      if (kind === 'dismantleItem' || (kind === 'itemMarket' && x.sellerId === userId && x.buyerId !== userId)) owned.delete(item._id);
+      if (kind === 'dismantleItem' || (kind === 'itemMarket' && x.sellerId === userId && x.buyerId !== userId)) { owned.delete(item._id); lost.add(item._id); }
       else if (['openCase', 'craftItem', 'itemMarket'].includes(kind)) {
         owned.set(item._id, { id: item._id, type, tier: toolTier(item.code), bonus: Number(item.skills?.production) || 0, at: x.createdAt,
           how: kind === 'openCase' ? 'toolbox' : kind === 'craftItem' ? 'crafted' : 'bought' });
+      }
+    }
+    if (mine) {
+      const listed = new Map(mine.tools.map(t => [t._id, t]));
+      for (const t of [...owned.values()]) if (!listed.has(t.id) && Date.parse(t.at) <= mine.at) owned.delete(t.id);
+      for (const [id, t] of listed) {
+        const type = EM.toolTypeOfCode(t.code);
+        // Lost since the list was seen, or no tool.
+        if (!type || (!owned.has(id) && lost.has(id))) continue;
+        owned.set(id, { ...(owned.get(id) || { id, type, tier: toolTier(t.code), bonus: Number(t.skills?.production) || 0, at: new Date(mine.at).toISOString(), how: 'listed' }),
+          hours: Math.max(0, Math.min(TOOL_HOURS, t.state / (t.maxState || 100) * TOOL_HOURS)) || 0 });
       }
     }
     return [...owned.values()];
@@ -202,13 +219,14 @@ const EmployeeAssignments = (() => {
   /* Spare tools: those the account owns, less the ones equipped now and those
    * marked gone. A tool last seen equipped in a company whose roster did not
    * load is taken as still there. Capacity left is the last reading while
-   * equipped; a tool never seen equipped is taken as new. Spent tools are left out. */
+   * equipped or what the game's own list said, the lower of the two: a tool
+   * only wears. One with neither is taken as new. Spent tools are left out. */
   function sparesOf(owned, equippedIds, settings, unloaded = new Set()) {
     if (!owned) return [];
     const skip = new Set([...equippedIds, ...settings.gone]);
     return owned.filter(t => !skip.has(t.id) && !unloaded.has(settings.seenEquipped[t.id]?.company)).map(t => {
       const seen = settings.seenEquipped[t.id] || null;
-      return { ...t, hours: seen ? seen.hours : TOOL_HOURS, seen };
+      return { ...t, hours: Math.min(seen?.hours ?? TOOL_HOURS, t.hours ?? TOOL_HOURS), seen };
     }).filter(t => t.hours > 0);
   }
 
@@ -869,7 +887,14 @@ const EmployeeAssignments = (() => {
       // Product switches: null when the planner ran without them.
       products: snapshot.switches ? { switches: result.switches || [], holds: result.search.switchHolds || [],
         tools: snapshot.tools.map(t => ({ id: t.id, type: t.type, bonus: t.bonus })) } : null,
-      tools: result.arrangement.map(a => ({ employee: a.employee, tool: a.tool ? tool(a.tool) : null })) };
+      tools: result.arrangement.map(a => ({ employee: a.employee, tool: a.tool ? tool(a.tool) : null })),
+      // What it changes by id, beside its moves: the companies on a new product, and who ends with
+      // another tool than they hold (`tool` null: none), named as the steps name it.
+      switched: (result.switched || []).map(x => ({ company: x.company, product: x.product })),
+      gives: changed.filter(a => a.tool !== (emp(a.employee).equipped?.id || null)).map(a => {
+        const t = newTool(a.employee) || emp(a.employee).equipped;
+        return { employee: a.employee, tool: a.tool || null, label: t ? toolLabel(names(t, a.employee)) : null };
+      }) };
   }
 
   // Short reason tags for an employee's change.
@@ -1991,6 +2016,6 @@ const EmployeeAssignments = (() => {
     return { reset, request, reprioritize, cancel, get generation() { return generation; },
       dispose() { generation++; stopAll(); batches.clear(); } };
   }
-  return { mount, busyBar, plannerWorker, plannerWorkers: cardWorkers, searchLonger, sanitize, savedSettings, fieldErrors, snapshotOf, turnedOn, runRange, picksRunning, teamAfter, selfWorkIn, savedSpecializations, dailyTrainings, careerDays, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planCards, planView, planBrief, toolTiers, toolItems, toolNames, toolLabel };
+  return { mount, busyBar, timedBar, plannerWorker, plannerWorkers: cardWorkers, searchLonger, sanitize, savedSettings, fieldErrors, snapshotOf, turnedOn, runRange, picksRunning, teamAfter, selfWorkIn, savedSpecializations, dailyTrainings, careerDays, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planCards, planView, planBrief, toolTiers, toolItems, toolNames, toolLabel };
 })();
 if (typeof module !== 'undefined') module.exports = EmployeeAssignments;

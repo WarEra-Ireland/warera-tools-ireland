@@ -23,6 +23,7 @@ const EmployeeHireForm = (() => {
   const node = typeof module !== 'undefined' && typeof require === 'function';
   const EC = node ? require('./employee-core.js') : EmployeeCore;
   const Summary = node ? require('./employee-summary.js') : EmployeeSummary;
+  const { timedBar } = node ? require('./employee-assignments.js') : EmployeeAssignments;
   const { STAT } = node ? require('./employee-hand-view.js') : EmployeeHandView;
   const { RARITY_NAME, RARITIES, NEW_HIRE_HAPPINESS, respHappiness, candResponsibility, numOrNull, tierOf, maxStat, candMissing,
     traitName, todayUtc, objectId, canAct, headcountCap, plural, signedPP, keepVerdict, keepWhy, overDays, nextPrice } = Summary;
@@ -583,6 +584,16 @@ const EmployeeHireForm = (() => {
         <p class="tr-calc-sub">${note}</p>`}`;
     }
 
+    // How many of the new hands' candidates are judged, in words; and the
+    // bar on screen moved on to it, without drawing the rest again.
+    const judgedText = ({ done, of }) => ` · ${done} of ${of}`;
+    function judged(done, of) {
+      const $says = document.querySelector('[data-judged]'), $bar = $says?.closest('.tr-verdict').querySelector('.tr-refine-bar > i');
+      if (!$bar) return;
+      $says.textContent = judgedText({ done, of });
+      $bar.style.width = `${(100 * done / of).toFixed(1)}%`;
+    }
+
     // A hand dealt where nobody works once the plan is carried out: each
     // candidate by what the plan makes of them, against new hands judged
     // the same way (benchVerdict), which take a few seconds the first time.
@@ -615,7 +626,7 @@ const EmployeeHireForm = (() => {
       }
       const note = `${Summary.companyOff(entry) ? `${here} is disabled` : `Your plan disables ${here}`}: a hire there waits on the bench, paid nothing and not ageing, until your plan swaps them into a working company. So each candidate is worth what your plan gains with them on the bench${over}, moved or swapped for anyone, working or benched, and rerolling is judged against new hands worked out the same way.`;
       if (hand.pending) {
-        $verdict.innerHTML = `<div class="tr-verdict muted"><span class="tr-verdict-take">Judging new hands…</span><small>Your plan is worked out again with each of ${Summary.BENCH_DEALT * 5} candidates the game could deal, a few seconds the first time today.</small></div><p class="tr-calc-sub">${note}</p>`;
+        $verdict.innerHTML = `<div class="tr-verdict muted"><span class="tr-verdict-take">Judging new hands<span data-judged>${judgedText(hand.judged)}</span>…</span>${timedBar(hand.judged.done / hand.judged.of)}<small>Your plan is worked out again with each of ${Summary.BENCH_DEALT * 5} candidates the game could deal, a few seconds the first time today.</small></div><p class="tr-calc-sub">${note}</p>`;
         return;
       }
       const best = hand.best, name = `Candidate ${LETTERS[best.i]}`, { p } = best;
@@ -715,7 +726,7 @@ const EmployeeHireForm = (() => {
     });
     }
 
-    return { render, renderResult, hirePrefs, prefsHtml, typicalHireHarm,
+    return { render, renderResult, judged, hirePrefs, prefsHtml, typicalHireHarm,
       get rerolls() { return recruit.rerolls; },
       syncDay,
       /** The form for another company's hand. */

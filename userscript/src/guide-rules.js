@@ -1,0 +1,342 @@
+/*
+ *  GUIDE RULES  (no DOM, no network)
+ *  What the guide makes of the steps to take (StepList), of what the player
+ *  then does in the game, and of what is on the page (PageProbes' guide):
+ *  which steps are done, which is next, and what to press for it now.
+ *
+ *  Nothing is taken as done because it was pointed at: a step is done when
+ *  the game's own answers say the team is as the step wants it. Those come
+ *  as facts, each what is now true ({ at, emp, company } someone works
+ *  there; { at, company, item } it makes that; …), so that they can be laid
+ *  over a newer read of the team that doesn't show them yet.
+ *
+ *    follow(list, facts)             the team of a list with the facts laid over it
+ *    factsOf(name, input, data, team, at)   what an answer of the game's says
+ *    apply(team, fact)               lays one fact over it
+ *    done(step, team)                whether a step is done
+ *    lacks(steps, team, missing)     whether a step gives a tool the player doesn't have (`missing(id)`)
+ *    title(step, team)               { verb, tone, who, sub, people }: a step in words
+ *    aim(step, team, seen, { path, from, judging }) what to press for it now, on the page as `seen`,
+ *                                    `judging` while the marks on a hand are still being worked out,
+ *                                    `wrong` when the plan counts a tool the player doesn't have:
+ *      { key    the stage it is at, the same while the same thing is to be pressed
+ *        text   what to do, in words
+ *        at     the element to press, by place, or null
+ *        drop   where to drag it to, or null
+ *        reach  { at, part }: a list to scroll first, the thing to press being drawn only near what is seen: the list, and how far down it, 0 to 1; or null
+ *        tags   [{ at, text, tone }]: marks on several elements
+ *        lost   a tool the game's own window doesn't have, or null
+ *        link   a page of the game to go to first, or null
+ *        asks   whether pressing it brings up a confirmation
+ *        wait   whether there is nothing to do but wait
+ *        stuck  whether the game won't allow it: the step can only be skipped }
+ *  Runs in the extension and in Node (module.exports).
+ */
+const GuideRules = (() => {
+  const LIST = '/companies';
+  // What a training, a recruit, a reroll and a turn of work cost.
+  const COST = 10;
+  // A read of the team may be this much behind what the game has since said.
+  const BEHIND = 5 * 60 * 1000;
+  // Everything the player can do that a step waits for, and what the game loads that shows the team.
+  const ACTS = ['employee.move', 'employee.applyWorkforce', 'employee.fire', 'employee.recruit', 'employee.rerollAll', 'employee.hire', 'employee.drawTraining', 'employee.pickTraining',
+    'company.toggleActivation', 'company.changeProducedItem', 'company.work', 'tool.equip', 'tool.unequip'];
+  const READS = ['employee.getCompanyRoster', 'employee.getCompanyRosters', 'employee.getMyEmployees', 'company.getById'];
+  const id = x => x == null ? null : String(x._id ?? x);
+  const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+  // --- The team ---
+
+  /** The team of a list, with the facts it may not show yet laid over it. */
+  function follow(list, facts = []) {
+    const team = { list, people: structuredClone(list.people), companies: structuredClone(list.companies), spent: 0, trained: new Set(), hired: new Map(), worked: new Map() };
+    for (const f of facts) {
+      if (f.at < list.at - BEHIND) continue;
+      // A hand or a pick from before the last card the list shows, a hire or a turn of work the list has already counted is not laid over it again.
+      if (f.pick != null && team.people[f.emp]?.pick !== f.pick) continue;
+      if (f.hired != null && !(team.companies[f.company]?.staff < f.hired)) continue;
+      if ((f.spent || f.worked) && f.at <= list.at) continue;
+      apply(team, f);
+    }
+    return team;
+  }
+
+  function apply(team, f) {
+    const p = team.people[f.emp], c = team.companies[f.company];
+    if (f.spent) team.spent += f.spent;
+    if (f.worked) team.worked.set(f.company, (team.worked.get(f.company) || 0) + 1);
+    if (f.hired != null && c) { c.staff = f.hired; team.hired.set(f.company, (team.hired.get(f.company) || 0) + 1); }
+    if ('item' in f && c) c.item = f.item;
+    if ('off' in f && c) c.off = f.off;
+    if (!p) return;
+    if ('works' in f && c && p.company !== f.company) {
+      const from = team.companies[p.company];
+      if (from) from.staff--;
+      c.staff++;
+      p.company = f.company;
+    }
+    if (f.gone && !p.gone) { p.gone = true; if (team.companies[p.company]) team.companies[p.company].staff--; }
+    if ('tool' in f) {
+      if (f.tool) for (const other of Object.values(team.people)) if (other !== p && other.tool === f.tool) other.tool = null;
+      p.tool = f.tool;
+    }
+    if ('hand' in f) p.hand = f.hand;
+    if (f.picked) team.trained.add(f.emp);
+  }
+
+  /** What an accepted request (`name`, with the `input` it was sent and the `data` it answered) makes true of the team. */
+  function factsOf(name, input, data, team, at = Date.now()) {
+    const facts = [], add = f => facts.push({ at, ...f }), emp = id(input?.employeeId), company = id(input?.companyId), person = team.people[emp];
+    const works = (who, where) => { if (team.people[who]) add({ emp: who, company: where, works: true }); };
+    // An employee's record: where they work, the tool they hold, and whether a hand waits.
+    const record = e => {
+      const who = id(e), p = team.people[who];
+      if (!p || e.leftAt) return;
+      if (e.company && id(e.company) !== p.company) works(who, id(e.company));
+      if ('toolItem' in e && id(e.toolItem) !== p.tool) add({ emp: who, tool: id(e.toolItem) });
+      const hand = !!e.pendingTraining?.offers?.length;
+      if ('pendingTraining' in e && hand !== p.hand) add({ emp: who, hand, pick: p.pick });
+    };
+    switch (name) {
+      case 'employee.move': {
+        const to = id(input?.targetCompanyId), other = id(input?.swapWithEmployeeId);
+        if (other && person) works(other, person.company);
+        if (to) works(emp, to);
+        break;
+      }
+      case 'employee.applyWorkforce': for (const m of input?.moves || []) works(id(m.employeeId), id(m.companyId)); break;
+      case 'employee.fire': if (person) add({ emp, gone: true }); break;
+      case 'employee.recruit': case 'employee.rerollAll': add({ spent: COST }); break;
+      case 'employee.hire': if (team.companies[company]) add({ company, hired: team.companies[company].staff + 1 }); break;
+      case 'employee.drawTraining': add({ spent: COST }); if (person) add({ emp, hand: true, pick: person.pick }); break;
+      case 'employee.pickTraining': if (person) add({ emp, picked: true, hand: false, pick: person.pick }); break;
+      case 'company.toggleActivation': if (team.companies[company]) add({ company, off: !team.companies[company].off }); break;
+      case 'company.changeProducedItem': if (team.companies[company] && input.newItemCode) add({ company, item: String(input.newItemCode) }); break;
+      case 'company.work': if (team.companies[company]) add({ company, worked: true, spent: COST }); break;
+      case 'tool.equip': if (person && input.toolId) add({ emp, tool: id(input.toolId) }); break;
+      case 'tool.unequip': if (person) add({ emp, tool: null }); break;
+      case 'employee.getCompanyRoster': for (const e of data?.employees || []) record({ company, ...e }); break;
+      case 'employee.getCompanyRosters': for (const r of Array.isArray(data) ? data : data?.rosters || []) for (const e of r?.employees || []) record({ company: r.companyId, ...e }); break;
+      case 'employee.getMyEmployees': for (const e of Array.isArray(data) ? data : []) record(e); break;
+      case 'company.getById': {
+        const c = team.companies[id(data)];
+        if (c && data.itemCode && data.itemCode !== c.item) add({ company: id(data), item: String(data.itemCode) });
+        if (c && 'disabledAt' in data && !!data.disabledAt !== c.off) add({ company: id(data), off: !!data.disabledAt });
+      }
+    }
+    return facts;
+  }
+
+  /** The energy on hand now: as read, with what came back since, less what was spent. Null with no reading. */
+  function energyNow(team, now = Date.now()) {
+    const bar = team.list.energy;
+    if (!bar) return null;
+    return Math.max(0, Math.min(bar.max ?? Infinity, bar.value + bar.regen * (now - bar.at) / 36e5) - team.spent);
+  }
+
+  // --- The steps ---
+
+  // The moves of a step still to make.
+  const pending = (step, team) => step.moves.filter(m => { const p = team.people[m.emp]; return p && !p.gone && p.company !== m.to; });
+
+  function done(step, team) {
+    const p = team.people[step.emp], c = team.companies[step.company];
+    if ('emp' in step && (!p || p.gone) && step.kind !== 'replace') return true;
+    switch (step.kind) {
+      case 'hand': return !p.hand;
+      case 'train': return team.trained.has(step.emp) && !p.hand;
+      case 'moves': return !pending(step, team).length;
+      case 'switch': return !c || c.item === step.product;
+      case 'disable': return !c || c.off;
+      case 'enable': return !c || !c.off;
+      case 'give': return p.tool === step.tool;
+      case 'take': return p.tool !== step.tool;
+      case 'recruit': return !c || team.hired.has(step.company);
+      case 'replace': return (!p || p.gone) && team.hired.has(step.company);
+      case 'work': return (team.worked.get(step.company) || 0) >= step.times;
+      default: return false;
+    }
+  }
+
+  const lacks = (steps, team, missing) => steps.some(s => s.kind === 'give' && !done(s, team) && missing(s.tool));
+
+  // A company as the game's own list shows it: its place there and its name.
+  const placeOf = (team, company) => { const c = team.companies[company]; return c ? `#${c.number} ${c.name}` : 'the company'; };
+  const itemName = code => (typeof ITEMS === 'object' && ITEMS[code]?.name) || code;
+  const nameOf = (team, emp) => team.people[emp]?.name || 'the employee';
+
+  function title(step, team) {
+    const who = nameOf(team, step.emp), at = placeOf(team, step.company ?? team.people[step.emp]?.company);
+    switch (step.kind) {
+      case 'hand': return { verb: 'Pick card', who, sub: `${step.sub} · ${at}` };
+      case 'fire': return { verb: 'Fire', tone: 'stop', who, sub: `${at} · ${step.sub}` };
+      case 'train': return { verb: 'Train', who, sub: `${at} · ${step.sub}` };
+      case 'moves': {
+        const people = step.moves.map(m => ({ who: nameOf(team, m.emp), to: placeOf(team, m.to), done: !pending(step, team).includes(m) }));
+        return { verb: 'Move', who: people.length === 1 ? people[0].who : plural(people.length, 'employee'), sub: people.length === 1 ? `to ${people[0].to}` : '', people: people.length === 1 ? null : people };
+      }
+      case 'switch': return { verb: 'Switch', who: at, sub: `to ${itemName(step.product)}` };
+      case 'disable': return { verb: 'Disable', who: at, sub: '' };
+      case 'enable': return { verb: 'Enable', who: at, sub: '' };
+      case 'give': return { verb: 'Give tool', who, sub: `${step.label || 'Tool'} · ${at}` };
+      case 'take': return { verb: 'Take back tool', who, sub: `${step.label || 'Tool'} · ${at}` };
+      case 'recruit': return { verb: 'Recruit', who: at, sub: step.sub };
+      case 'replace': return { verb: 'Replace', who, sub: `${at} · ${step.sub}` };
+      case 'work': return { verb: 'Self-work', tone: 'hold', who: at, sub: `${team.worked.get(step.company) || 0} of ${step.times} times` };
+      default: return { verb: step.kind, who, sub: '' };
+    }
+  }
+
+  // --- What to press ---
+
+  const stage = (key, text, at = null, more = {}) => ({ key, text: text.replace(/\.\.(?=\s|$)/g, '.'), at, drop: null, reach: null, lost: null, tags: [], link: null, asks: false, wait: false, stuck: false, ...more });
+
+  function aim(step, team, seen, { path = LIST, judging = false, wrong = false, from = null, now = Date.now(), duration = ms => `${Math.ceil(ms / 6e4)} min` } = {}) {
+    const top = seen.windows.at(-1) || null, inTop = x => top && x.in === top.at;
+    const shut = () => stage('shut', 'Close this window to go on.');
+    if (wrong && step.group === 'plan') return top ? stage('wrong', "This plan has a tool you don't have any more. Close this window for a new one.") : stage('replan', 'Making a new plan with the tools you have…', null, { wait: true });
+    // On the page itself: the element, or the way to it.
+    const onPage = (el, company, text, key, more) => {
+      if (el) return stage(key, text, el.at, more);
+      const card = seen.cards.find(c => c.company === company);
+      if (card?.collapsed) return stage('open', `Open ${placeOf(team, company)}.`, card.at);
+      if (path !== LIST) return stage('go', 'This is done on your Companies page.', null, { link: LIST });
+      return stage('find', `Looking for ${placeOf(team, company)} on this page…`, null, { wait: true });
+    };
+    // A line of a menu: the line once the menu is open, else the button that opens it.
+    const menu = (whose, key, press, label, more) => {
+      const mine = x => whose.emp ? x.emp === whose.emp : !x.emp && x.company === whose.company;
+      const button = seen.menus.find(mine), line = seen.items.find(x => x.key === key && mine(x)), off = button?.off[key];
+      if (off) return stage(`off:${key}`, typeof off === 'string' ? `The game won't allow it now: ${off}` : `The game won't allow it now. Skip this step.`, null, { stuck: true });
+      if (line) return stage(`menu:${key}`, press, line.at, more);
+      return button ? stage('menu', `Open the ⋯ menu${label ? ` of ${label}` : ''}.`, button.at) : null;
+    };
+    // Something in an employee's own window: `there` is what it is once that window is open.
+    const person = (emp, there) => {
+      const p = team.people[emp];
+      if (top?.kind === 'employee') return top.emp === emp ? there() : shut();
+      if (top) return shut();
+      return onPage(seen.rows.find(r => r.in == null && r.emp === emp), p.company, `Open ${p.name}.`, 'row');
+    };
+    // A confirmation counts only when what was pointed at last asks for one.
+    const confirming = text => top?.kind === 'confirm' ? (from?.asks || from?.key === 'confirm' ? stage('confirm', text, seen.confirm) : shut()) : null;
+
+    const fire = emp => confirming(`Confirm: fire ${nameOf(team, emp)}.`)
+      || person(emp, () => menu({ emp }, 'fire', 'Press Fire.', '', { asks: true }) || stage('find', 'Looking for the menu…', null, { wait: true }));
+    const energy = energyNow(team, now), regen = team.list.energy?.regen;
+    const unpaid = () => energy != null && energy + 1e-9 < COST
+      ? stage('energy', regen > 0 ? `Waiting for energy: ${COST} in ${duration((COST - energy) / regen * 36e5)}.` : `This needs ${COST} energy.`, null, { wait: true }) : null;
+    const recruit = company => {
+      if (top?.kind === 'recruit') return top.company === company ? judging ? stage('judging', 'Working out who is best…', null, { wait: true }) : stage('hand', 'Hire the candidate marked ✓, or do what the line under them says.') : shut();
+      if (top) return shut();
+      const c = team.companies[company];
+      return unpaid() || (c && c.staff >= c.cap ? stage('full', `${placeOf(team, company)} is full. Skip this step.`, null, { stuck: true })
+        : onPage(seen.recruits.find(r => r.company === company), company, `Press Recruit in ${placeOf(team, company)}: ${COST} energy.`, 'recruit'));
+    };
+
+    switch (step.kind) {
+      case 'hand': case 'train': {
+        const p = team.people[step.emp];
+        if (top?.kind === 'train') return top.emp === step.emp ? judging ? stage('judging', 'Working out which card is best…', null, { wait: true }) : stage('hand', 'Pick the card marked ✓.') : shut();
+        if (!p.hand) { const wait = unpaid(); if (wait) return wait; }
+        const press = p.hand ? `Open ${p.name}'s hand.` : `Train ${p.name}: ${COST} energy.`;
+        const badge = !top && seen.badges.find(b => b.emp === step.emp);
+        if (badge) return stage('train', press, badge.at);
+        return person(step.emp, () => stage('train', press, seen.trains.find(inTop)?.at ?? null));
+      }
+      case 'fire': return fire(step.emp);
+      case 'replace': return team.people[step.emp]?.gone || !team.people[step.emp] ? recruit(step.company) : unpaid() || fire(step.emp);
+      case 'recruit': return recruit(step.company);
+      case 'moves': return moves(step);
+      case 'disable': case 'enable': case 'switch': {
+        const { company } = step, name = placeOf(team, company);
+        if (top?.kind === 'product' && step.kind === 'switch' && top.company === company) {
+          const tile = seen.products.find(x => inTop(x) && x.item === step.product);
+          if (!tile) return stage('find', `Looking for ${itemName(step.product)}…`, null, { wait: true });
+          return tile.active ? stage('submit', `Change it to ${itemName(step.product)}.`, seen.submits.find(inTop)?.at ?? null) : stage('product', `Pick ${itemName(step.product)}.`, tile.at);
+        }
+        if (top) return shut();
+        const [key, press] = step.kind === 'switch' ? ['changeProducedItem', 'Press Change production.'] : ['toggleActivation', step.kind === 'disable' ? 'Press Disable company.' : 'Press Enable company.'];
+        return menu({ company }, key, press, name) || onPage(null, company);
+      }
+      case 'give': case 'take': {
+        const p = team.people[step.emp], label = step.label || 'the tool';
+        if (top?.kind === 'tool') {
+          if (top.emp !== step.emp) return shut();
+          const tile = seen.tiles.find(x => inTop(x) && x.tool === step.tool), press = step.kind === 'take' ? `Press ${label} to take it back.` : `Pick ${label}.`;
+          if (tile) return stage('tool', press, tile.at);
+          const shelf = seen.shelf && inTop(seen.shelf) ? seen.shelf : null, place = shelf ? shelf.shown.indexOf(step.tool) : -1;
+          if (place >= 0 && shelf.at != null) return stage('tool:far', press, null, { reach: { at: shelf.at, part: (Math.floor(place / shelf.columns) + .5) / Math.ceil(shelf.shown.length / shelf.columns) } });
+          if (shelf?.all.includes(step.tool)) return stage('tool:hidden', `A filter hides ${label}. Press All.`);
+          if (!shelf || shelf.loading || !shelf.all.length) return stage('find', 'Loading your tools…', null, { wait: true });
+          return stage('tool:none', `You don't have ${label} any more. Skip this step.`, null, { stuck: true, lost: step.tool });
+        }
+        if (top?.kind === 'employee' && top.emp === step.emp) return stage('tool:open', 'Press the tool in this window.', seen.slots.find(inTop)?.at ?? null);
+        if (top) return shut();
+        // The tool's own tile on the row, or the employee's window, which has it too.
+        const tile = seen.tools.find(t => t.emp === step.emp), row = seen.rows.find(r => r.in == null && r.emp === step.emp);
+        return onPage(tile || row, p.company, tile || !row ? `Press ${p.name}'s tool.` : `Open ${p.name}.`, tile ? 'tool:open' : 'row');
+      }
+      case 'work': {
+        if (top) return shut();
+        const left = step.times - (team.worked.get(step.company) || 0);
+        return unpaid() || onPage(seen.works.find(w => w.company === step.company), step.company, `Press Work ${left === 1 ? 'once' : `${left} more times`}: ${COST} energy each.`, 'work');
+      }
+      default: return stage('none', '');
+    }
+
+    // The plan's moves. One move, or two people trading places, is quickest
+    // from the employee's own window; more are made together in My
+    // workforce, where nobody moves twice on the way.
+    function moves(s) {
+      const left = pending(s, team), toOf = new Map(left.map(m => [m.emp, m.to]));
+      const board = top?.kind === 'board';
+      const asked = confirming(from?.board ? 'Confirm: save the new setup.' : 'Confirm the move.');
+      if (asked) return from?.board ? { ...asked, board: true } : asked;
+      const trade = left.length === 2 && left[0].to === team.people[left[1].emp].company && left[1].to === team.people[left[0].emp].company;
+      const single = top?.kind === 'move' || top?.kind === 'employee' ? left.find(m => m.emp === top.emp) : left.length === 1 || trade ? left[0] : null;
+      if (!board && single) return one(single, left);
+      if (!board && top) return shut();
+      if (!board) {
+        if (path !== LIST) return stage('go', 'This is done on your Companies page.', null, { link: LIST });
+        return seen.opener == null ? stage('find', 'Looking for the Workforce card…', null, { wait: true }) : stage('opener', `Open Workforce: all ${left.length} moves are made there at once.`, seen.opener);
+      }
+      const tab = seen.texts.find(t => inTop(t) && t.text === 'byCompany');
+      if (!seen.board?.rows.length) return tab && !tab.active ? stage('tab', 'Press By Company.', tab.at) : stage('find', 'Loading your employees…', null, { wait: true });
+      // Where everyone ends up: whom the plan moves, there; everyone else, where they work.
+      const wrong = seen.board.rows.filter(r => team.people[r.emp] && r.company !== (toOf.get(r.emp) ?? team.people[r.emp].company));
+      const goal = r => toOf.get(r.emp) ?? team.people[r.emp].company;
+      const tags = seen.board.rows.filter(r => toOf.has(r.emp)).map(r => wrong.includes(r) ? { at: r.at, text: `→ #${team.companies[goal(r)]?.number}`, tone: 'amber' } : { at: r.at, text: '✓', tone: 'green' });
+      for (const r of wrong) if (!toOf.has(r.emp)) tags.push({ at: r.at, text: `back to #${team.companies[goal(r)]?.number}`, tone: 'red' });
+      if (!wrong.length) {
+        const save = seen.texts.find(t => inTop(t) && t.text === 'save');
+        return seen.board.canSave ? stage('save', 'Everyone is in place. Press Save.', save?.at ?? null, { asks: true, board: true, tags }) : stage('saving', 'Everyone is in place. The game is checking…', null, { wait: true, tags });
+      }
+      const r = wrong[0], placed = left.length - wrong.filter(x => toOf.has(x.emp)).length;
+      return stage(`drag:${r.emp}`, `Drag ${nameOf(team, r.emp)} to ${placeOf(team, goal(r))}. ${placed} of ${left.length} in place.`, r.at,
+        { drop: seen.board.groups.find(g => g.company === goal(r))?.at ?? null, tags });
+    }
+
+    // One move in the employee's own window, swapped with someone whose place is wanted or who leaves anyway.
+    function one({ emp, to }, left) {
+      const p = team.people[emp], name = placeOf(team, to);
+      if (top?.kind !== 'move') {
+        return person(emp, () => menu({ emp }, 'move', 'Press Move.', '') || stage('find', 'Looking for the menu…', null, { wait: true }));
+      }
+      const picked = seen.place;
+      if (!picked) {
+        const target = seen.targets.find(x => inTop(x) && x.company === to);
+        return target ? stage('target', `Pick ${name}.`, target.at) : stage('find', `Scroll to ${name} and pick it.`);
+      }
+      if (picked.company !== to) return stage('back', `Go back and pick ${name}.`, seen.texts.find(t => inTop(t) && t.text === 'back')?.at ?? null);
+      const leaves = left.filter(m => m.emp !== emp && team.people[m.emp].company === to), can = m => seen.swaps.find(x => inTop(x) && x.emp === m.emp && x.can);
+      const other = leaves.find(m => m.to === p.company && can(m)) || (picked.room ? null : leaves.find(can));
+      if (other) return stage('swap', `Swap with ${nameOf(team, other.emp)}.`, can(other).at, { asks: true });
+      const here = seen.texts.find(t => inTop(t) && t.text === 'here');
+      return here ? stage('here', 'Press Move here.', here.at, { asks: true }) : stage('full', `${name} is full. Skip this step.`, null, { stuck: true });
+    }
+  }
+
+  return { ACTS, READS, follow, apply, factsOf, energyNow, pending, done, lacks, title, aim, placeOf };
+})();
+if (typeof module !== 'undefined' && module.exports) module.exports = GuideRules;

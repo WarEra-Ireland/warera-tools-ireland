@@ -37,8 +37,11 @@ userscript/src/model-check.js
 @model-worker
 userscript/src/model-worker.js
 userscript/src/training-card.js
+userscript/src/guide-rules.js
+userscript/src/guide.js
 userscript/src/tool-history.js
 userscript/src/training-view.js
+userscript/src/hand-bar.js
 userscript/src/hire-rules.js
 userscript/src/candidate-cards.js
 userscript/src/hire-marks.js

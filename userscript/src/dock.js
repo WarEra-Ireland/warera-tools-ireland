@@ -406,8 +406,23 @@ const Dock = (() => {
   /** Adds a view. Call before mount(). */
   function add(view) { views.set(view.name, view); }
 
+  /** Puts an element of the script's own over the page, beside the drawer, with the styles it needs. After mount(). */
+  function over(node, css) {
+    const style = document.createElement('style');
+    style.textContent = css;
+    root.append(style, node);
+  }
+
+  /** Whether the open drawer lies over an element's middle; without one, whether it leaves too little of the page to follow anything on it. */
+  function covers(el = null) {
+    if (!$ || $('.drawer').hidden) return false;
+    if (!el) return innerWidth < NARROW;
+    const d = $('.drawer').getBoundingClientRect(), b = el.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2;
+    return x > d.left && x < d.right && y > d.top && y < d.bottom;
+  }
+
   /** Whether an element is the dock itself: what the page finds at a point the tab or the open drawer lies over. */
   function holds(el) { return !!host && el === host; }
 
-  return { add, mount, keep, note, route, open, show, close, holds, site: SITE };
+  return { add, mount, keep, note, route, open, show, close, over, covers, holds, site: SITE };
 })();

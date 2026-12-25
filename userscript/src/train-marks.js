@@ -7,11 +7,14 @@
  *  (TrainWindow), priced by the model worker on the employees Employee
  *  Training read (TrainingView, which reads them when the window first
  *  opens), and marked by TrainRules. The worker takes the hand as the window
- *  shows it, so a hand dealt after the employees were read is priced too.
+ *  shows it, so a hand dealt after the employees were read is priced too,
+ *  as soon as the team is planned, before the rest of the summary is
+ *  worked out. Until then a bar under the cards shows how far that is.
  */
 const TrainMarks = (() => {
-  // The hand last asked about (its key), when, the answer, and how long it took.
-  let asked = null, since = 0, train = null, marked = false, took = null;
+  // The hand last asked about (its key), since when it waits, what for
+  // (HandBar.progress), the answer, and how long it took.
+  let asked = null, since = 0, at = null, train = null, marked = false, took = null;
 
   function clear() {
     if (marked) TrainWindow.clear();
@@ -26,22 +29,25 @@ const TrainMarks = (() => {
     if (!found || found.picked) { clear(); asked = train = null; return; }
     const hand = found.hand;
     // Asked again when the hand or the employees read change.
-    const key = JSON.stringify([hand, TrainingView.readAt()]);
+    const key = JSON.stringify([hand, TrainingView.teamAt()]);
     if (key !== asked) {
+      const opened = asked == null;
+      if (opened || train) since = Date.now();
       asked = key;
-      since = Date.now();
-      train = null;
+      train = at = null;
       if (!hand) train = { error: "couldn't tell whose hand this is." };
-      else if (!TrainingView.readAt()) { TrainingView.ensure(); train = { error: 'reading your employees…' }; }
+      else if (!TrainingView.teamAt()) { if (opened || !TrainingView.failed()) TrainingView.ensure(); }
       else {
-        ModelWorker.train(hand).then(t => {
+        ModelWorker.train(hand, { onProgress: p => { if (asked === key) at = p; } }).then(t => {
           if (asked !== key) return;
           train = t;
           took = (Date.now() - since) / 1000;
         }, e => { if (asked === key) train = { error: e.message || String(e) }; });
       }
     }
-    TrainWindow.mark(found, TrainRules.marks(train), TrainRules.legend(train, { waited: (Date.now() - since) / 1000 }));
+    // Nothing to price on: the read failed, or is still under way.
+    if (!train) train = TrainingView.unread();
+    TrainWindow.mark(found, TrainRules.marks(train), train ? TrainRules.legend(train) : null, train ? null : HandBar.progress(TrainingView.waitsAt(at, 'cards')));
     marked = true;
   }
 
