@@ -442,6 +442,18 @@ pub struct Context {
     /// `recruiter_value`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recruiter_kick: Option<f64>,
+    /// What the company's other seats earn a day, in PP, each at what a
+    /// seat there earns: what keeping the employee alone gives up. A trait
+    /// that works only alone (Talks to Machines, Loner) is worth its gain
+    /// less this on each day it would work, and nothing on a day the seats
+    /// earn more, since they are filled then. None when not known: the
+    /// trait is then priced as if the seats earned nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alone_cost: Option<f64>,
+    /// The company's other seats are kept filled: a seat a retiree frees
+    /// is taken again, so a trait that works only alone never does.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub seats_filled: bool,
     pub situation: Rc<Situation>,
 }
 
@@ -458,6 +470,8 @@ impl Default for Context {
             future_training: true,
             recruiter_value: None,
             recruiter_kick: None,
+            alone_cost: None,
+            seats_filled: false,
             situation: Rc::new(Situation::default()),
         }
     }
@@ -475,6 +489,8 @@ struct ContextInput {
     future_training: Option<bool>,
     recruiter_value: Option<f64>,
     recruiter_kick: Option<f64>,
+    alone_cost: Option<f64>,
+    seats_filled: Option<bool>,
     situation: Option<Situation>,
 }
 
@@ -491,6 +507,8 @@ impl From<ContextInput> for Context {
             future_training: input.future_training != Some(false),
             recruiter_value: known(input.recruiter_value),
             recruiter_kick: known(input.recruiter_kick),
+            alone_cost: known(input.alone_cost).filter(|&v| v > 0.0),
+            seats_filled: input.seats_filled == Some(true),
             situation: input.situation.map_or(d.situation, Rc::new),
         }
     }

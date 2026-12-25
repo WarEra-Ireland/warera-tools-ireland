@@ -52,22 +52,7 @@ const TrainingView = (() => {
   async function read(username, step) {
     const user = await EmployeeTeam.player(username, step);
     const companies = await EmployeeTeam.companies(user, step);
-    // The tool history is kept between visits with the extension, not in the
-    // game's storage; the model worker says which items are tools.
-    const key = `tr-tool-log-v1:${user._id}`;
-    let saved = null;
-    try { saved = JSON.parse(Bridge.get(key, null) || 'null'); } catch { /* unreadable: start again */ }
-    const list = 'transaction.getPaginatedTransactions';
-    const tools = EmployeeTeam.readToolLog({ saved, toolCodes: ModelWorker.toolCodes,
-      fetchPage: (input, { retry = true } = {}) => trpc(list, { userId: user._id, limit: 100, ...input }, { retry }),
-      // A first read in time slices: one batch a round, no retries (a failed round reads page by page instead).
-      fetchPages: inputs => trpcMany(list, inputs.map(input => ({ userId: user._id, ...input })), { retry: false }),
-      save: state => { try { Bridge.set(key, JSON.stringify(state)); } catch { /* storage blocked */ } },
-    }).then(({ rows, complete, error, sliceError }) => {
-      if (sliceError) console.warn('[irish-tools] tool history read page by page after a sliced read failed', sliceError);
-      if (error) console.warn('[irish-tools] tool history stopped part-way', error);
-      return { rows, complete };
-    }).catch(e => { console.warn('[irish-tools] tool history failed', e); return null; });
+    const tools = ToolHistory.read(user._id);
     const staff = await EmployeeTeam.staff(companies, step);
     const incomeTax = await EmployeeTeam.incomeTaxes(user, staff.regions);
     return { user, homeIncomeTax: incomeTax[user.country], companies: EmployeeTeam.entries(companies, staff, incomeTax), tools: await tools };

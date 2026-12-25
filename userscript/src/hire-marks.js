@@ -18,7 +18,7 @@
  *  the scout's Management.
  */
 const HireMarks = (() => {
-  const ROLLS = 'hire-rerolls', SCOUT = 'hire-scout-after-reroll';
+  const ROLLS = 'hire-rerolls', SCOUT = 'hire-scout-after-reroll', BENCH = 'bench-hands';
   const todayUtc = () => new Date().toISOString().slice(0, 10);
   // The hand last asked about (its key), and the answer to it.
   let asked = null, hand = null, marked = false;
@@ -77,8 +77,10 @@ const HireMarks = (() => {
       if (!company) hand = { error: "couldn't tell which company this hand is for." };
       else if (!TrainingView.readAt()) { TrainingView.ensure(); hand = { error: 'reading your employees…' }; }
       else {
-        ModelWorker.hand({ company, slots: found.cards.map(c => c.candidate), boost, scoutKept: scout === 'kept', rerolls: rerollsToday() })
-          .then(h => { if (asked === key) hand = h; }, e => { if (asked === key) hand = { error: e.message || String(e) }; });
+        // New hands on the bench take seconds to judge: kept for the day, per player.
+        const benchKey = `${BENCH}:${Player.me()?._id}`;
+        ModelWorker.hand({ company, slots: found.cards.map(c => c.candidate), boost, scoutKept: scout === 'kept', rerolls: rerollsToday(), benchKept: stored(benchKey, null) })
+          .then(h => { if (h?.benchKept) store(benchKey, h.benchKept); if (asked === key) hand = h; }, e => { if (asked === key) hand = { error: e.message || String(e) }; });
       }
     }
     CandidateCards.mark(found, HireRules.marks(hand), HireRules.legend(hand, { boost, scout }));

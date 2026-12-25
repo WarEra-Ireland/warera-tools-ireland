@@ -5,10 +5,12 @@
  *  fetches (FightingInputs) and this worker does the rest with the site's
  *  own modules. It freezes what was fetched into a snapshot
  *  (FightingSnapshot.buildSnapshot), keeps the player's skills where they
- *  are, as the site's page does on a fresh load, values the build they
- *  fight with today, and searches (FightingSearch.search, one seed) a
- *  round at a time until the time given is up. What it found is told in
- *  brief (FightingBrief) as it goes.
+ *  are, as the site's page does on a fresh load, and values the build they
+ *  fight with today. Then it plans the companies they may run as Employee
+ *  Training's planner would (EconomyPlans), values the build again, and
+ *  searches (FightingSearch.search, one seed) a round at a time until the
+ *  time given is up. What it found is told in brief (FightingBrief) as it
+ *  goes.
  *
  *  The time given is counted only while the search runs. A locked phone
  *  goes on with the worker slowed or stood still while the clock runs on,
@@ -23,12 +25,14 @@
  *        `own`: the food and pill of the player's own build
  *        (FightingBrief.own's).
  *        → { type: 'fighting', id, brief, done } first with the player's
- *          own build alone, then about once a second as the search goes,
+ *          own build alone, again with the companies planned, then
+ *          about once a second as the search goes,
  *          done with the last
  *        → { type: 'fighting:error', id, error } when it cannot be made
  *    { kind: 'fighting:own', n, own }
  *        values the player's own build again with another food or pill,
- *        against the latest search, running or ended
+ *        against the latest search, running or ended, once its companies
+ *        are planned
  *        → { type: 'fighting:own', n, brief }, or with `error` when there
  *          is no search to value it against
  *    { kind: 'fighting:stop' }   ends the search; what it found is told, done
@@ -52,29 +56,48 @@
   const briefOf = (state) => FightingBrief.of(state.snapshot, state.mine, state.found);
 
   function run({ id, raw, ms = 15000, own = {} }) {
+    // What was asked of the search before while it planned is answered by this one.
+    const asked = current?.asked || [];
     current?.drop();
     let live = true, ending = false, waiting = false, depth = 0, told = 0, spent = 0, last = 0;
     // A search that waited goes on from now: the time it waited is not counted.
     const wake = () => { if (waiting) { waiting = false; last = Date.now(); setTimeout(round, 0); } };
     const job = current = {
+      // The revaluations waiting for the plan; null once it is made.
+      asked,
       drop() { live = false; if (current === job) current = null; },
       end() { ending = true; wake(); },
       seen: wake,
     };
     const refuse = (error) => { if (live) { job.drop(); self.postMessage({ type: 'fighting:error', id, error: error?.message || String(error) }); } };
-    let state;
+    let state, base;
+    const answer = () => { job.asked = null; asked.forEach(revalue); };
     const tell = (done) => {
       told = Date.now();
       self.postMessage({ type: 'fighting', id, brief: briefOf(state), done });
       if (done) job.drop();
     };
     try {
-      const base = FightingSnapshot.buildSnapshot(raw);
+      base = FightingSnapshot.buildSnapshot(raw);
       const snapshot = FightingSnapshot.withSettings(base, { skillLocks: FightingBrief.currentLocks(base) });
-      state = kept = { snapshot, mine: FightingBrief.own(snapshot, own), found: null };
+      state = kept = { snapshot, mine: FightingBrief.own(snapshot, own), own, found: null };
       tell(false);
-    } catch (error) { refuse(error); return; }
-    last = Date.now();
+    } catch (error) { refuse(error); answer(); return; }
+    // The plan takes a second or more, so the build is told before it is made.
+    function plan() {
+      if (!live) return;
+      try {
+        const count = FightingCore.companiesNow(base);
+        if (count) {
+          state.snapshot = FightingSnapshot.withSettings(EconomyPlans.here(base, [count]), { skillLocks: state.snapshot.settings.skillLocks });
+          state.mine = FightingBrief.own(state.snapshot, state.own);
+          tell(false);
+        }
+        answer();
+      } catch (error) { refuse(error); answer(); return; }
+      last = Date.now();
+      setTimeout(round, 0);
+    }
     // One round, then a turn for whatever message arrived meanwhile.
     function round() {
       if (!live) return;
@@ -92,12 +115,15 @@
         setTimeout(round, 0);
       } catch (error) { refuse(error); }
     }
-    setTimeout(round, 0);
+    setTimeout(plan, 0);
   }
 
-  function revalue({ n, own }) {
+  function revalue(question) {
+    if (current?.asked) { current.asked.push(question); return; }
+    const { n, own } = question;
     try {
       if (!kept) throw new Error('There is no search to value your build against.');
+      kept.own = own;
       kept.mine = FightingBrief.own(kept.snapshot, own);
       self.postMessage({ type: 'fighting:own', n, brief: briefOf(kept) });
     } catch (error) { self.postMessage({ type: 'fighting:own', n, error: error?.message || String(error) }); }

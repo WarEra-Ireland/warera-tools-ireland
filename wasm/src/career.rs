@@ -1315,10 +1315,15 @@ impl Model {
         let mut situation = peers_at.situation.clone();
         situation.tenure_days = state.record.tenure;
         situation.employed_days = state.record.employed_days;
+        // A seat a coworker frees on retiring is taken again, as the
+        // projection counts it: a lone-only trait the subject gains works
+        // only where they have no coworkers from the start.
+        let seats_filled = !self.peers.is_empty() && self.projector.company().capacity >= 2.0;
         let context = Rc::new(Context {
             toolbox_value: self.toolbox,
             pp_value: Some(self.pp_value),
             recruiter_value: self.recruiter_value(state),
+            seats_filled,
             situation: Rc::new(situation),
             ..Context::default()
         });

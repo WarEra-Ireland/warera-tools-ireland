@@ -86,6 +86,61 @@ const FightingBuildTool = (() => {
     try { localStorage.setItem(MANUAL_KEY, JSON.stringify({ ...readManualStore(), [market.profile.userId]: imported ? undefined : manual })); } catch {}
   }
 
+  // A player's market, with their companies planned for as many as they may
+  // run today: a fresh load searches with the skills as they are.
+  async function loadMarket(player, { step, onPlanning = () => {} } = {}) {
+    const loaded = await FightingSnapshot.load(player, { step, tools: EmployeeTrainingTool.loadToolLog });
+    const count = FightingCore.companiesNow(loaded);
+    if (!loaded.planning || !count) return loaded;
+    const job = EconomyPlans.start(EconomyPlans.inBrowser(loaded.planning, loaded.profile.userId),
+      { counts: [count], workerFactory: EmployeeAssignments.plannerWorker });
+    onPlanning(job);
+    const plans = await job.done;
+    return plans ? EconomyPlans.withPlans(loaded, plans) : loaded;
+  }
+
+  // The other numbers of companies, planned beside the first search: a build
+  // with Companies unlocked, one typed in or a saved one may run any of them.
+  // { job, made, total } while they are; the market gets them all at once.
+  let companyPlans = null;
+  function planCompanies() {
+    companyPlans?.job.stop();
+    companyPlans = null;
+    const have = market.production?.plans, planned = market;
+    const counts = have && market.planning ? EconomyPlans.counts(market).filter(n => !have[n]) : [];
+    if (!counts.length) return;
+    const mine = companyPlans = { made: 0, total: counts.length };
+    mine.job = EconomyPlans.start(EconomyPlans.inBrowser(market.planning, market.profile.userId), { counts,
+      workerFactory: EmployeeAssignments.plannerWorker, workers: Math.min(2, EmployeeAssignments.plannerWorkers()),
+      onPlan() { mine.made++; if (run?.planning && companyPlans === mine) renderSearch(); } });
+    mine.job.done.then(plans => {
+      if (companyPlans !== mine) return;
+      companyPlans = null;
+      if (!plans || market !== planned) return;
+      market = EconomyPlans.withPlans(market, plans);
+      redrawBuilds();
+    });
+  }
+  // Whether every number of companies a search may come to has its plan.
+  function plansCover() {
+    const have = market.production?.plans, lock = settings.skillLocks?.companies;
+    if (!have) return true;
+    const counts = EconomyPlans.counts(market), n = lock == null ? null : Math.min(counts.at(-1), companyCount(lock));
+    return counts.every(c => have[c] || n != null && c !== n);
+  }
+
+  // The run's snapshot, with the plans made since it began: your build and
+  // the saved ones may run another number of companies than its search does.
+  let valuedCache = {};
+  function valuedOn() {
+    const plans = market.production?.plans, own = run.snapshot.production?.plans;
+    if (!plans || !own || plans === own) return run.snapshot;
+    if (valuedCache.from !== run.snapshot || valuedCache.plans !== plans) {
+      valuedCache = { from: run.snapshot, plans, snapshot: EconomyPlans.withPlans(run.snapshot, plans) };
+    }
+    return valuedCache.snapshot;
+  }
+
   // The snapshot a run uses: market prices, the session's settings, and
   // the clock that judges freshness.
   function currentSnapshot() {
@@ -755,6 +810,16 @@ const FightingBuildTool = (() => {
     renderCompare();
     renderSearch();
     renderReplay();
+    if (companyPlans && !plansCover()) {
+      r.planning = true;
+      renderSearch();
+      await companyPlans.job.done;
+      if (run !== r) return;
+      r.planning = false;
+      r.snapshot = currentSnapshot();
+    }
+    // Plans for some counts and not for others wouldn't compare.
+    if (!plansCover()) r.snapshot = EconomyPlans.withPlans(r.snapshot, null);
     if (r.id) try {
       await FightingProgress.begin({ id: r.id, snapshot: r.snapshot, market, settings,
         modelVersion: FightingCore.MODEL_VERSION });
@@ -847,6 +912,7 @@ const FightingBuildTool = (() => {
     restoreSteps.setStep(2, 'done', { sub: `${fmtNum(looked)} builds looked at`, count: count() });
     restoreSteps.setStep(3, 'active');
     market = saved.market; settings = saved.settings;
+    planCompanies();
     $username.value = saved.snapshot.profile.username;
     loadManual(currentSnapshot());
     run = r;
@@ -892,7 +958,8 @@ const FightingBuildTool = (() => {
     const el = document.getElementById('fb-search');
     if (!el) return;
     const m = evaluatedSoFar(), done = run.result?.metadata;
-    const label = run.initializing ? 'Preparing search…' : run.running ? run.replay ? 'Replaying…' : 'Searching…' : run.stop ? 'Search stopped' : 'Search finished';
+    const label = run.planning && companyPlans ? `Planning your companies: ${companyPlans.made} of ${companyPlans.total}…`
+      : run.initializing ? 'Preparing search…' : run.running ? run.replay ? 'Replaying…' : 'Searching…' : run.stop ? 'Search stopped' : 'Search finished';
     const count = m ? `${fmtNum(m.evaluated)} builds · Depth ${m.depth}` : '';
     renderDetails(done);
     if (run.replay) renderReplay();
@@ -1064,6 +1131,7 @@ const FightingBuildTool = (() => {
     setStatus('');
     replay.started = true;
     market = file.snapshot; settings = {};
+    planCompanies();
     loadManual(currentSnapshot());
     selectedId = null;
     $hint.classList.add('hidden');
@@ -1524,9 +1592,10 @@ const FightingBuildTool = (() => {
     return budget != null && price != null && price > budget;
   };
   function savedCandidate(e) {
-    if (savedCache.snapshot !== run.snapshot) savedCache = { snapshot: run.snapshot, byId: new Map() };
+    const source = valuedOn();
+    if (savedCache.snapshot !== source) savedCache = { snapshot: source, byId: new Map() };
     if (savedCache.byId.has(e)) return savedCache.byId.get(e);
-    const withGear = FightingCompare.withManualGear(run.snapshot, e.strategy);
+    const withGear = FightingCompare.withManualGear(source, e.strategy);
     const snapshot = e.manual ? ownPhaseGear(withGear) : withGear;
     const result = FightingCore.evaluateStrategy(snapshot, e.strategy);
     const c = { id: `saved:${e.id}`, strategy: e.strategy, result, snapshot, entry: e, overBudget: overBudget(result) };
@@ -1546,11 +1615,11 @@ const FightingBuildTool = (() => {
   let manualCache = { snapshot: null, key: null, candidate: null };
   function manualCandidate() {
     if (!run?.snapshot || !manual) return null;
-    const key = manual;
-    if (manualCache.snapshot !== run.snapshot || manualCache.key !== key) {
-      const snapshot = ownPhaseGear(FightingCompare.withManualGear(run.snapshot, manual));
+    const key = manual, source = valuedOn();
+    if (manualCache.snapshot !== source || manualCache.key !== key) {
+      const snapshot = ownPhaseGear(FightingCompare.withManualGear(source, manual));
       const result = FightingCore.evaluateStrategy(snapshot, manual);
-      manualCache = { snapshot: run.snapshot, key,
+      manualCache = { snapshot: source, key,
         candidate: { id: 'manual', strategy: manual, result, snapshot, manual: true, overBudget: overBudget(result) } };
     }
     return manualCache.candidate;
@@ -1898,7 +1967,7 @@ const FightingBuildTool = (() => {
     const kept = co.kept.flatMap(c => c.staff.filter(e => e.kept)).length;
     const managers = co.kept.filter(c => c.manager?.kept && !c.manager.inactive).length;
     const places = co.newCompanies ? `your ${co.owned} and ${co.newCompanies} new`
-      : co.dropped.length ? `your best ${co.count} of ${co.owned}` : `your ${co.count}`;
+      : !co.dropped.length ? `your ${co.owned}` : co.plan ? `${co.kept.length} of your ${co.owned}` : `your best ${co.count} of ${co.owned}`;
     const detail = {
       production: co.engineIncome == null || work.income == null ? 'A product is unpriced or a company did not load.'
         : `Engines in ${places} companies ${coins(co.engineIncome)}${trained.count ? ` + ${fmt(trained.count, 0)} training${
@@ -1933,17 +2002,21 @@ const FightingBuildTool = (() => {
         <td class="num">${coins(r.amount)}</td></tr>`).join('');
     // Each company this build runs, its staff and manager, then any it
     // leaves out and the new ones it builds.
+    const companyName = (id) => { const c = [...co.kept, ...co.dropped].find(x => x.id === id); return c ? escapeHtml(c.name || itemName(c.item)) : 'another company'; };
+    // Where the plan moves people of the companies it leaves out.
+    const movedTo = new Map(co.kept.flatMap(c => c.staff.filter(e => e.from).map(e => [e.id, c.id])));
     const staffTile = (label, value, cls = '') => `<div class="fb-staff-tile ${cls}"><small>${label}</small><span>${value}</span></div>`;
     const staffRow = (who, status, tiles, off) => `<div class="fb-staff-row ${off ? 'fb-staff-off' : ''}">
         <div class="fb-staff-who"><strong>${who}</strong><span class="fb-staff-status">${status}</span></div>${tiles}</div>`;
     const companyHead = (c, status) => `<div class="fb-staff-company ${status ? 'fb-staff-off' : ''}">
         <strong>${escapeHtml(c.name || itemName(c.item))}</strong> <span class="fb-staff-status">${escapeHtml(itemName(c.item))}${
+          c.switchedFrom ? ` instead of ${escapeHtml(itemName(c.switchedFrom))}` : ''}${
           c.disabled && !c.turnedOn ? ' · disabled' : `${c.turnedOn ? ' · turned back on' : ''} · engine level ${c.engineLevel}${c.engineShare ? `, ×${fmt(1 + c.engineShare, 0)} with Talks to Machines` : ''}`}${
           c.notPlanned ? ` · <span title="${escapeHtml(c.notPlanned)}">not planned in Employee Training</span>` : ''}${
           status ? ` · ${status}` : ''}</span>
         <span class="fb-staff-value">${coins(c.value)}</span></div>`;
     const companyRows = (c, status = '') => companyHead(c, status) + c.staff.map(e => staffRow(escapeHtml(e.name || 'Employee'),
-        status ? 'left out' : c.alone === e.name ? `kept alone: ${c.engineShare ? 'doubles the engine' : 'earns more alone'}`
+        status ? movedTo.has(e.id) ? `moves to ${companyName(movedTo.get(e.id))}` : 'left out' : e.from ? `moves here from ${companyName(e.from)}` : c.alone === e.name ? `kept alone: ${c.engineShare ? 'doubles the engine' : 'earns more alone'}`
           : e.kept ? 'kept' : e.why === 'others' ? (c.alone ? `let go: ${escapeHtml(c.alone)} works alone` : 'let go: the others earn more without them')
           : 'let go: loses money',
         `${staffTile('Output / day', `${fmtNum(Math.round(e.outputPP))} PP`)}${staffTile('Wage / day', coins(e.wage))}${
@@ -1958,7 +2031,7 @@ const FightingBuildTool = (() => {
           ? `${co.newCompany.slots} employee${co.newCompany.slots === 1 ? '' : 's'} each at ${coins(co.newCompany.perEmployee)} a day` : 'no employees'}</span>
         <span class="fb-staff-value">${coins(co.newCompanies * (co.newCompany.engineIncome + co.newCompany.employeesIncome))}</span></div>` : '';
     const staffRows = co.employeesIncome == null ? '' : co.kept.map(c => companyRows(c)).join('')
-      + co.dropped.map(c => c.disabled ? companyHead(c, 'stays disabled') : companyRows(c, 'left out: over the company count')).join('') + fresh;
+      + co.dropped.map(c => c.disabled ? companyHead(c, 'stays disabled') : companyRows(c, co.plan ? 'disabled by the plan' : 'left out: over the company count')).join('') + fresh;
     const phaseRows = result.phases.map(p => `
       <tr><td>${PHASE_LABEL[p.phase]}${p.hours && result.pilled ? ` (${p.hours} h)` : ''}</td>
         <td><div class="fb-loadout">${p.equipment.map(gearTile).join('') || 'no gear'}</div></td>
@@ -2023,8 +2096,13 @@ const FightingBuildTool = (() => {
           keeps their pace so far this week, so early in the week they are rough.` })}
       ${staffRows ? fold('staff', 'Companies and employees', { head: `${co.count} ${unit('companies')}`, detail: [
         `${kept} employees`, managers ? `${managers} manager${managers === 1 ? '' : 's'}` : '',
-        co.dropped.length ? `${co.dropped.length} left out` : '', co.newCompanies ? `${co.newCompanies} new` : ''].filter(Boolean).join(', ') },
-        `<div class="fb-staff">${staffRows}</div>`, { help: `Your companies as they run today, each with its engine,
+        co.plan?.moved ? `${co.plan.moved} moved` : '', co.dropped.length ? `${co.dropped.length} left out` : '', co.newCompanies ? `${co.newCompanies} new` : ''].filter(Boolean).join(', ') },
+        `<div class="fb-staff">${staffRows}</div>`, { help: co.plan ? `Your companies as
+        <a href="#training?u=${encodeURIComponent(snapshot.profile.username)}&tab=assignments">Employee Training's planner</a> would run
+        them for the number of companies this build has: which ones are on, who works in which, with which tool, and what they
+        make. Figures are an average day after wages of the time each person has left to work. This build's Management sets
+        the bonus you give every employee (2% a point), so output and net figures follow it. With more places than companies,
+        each new company copies your median one and makes your self-work product.` : `Your companies as they run today, each with its engine,
         employees and manager, valued as Employee Training values them: a day of output after wages, with traits that depend
         on coworkers, happiness and the toolboxes Luck finds. This build's Management sets the bonus you give every employee
         (2% a point), so output and net figures follow it. Anyone whose leaving earns the company more is let go: someone
@@ -2252,6 +2330,15 @@ const FightingBuildTool = (() => {
     writeManual();
     renderManual();
     if (run?.result && !run.result.infeasible.length) { renderCharts(); renderBrowse(); if (selectedId === 'manual') renderBuild(); }
+    renderCompare();
+  }
+
+  // Your build and the saved ones, valued again.
+  function redrawBuilds() {
+    if (!run?.snapshot) return;
+    renderSaved();
+    renderManualSummary();
+    if (run.result && !run.running && !run.result.infeasible.length) { renderCharts(); renderBrowse(); renderBuild(); }
     renderCompare();
   }
 
@@ -2794,8 +2881,8 @@ const FightingBuildTool = (() => {
           <label>Pay per Management point an hour <input id="fb-manager-rate" type="number" min="0" step="0.0001" placeholder="${
             market.production?.managerRate == null ? 'market' : fmt(market.production.managerRate, 4)}" value="${s.managerRate ?? ''}"></label>
         </div>`, { help: `What managing another player's company pays you, for the Your manager job line. It's your
-          Management points times this, every hour; blank uses the average of today's manager offers. Your companies,
-          employees and managers are always valued as they run today.` })}
+          Management points times this, every hour; blank uses the average of today's manager offers. Your own
+          managers are counted with your companies.` })}
       ${fold('locks', 'Locks &amp; budget', locksOverview(s), `
         <div class="fb-controls">
           <button type="button" id="fb-lock-current" class="secondary">Lock all at your current levels</button>
@@ -3268,6 +3355,8 @@ const FightingBuildTool = (() => {
   }
 
   let loadToken = 0;
+  // The planning of the market being loaded.
+  let loadPlans = null;
   function loadManual(source) {
     const stored = readManualStore()[source.profile.userId];
     imported = !stored;
@@ -3281,7 +3370,7 @@ const FightingBuildTool = (() => {
   async function previewBuilds(player, update) {
     preview?.worker?.terminate();
     const job = preview = { player, update, at: Date.now(), generation: toolCacheGeneration,
-      load: EmployeeModel.ready.then(() => FightingSnapshot.load(player)) };
+      load: EmployeeModel.ready.then(() => loadMarket(player)) };
     try {
       const source = await job.load;
       if (preview !== job) return;
@@ -3319,6 +3408,10 @@ const FightingBuildTool = (() => {
     replay = null;
     renderReplay();
     endRun();
+    loadPlans?.stop();
+    loadPlans = null;
+    companyPlans?.job.stop();
+    companyPlans = null;
     $out.innerHTML = '';
     $hint.classList.add('hidden');
     setStatus('');
@@ -3337,8 +3430,13 @@ const FightingBuildTool = (() => {
       try { window.history.replaceState(null, '', `#fighting-build?u=${encodeURIComponent(player.username)}`); } catch {}
 
       const step = (n, state, info) => { if (mine === loadToken) steps.setStep(n, state, info); };
-      const loaded = await (shared?.load ?? FightingSnapshot.load(player, { step }));
+      const loaded = await (shared?.load ?? loadMarket(player, { step, onPlanning(job) {
+        if (mine !== loadToken) return job.stop();
+        loadPlans = job;
+        step(5, 'active', { sub: 'Which companies run, who works where, with which tool, and what they make' });
+      } }));
       if (mine !== loadToken) return;
+      step(5, 'done', { sub: '' });
       // Finish the preview at its latest round before using the full worker pool.
       shared?.worker?.postMessage({ stop: true });
       market = loaded;
@@ -3348,6 +3446,7 @@ const FightingBuildTool = (() => {
       loadManual(currentSnapshot());
       selectedId = null;
       steps.fadeOut(300);
+      planCompanies();
       renderShell();
       startSearch(shared);
       takeShared();

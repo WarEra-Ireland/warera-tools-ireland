@@ -37,13 +37,14 @@
  *    { kind: 'summary:hurry' }  someone waits for the summary: it goes on with the best
  *                               plan found so far, and tries no other ways
  *    { kind: 'summary:stop' }   gives up the summary being worked out
- *    { kind: 'summary:hand', n, company, slots, boost, scoutKept, rerolls }
+ *    { kind: 'summary:hand', n, company, slots, boost, scoutKept, rerolls, benchKept }
  *        → { type: 'summary:hand', n, hand }: a paid hand in `company` (by
  *          id) judged as the site's Hire tab judges one, on the team of
  *          the last summary asked for (handOf); `slots` the candidates as
  *          the game's recruiting answers carry them, `boost` the hand's
  *          Recruiter boost, `scoutKept` whether Reroll all has been seen
- *          to keep one
+ *          to keep one, `benchKept` the new hands on the bench kept from
+ *          an earlier answer's `benchKept` (EmployeeSummary.benchShelf's)
  *    { kind: 'summary:train', n, employee, offers, drawnAt, potential, potentialMax }
  *        → { type: 'summary:train', n, train }: a dealt hand priced and
  *          picked from as the site's Train tab does it, on the team of the
@@ -98,10 +99,7 @@
     const { user } = raw;
     const team = EconomySnapshot.teamOf({ user, homeIncomeTax: raw.homeIncomeTax, companies: raw.companies,
       toolLog: raw.tools ? { owned: EmployeeAssignments.toolLogOf(user._id, raw.tools.rows), complete: raw.tools.complete } : null });
-    const projectedSelfWork = EconomyCore.fullBarSelfWork({ energy: user.skills?.energy?.total ?? null, production: user.skills?.production?.total ?? null,
-      cost: config?.user?.energyCostPerAction ?? null, companies: raw.companies.map(x => x.company).filter(c => !c.disabledAt),
-      perPP: code => market.list.find(p => p.code === code)?.perPP ?? null });
-    return { ...team, totalProfit: { projectedSelfWork } };
+    return EconomySnapshot.withSelfWork(team, user, config, market);
   }
 
   let current = null;
@@ -128,6 +126,8 @@
       taken: new Map(), cardSettings: () => settings, workerFactory: pricingHere, workers: 1,
       rank: kind => kind === 'feed' ? 0 : 1, rerolls: () => kept.rerolls,
       onPriced: () => { report(); for (const look of [...waiters]) look(); }, onKept: () => report(),
+      // New hands on the bench, kept with the extension: given with each hand asked about, told back once more are judged.
+      benchKept: EmployeeSummary.benchShelf({ read: () => kept.bench ?? null, write: o => { kept.bench = o; kept.benchTold = false; } }),
     });
     held = Object.assign(kept, { actions, market });
     function stop() { live = false; actions.dropPricing(); done(); settled(); if (current?.stop === stop) current = null; }
@@ -194,22 +194,30 @@
   // A paid hand judged (EmployeeSummary's handVerdict), in brief: for each
   // candidate who could be priced, where they are worth most, their value
   // there, and where they rank among new hands' best; and for the hand,
-  // what to do, the bar and the next reroll's price. PP and money.
-  function handOf({ company, slots, boost = 0, scoutKept = false, rerolls }) {
+  // what to do, the bar and the next reroll's price. PP and money. A hand
+  // dealt where nobody works waits for new hands to be judged by the plan
+  // (benchReady), the first time for this team today.
+  async function handOf({ company, slots, boost = 0, scoutKept = false, rerolls, benchKept }) {
     if (!held) return { error: 'Your employees have not been read yet.' };
-    const { actions, team, market } = held;
-    if (Number.isFinite(rerolls)) held.rerolls = rerolls;
+    const kept = held, { actions, team, market } = kept;
+    if (Number.isFinite(rerolls)) kept.rerolls = rerolls;
+    if (benchKept && typeof benchKept === 'object' && kept.benchTold !== false) kept.bench = benchKept;
     const entry = team.companies.find(x => x.company._id === company);
     if (!entry) return { error: "This company isn't among yours as last read." };
     if (entry.rosterMissing) return { error: "This company's employees didn't load." };
     const cands = (slots || []).map(EmployeeSummary.candFormOf);
     // A scouted hand's rerolls roll at the scout's Management only where Reroll all was seen to keep it.
     const management = boost > 0 && scoutKept ? EmployeeModel.CFG.recruiting.recruiterBoostLevels : 0;
-    const v = actions.handVerdict(cands, entry, { management });
+    let v = actions.handVerdict(cands, entry, { management });
+    if (v.pending) {
+      await actions.benchReady(entry);
+      if (held?.actions !== actions) return { error: 'Your employees were read again: judging this hand again.' };
+      v = actions.handVerdict(cands, entry, { management });
+    }
     const name = x => actions.companyName(x.company);
     const pp = market.ppValue;
     return {
-      take: v.take, n: v.n ?? null, reachable: v.reachable,
+      take: v.take, n: v.n ?? null, reachable: v.reachable, bench: !!v.bench,
       bar: v.fresh && v.reachable ? v.rank(v.run.bar) : null,
       best: v.best ? v.best.i : null,
       next: v.prices ? { pp: EmployeeSummary.nextPrice(v.prices), money: EmployeeSummary.nextPrice(v.prices) * pp } : null,
@@ -218,8 +226,13 @@
         const x = v.ready.find(r => r.i === i);
         if (!x || !v.fresh) return { i, missing: EmployeeSummary.candMissing(c) };
         return { i, rank: v.rank(x.s), clears: v.reachable ? x.s >= v.run.bar : null, total: x.p.v.total, money: x.p.v.total * pp,
-          place: x.p.kind === 'here' ? null : { kind: x.p.kind, company: name(x.p.entry) } };
+          place: x.p.kind === 'here' && !x.p.once ? null : { kind: x.p.kind, company: name(x.p.entry), once: actions.onceText(x.p.once) || null, trade: x.p.trade?.name ?? null,
+            ...(x.p.kind === 'bench' ? { with: x.p.emp?.name ?? null, stays: x.p.entry === entry, full: x.p.full } : {}) } };
       }),
+      // With no slot left to hire into: whom the plan moves in here, or null when it disables the company.
+      taker: v.take === 'noslot' ? actions.hirePlaces().find(p => p.entry === entry)?.without?.name ?? null : null,
+      // New hands judged since the page last kept them: to keep and give with the next hand.
+      ...(kept.benchTold === false ? (kept.benchTold = true, { benchKept: kept.bench }) : {}),
     };
   }
 

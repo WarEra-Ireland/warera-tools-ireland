@@ -590,10 +590,48 @@ const EmployeePlanner = (() => {
           on = null;
           return search.takeUp(wanted) ? foundFrom(plan) : null;
         },
+        // `plan` as it stands, weighed as a run's plan is.
+        weigh(plan) {
+          goTo(plan);
+          on = null;
+          search.stand();
+          return foundFrom(plan);
+        },
         free() { search.free(); handle.free(); },
       };
     } finally { h0?.free(); h.free(); }
   }
+  // Where someone dealt in `company` waits once `plan` is carried out: there,
+  // unless the plan needs its last slot for others. Then in a slot it leaves
+  // free, in a company that is off before one that runs. Null with none.
+  function waitingPlace(snapshot, plan, company) {
+    const { enabled = [], disabled = [] } = plan.running || {}, taken = new Map();
+    for (const a of plan.arrangement) taken.set(a.company, (taken.get(a.company) || 0) + 1);
+    const free = snapshot.companies.filter(c => !c.excluded && (taken.get(c.id) || 0) < c.capacity);
+    const off = c => disabled.includes(c.id) || c.disabled && !enabled.includes(c.id);
+    return (free.find(c => c.id === company) || free.find(off) || free[0])?.id ?? null;
+  }
+  /* What a newcomer adds to the team: `plan` is a finished plan of the
+   * team without them (recommend's or a longer search's result), and
+   * `snapshot` the same team over the same horizon with them (`id`) where
+   * they were dealt (`company`), as nobody works there or only on the
+   * bench. The search goes on from that plan with them in their
+   * waitingPlace and settles, free to move or swap them and anyone else.
+   * { value: what the plan it ends on is worth more than `plan`, in money
+   * over the horizon, 0 or more; plan: that plan, the one with them where
+   * they waited when the search finds none better }. Throws when `plan`
+   * doesn't fit the snapshot. */
+  function newcomerGain(snapshot, plan, id, company) {
+    const place = waitingPlace(snapshot, plan, company);
+    if (!place) throw Error('The plan leaves no slot free for a newcomer.');
+    const wanted = { arrangement: [...plan.arrangement, { employee: id, company: place, tool: null }], switched: plan.switched, running: plan.running };
+    const session = longerSession(snapshot);
+    try {
+      const start = { ...plan, ...wanted }, found = session.takeUp(start, wanted) ?? session.weigh(start);
+      return { value: Math.max(0, found.proposed.value - plan.proposed.value), plan: found };
+    } finally { session.free(); }
+  }
+
   // Runs in a row without a better plan after which there is little left to
   // find: small teams get there in a second or two.
   const LONGER_IDLE_RUNS = 400;
@@ -934,6 +972,28 @@ const EmployeePlanner = (() => {
     return { employee, arms, rules, horizon, career };
   }
 
+  // What the next training is worth to everyone in `snapshot` with potential
+  // left, in PP, over their working life (EmployeeCore.trainingOutlook, Second
+  // Wind left out): [{ id, value, trainings }], `trainings` how many they can
+  // do a day. Someone in a disabled company trains nothing, and someone the
+  // rules can't read isn't there.
+  function trainingOutlooks(snapshot) {
+    const off = new Set(snapshot.companies.filter(c => c.disabled).map(c => c.id)), out = [];
+    decoded(snapshot, h => {
+      const session = new (api().KeepSession)(h);
+      try {
+        snapshot.employees.forEach((e, place) => {
+          if (!(e.potentialLeft > 0) || off.has(e.company)) return;
+          let model;
+          try { model = session.model(place, { energyValue: [], coworkers: false }); } catch { return; }
+          out.push({ id: e.id, value: EC.trainingOutlook({ ...model.employee, potentialMax: e.potentialMax }, model.context, { depth: 0 }).value,
+            trainings: Math.min(e.observed?.trainingsPerDay || 1, e.potentialLeft) });
+        });
+      } finally { session.free(); }
+    });
+    return out;
+  }
+
   // The careers' arrangement for a plan of the card pricer (its `changes`
   // and `equipment`): everyone where the plan puts them, with the tools it
   // gives the people it lists, `assigned` (the pricer's) or their own for
@@ -945,7 +1005,7 @@ const EmployeePlanner = (() => {
       tool: Object.hasOwn(equipment, e.id) ? equipment[e.id] : Object.hasOwn(assigned, e.id) ? assigned[e.id] : e.equipped?.id ?? null }));
   }
 
-  const EP = { careerOptions, planArrangement, awayNote, evaluate, withExclusions, switchContext, recommend, recommendWith, outputOnlySearch, longerSession, searchLonger, priceSets, retool, singleSwitches, evaluateRetooled, cardSession, retentionSession, keepSession, CARD_PLAN_CAP };
+  const EP = { careerOptions, planArrangement, trainingOutlooks, awayNote, evaluate, withExclusions, switchContext, recommend, recommendWith, outputOnlySearch, longerSession, newcomerGain, searchLonger, priceSets, retool, singleSwitches, evaluateRetooled, cardSession, retentionSession, keepSession, CARD_PLAN_CAP };
   // The module's tables, read once it is ready.
   for (const k of ['CHURN', 'SPECIALIZATION', 'CHANGE_ITEM_COST', 'SPIKE_RATIO']) Object.defineProperty(EP, k, { enumerable: true, get: () => MODEL[k] });
   return EP;

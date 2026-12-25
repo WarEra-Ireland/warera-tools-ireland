@@ -45,9 +45,9 @@ const FightingInputs = (() => {
    *  result): FightingSnapshot.buildSnapshot's raw. step(n, state, info)
    *  drives a makeSteps() panel: 2 profile & config, 3 companies, employees
    *  & managers, 4 market prices (consumables and loot), product and
-   *  equipment sales. `sample` is EconomyInputs.load's.
+   *  equipment sales. `sample` and `tools` are EconomyInputs.load's.
    */
-  async function load(player, { step = () => {}, sample } = {}) {
+  async function load(player, { step = () => {}, sample, tools } = {}) {
     step(2, 'active', { sub: 'Profile, unit, league boards, equipped gear, game config and country taxes' });
     let unit = null, unitLeague = null;
     const [profile, gameConfig, countries, equipped, league] = await Promise.all([
@@ -65,8 +65,8 @@ const FightingInputs = (() => {
     ]);
     step(2, 'done');
 
-    step(3, 'active', { sub: 'Your companies, their employees and managers, product prices and manager pay' });
-    const economy = await Economy.load(player, { profile, gameConfig, countries, sample });
+    step(3, 'active', { sub: 'Your companies, their employees, managers and tools, product prices and manager pay' });
+    const economy = await Economy.load(player, { profile, gameConfig, countries, sample, tools });
     step(3, 'done', { count: economy.companies ? `${economy.companies.data.length} companies` : 'unavailable' });
 
     const items = Object.entries(gameConfig.data?.items || {});

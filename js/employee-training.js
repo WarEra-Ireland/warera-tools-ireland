@@ -112,7 +112,7 @@ const EmployeeTrainingTool = (() => {
     get plan() { return plan; },
     taken,
     cardSettings: () => assignments?.cardSettings(),
-    workerFactory: () => plannerWorker(),
+    workerFactory: EmployeeAssignments.plannerWorker,
     rank: kind => pricingRank(kind),
     rerolls: () => hire.rerolls,
     onPriced: () => {
@@ -122,6 +122,12 @@ const EmployeeTrainingTool = (() => {
       renderAfter({ train: ['result', 'team', 'fire'], keep: ['fire', 'result', 'team'] }[view.tab] || ['team', 'result', 'fire']);
     },
     onKept: () => renderAfter(['team', 'fire', 'side', 'recruit']),
+    onHands: () => renderAfter(['recruitResult']),
+    // New hands on the bench take seconds to judge: kept for the day, per account.
+    benchKept: EmployeeSummary.benchShelf({
+      read: () => JSON.parse(localStorage.getItem(`tr-bench-hands-v1:${team?.userId}`) || 'null'),
+      write: kept => localStorage.setItem(`tr-bench-hands-v1:${team?.userId}`, JSON.stringify(kept)),
+    }),
   });
   // `snapshot` is the summary the Dashboard's card shows (EmployeeSummary's header has its shape).
   const { productFor, companyName, actionEmployees, allEmployees, findEmployee, modelOf,
@@ -137,7 +143,7 @@ const EmployeeTrainingTool = (() => {
     model: () => selectedModel(),
     cardSettings: () => assignments?.cardSettings(),
     rank: kind => pricingRank(kind),
-    workerFactory: () => plannerWorker(),
+    workerFactory: EmployeeAssignments.plannerWorker,
     onChange: () => renderResult(),
     onPreview: () => { if (drawPlan) renderAfter(['team']); },
     onProgress: job => {
@@ -481,13 +487,6 @@ const EmployeeTrainingTool = (() => {
       footer: x => gameDailyText(x.c) });
   }
 
-  // The planner worker, loading the same script versions as this page.
-  function plannerWorker() {
-    const tag = name => document.querySelector(`script[src*="js/${name}.js"]`)?.getAttribute('src')?.match(/[?&]v=([\w.-]+)/)?.[1] || '';
-    const url = document.getElementById('tr-assignments-body').dataset.worker;
-    return new Worker(`${url}&traits=${tag('employee-traits')}&core=${tag('employee-core')}&planner=${tag('employee-planner')}&career=${tag('employee-career')}&model=${tag('employee-model')}`);
-  }
-
   // --- Career simulation: the panel under the hand (EmployeeHandCareers) ---
   const careerLabel = c => `${cardTitle(c)}: ${effectText(c, handOn())}`;
   const careerShare = job => (100 * (job.start + job.completed) / (job.start + job.count)).toFixed(1);
@@ -668,13 +667,14 @@ const EmployeeTrainingTool = (() => {
    * and EmployeeAssignments.toolLogOf), saved per account as it reads: the
    * first load reads many places in the log at once, a later load reads
    * only newer pages, and a read that stopped carries on where it was.
-   * Employee Training and Top Products share one read per account;
-   * `onProgress(at)` hears how far back it has read. */
+   * Every tool shares one read per account, and a whole one is kept as long
+   * as market answers are, or until the next refresh; `onProgress(at)`
+   * hears how far back it has read. */
   const toolReads = new Map();
   const TX_LIST = 'transaction.getPaginatedTransactions';
   function loadToolLog(userId, onProgress = null) {
     let read = toolReads.get(userId);
-    if (!read) {
+    if (!read || read.until <= Date.now() || read.generation !== toolCacheGeneration) {
       const key = `tr-tool-log-v1:${userId}`, listeners = new Set();
       let saved = null;
       try { saved = JSON.parse(localStorage.getItem(key) || 'null'); } catch { /* unreadable: start again */ }
@@ -687,9 +687,13 @@ const EmployeeTrainingTool = (() => {
       }).then(({ rows, complete, error, sliceError }) => {
         if (sliceError) console.warn('[training] tool history read page by page after a sliced read failed', sliceError);
         if (error) console.warn('[training] tool history stopped part-way', error);
-        return { owned: EmployeeAssignments.toolLogOf(userId, rows), complete };
-      }).finally(() => toolReads.delete(userId));
-      toolReads.set(userId, read = { promise, listeners });
+        if (complete && !error) started.until = Date.now() + MARKET_TTL_MS;
+        else forget();
+        return { owned: EmployeeAssignments.toolLogOf(userId, rows), complete, rows };
+      }).catch(error => { forget(); throw error; });
+      const started = read = { promise, listeners, until: Infinity, generation: toolCacheGeneration };
+      const forget = () => { if (toolReads.get(userId) === started) toolReads.delete(userId); };
+      toolReads.set(userId, read);
     }
     if (onProgress) read.listeners.add(onProgress);
     return read.promise;
@@ -859,6 +863,13 @@ const EmployeeTrainingTool = (() => {
   // Panes left undrawn while hidden, drawn when opened.
   const stalePanes = new Set();
   const paneHidden = name => !!$shell.querySelector(`[data-pane="${name}"]`)?.hidden;
+  // The Hire form, or the part of it `draw` draws. What a hire is worth takes
+  // about a second to work out, so not before the tab is opened.
+  function renderHire(draw = hire.render) {
+    if (paneHidden('hire')) { stalePanes.add('hire'); return; }
+    if (stalePanes.delete('hire')) draw = hire.render;
+    draw();
+  }
   // Yields to the browser (input, paint) without setTimeout's 4 ms clamp.
   const nextTask = () => new Promise(resolve => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); resolve(); }; c.port2.postMessage(0); });
   // Redraws queued after a change, one per task so the page answers in
@@ -869,9 +880,10 @@ const EmployeeTrainingTool = (() => {
     result: () => renderResult(),
     fire: () => renderFire(),
     side: () => { if (!$pick.hidden) renderSide(); },
-    recruit: () => hire.refresh(),
-    recruitForm: () => hire.render(),
-    recruitResult: () => hire.renderResult(),
+    recruit: () => renderHire(hire.refresh),
+    recruitForm: () => renderHire(),
+    recruitPlan: () => renderHire(hire.planLanded),
+    recruitResult: () => renderHire(hire.renderResult),
     picker: () => renderPicker(),
     assignments: () => { assignments?.refresh(); assignments?.run({ auto: true }); },
   };
@@ -1675,7 +1687,7 @@ const EmployeeTrainingTool = (() => {
       $username.value = team.username;
       RecentPlayers.remember(team.username);
       renderTeam();
-      hire.render();
+      renderHire();
       renderFire();
       $hint.classList.add('hidden');
       $shell.classList.remove('hidden');
@@ -1782,7 +1794,7 @@ const EmployeeTrainingTool = (() => {
     assignments?.run({ auto: true });
     useEmployee(findEmployee(input.pick) ? input.pick : defaultPick());
     renderTeam();
-    hire.render();
+    renderHire();
     renderFire();
     showTab(view.tab);
   }
@@ -1839,7 +1851,7 @@ const EmployeeTrainingTool = (() => {
       if (reveal) $inspector.scrollTop = 0;
     } else if ($inspector.open) $inspector.close();
     handCareers.rank();
-    if (stalePanes.has(view.tab)) ({ employees: renderEmployees, keep: renderFire, products: renderProducts, managers: renderManagers })[view.tab]();
+    if (stalePanes.has(view.tab)) ({ employees: renderEmployees, keep: renderFire, products: renderProducts, managers: renderManagers, hire: () => renderHire() })[view.tab]();
     renderPicker();
     if (view.mode === 'companies' && ['products', 'managers'].includes(tab)) {
       const companyId = view.item || $shell.querySelector('.trq-detail [data-company-focus]')?.dataset.companyFocus;
@@ -1926,6 +1938,7 @@ const EmployeeTrainingTool = (() => {
         renderTeam();
         renderFire();
         renderProducts();
+        if (!result?.running) renderAfter(['recruitPlan']);
       },
       onSettings: () => { renderResult(); renderTeam(); },
     });
@@ -1995,16 +2008,16 @@ const EmployeeTrainingTool = (() => {
     $pick.addEventListener('change', ev => { if (ev.target.dataset.pick !== undefined) selectEmployee(ev.target.value); });
     renderFire();
 
-    hire.render();
+    renderHire();
     trpc('country.getAllCountries', {}, { retry: true })
       .then(list => { countries = (list || []).map(c => ({ _id: c._id, name: c.name, code: c.code })).sort((a, b) => a.name.localeCompare(b.name)); })
       .catch(err => { console.warn('[training] countries failed', err); countries = []; })
-      .finally(hire.render);
+      .finally(() => renderHire());
 
-    refreshMarket().finally(() => { assignments.refresh(); assignments.run({ auto: true }); renderResult(); renderTeam(); hire.render(); renderFire(); renderPicker(); });
+    refreshMarket().finally(() => { assignments.refresh(); assignments.run({ auto: true }); renderResult(); renderTeam(); renderHire(); renderFire(); renderPicker(); });
     setInterval(() => {
       if (hire.syncDay()) {
-        hire.render();
+        renderHire();
         if (team) runLoad(team.username);
       }
       updateEnergyTile();

@@ -1089,7 +1089,9 @@ fn day_state(
 /// `traitValue`: the PP a trait adds over the working life; `held` prices
 /// having it now (Rehab is minus that). While the employee is away, only
 /// what it does for the coworkers counts, and for a coworker who is away
-/// nothing until they are back.
+/// nothing until they are back. A trait that works only alone is charged
+/// the seats it keeps empty (`Context::alone_cost`) on each day it works,
+/// and works on none where the seats are kept filled.
 pub fn trait_value(
     code: &Code,
     e: &RulesEmployee,
@@ -1189,6 +1191,12 @@ pub fn trait_value(
         tenure_days: 0.0,
         employed_days: 0.0,
     };
+    // What a lone-only trait's days alone give up: the other seats.
+    let alone_cost = match t {
+        Trait::TalksToMachines | Trait::Loner if ctx.seats_filled => Some(f64::INFINITY),
+        Trait::TalksToMachines | Trait::Loner => ctx.alone_cost.filter(|&c| c > 0.0),
+        _ => None,
+    };
     let mut outcomes = Vec::with_capacity(arguments.len());
     let mut reached = 0.0;
     for ArgumentChance { arg, probability } in arguments {
@@ -1198,6 +1206,7 @@ pub fn trait_value(
         x.luck = luck(arg.as_deref());
         for day_index in 0..n {
             let day = day_index as f64;
+            let (day_start, wage_start) = (total, wage_base);
             // The hours of the day they work, and those hours' share of it.
             let end = day * 24.0 + 24.0;
             let start = (day * 24.0).max(away).min(end);
@@ -1253,6 +1262,18 @@ pub fn trait_value(
                 hourly(t, &mut x);
                 total += x.team * 24.0 * (1.0 - present);
                 team += x.team * 24.0 * (1.0 - present);
+            }
+            // A day alone is worth what the trait gains over the seats kept
+            // empty for it; when the seats earn more, they are filled and
+            // the trait doesn't work.
+            if let Some(cost) = alone_cost
+                && x.situation.coworkers == 0.0
+            {
+                if total - day_start > cost {
+                    total -= cost;
+                } else {
+                    (total, wage_base) = (day_start, wage_start);
+                }
             }
         }
         reached += probability * team;
@@ -6760,6 +6781,41 @@ mod tests {
         let ends = tooled(Some(5.5 * 24.0));
         close(value_of(Trait::Handy, &e, &ends), 0.40 * day * 5.5);
         close(value_of(Trait::Improviser, &e, &ends), 0.25 * day * 14.5);
+    }
+
+    // Talks to Machines and Loner work only alone, and keep the company's
+    // other seats empty for it: each day they work they are charged what
+    // those seats earn (`alone_cost`), and a day the seats earn more is
+    // worth nothing, the seats filled instead. With two coworkers retiring
+    // on days 5 and 12, that is the last 8 of 20 days; other traits are
+    // not charged. Where the seats are kept filled, they never work.
+    #[test]
+    fn lone_traits_are_charged_the_seats_they_keep_empty() {
+        let e = RulesEmployee { age: CFG.retire_age - 20.0, ..RulesEmployee::default() };
+        let ctx = |alone_cost: Option<f64>| Context {
+            alone_cost,
+            situation: Rc::new(Situation {
+                engine_daily_prod: 100.0,
+                coworkers: 2.0,
+                peers: Some(Rc::from([leaving(4.0, 5.0, None), leaving(4.0, 12.0, None)])),
+                ..Situation::default()
+            }),
+            ..Context::default()
+        };
+        for t in [Trait::TalksToMachines, Trait::Loner] {
+            let free = value_of(t, &e, &ctx(None));
+            assert!(free > 0.0, "{}", t as usize);
+            let day = free / 8.0;
+            close(value_of(t, &e, &ctx(Some(day / 4.0))), free - 2.0 * day);
+            close(value_of(t, &e, &ctx(Some(day * 2.0))), 0.0);
+            close(value_of(t, &e, &ctx(Some(f64::INFINITY))), 0.0);
+            // With the seats kept filled, as a retiree's seat is taken again.
+            close(value_of(t, &e, &Context { seats_filled: true, ..ctx(None) }), 0.0);
+        }
+        close(
+            value_of(Trait::Sociable, &e, &ctx(Some(f64::INFINITY))),
+            value_of(Trait::Sociable, &e, &ctx(None)),
+        );
     }
 
     // The team hands tools on: a spare when the held one runs out, a

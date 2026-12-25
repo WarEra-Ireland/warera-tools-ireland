@@ -241,9 +241,7 @@ const ProductPickerTool = (() => {
     const team = EconomySnapshot.teamOf({ user, homeIncomeTax: S.homeIncomeTax, toolLog,
       companies: m.companies.map(c => ({ company: c.company, employees: c.employees || null, region: c.region,
         incomeTax: (S.countries[c.region?.country] || null)?.taxes?.income })) });
-    let raw = null;
-    try { raw = JSON.parse(localStorage.getItem(`tr-assignments-v1:${S.userId}`) || 'null'); } catch { /* storage blocked: defaults */ }
-    const { errors, snapshot } = EA.snapshotOf(team, market, EA.sanitize(raw).settings, now);
+    const { errors, snapshot } = EA.snapshotOf(team, market, EA.savedSettings(S.userId), now);
     if (errors.length) return { reason: errors.join(' ') };
     const out = EmployeePlanner.singleSwitches(snapshot);
     if (!out) return { reason: 'Switches could not be compared.' };

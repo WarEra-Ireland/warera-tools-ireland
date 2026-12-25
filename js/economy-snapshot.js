@@ -285,39 +285,29 @@ const EconomySnapshot = (() => {
    *  energy curve counts today's: every employee of a working company with
    *  potential left trains up to their trainings a day (not past the
    *  potential), each training worth what the next one adds over their
-   *  working life (EmployeeCore.trainingOutlook, Second Wind left out), in
-   *  money, each with its company. `snapshot` is the model's at one
-   *  Management total (card odds and output bonus); companies in `skip`
-   *  couldn't be read; with `only`, just those companies' learners.
+   *  working life (EmployeePlanner.trainingOutlooks), in money, each with
+   *  its company. `snapshot` is the model's at one Management total (card
+   *  odds and output bonus); companies in `skip` couldn't be read; with
+   *  `only`, just those companies' learners.
    */
   function trainingsAt(snapshot, team, skip, only = null) {
     const s = { ...snapshot, companies: snapshot.companies.map(c => skip.has(c.id) ? { ...c, excluded: 'Not read.' } : c) };
-    const place = new Map(s.employees.map((e, i) => [e.id, i]));
     const out = [];
-    let h, session;
     try {
-      h = new EM.Snapshot(s);
-      session = new EM.api.KeepSession(h);
+      const outlooks = new Map(EP.trainingOutlooks(s).map(o => [o.id, o]));
       for (const entry of team.companies) {
         if (entry.rosterMissing || entry.company.disabledAt || skip.has(entry.company._id) || (only && !only.has(entry.company._id))) continue;
         for (const emp of entry.employees) {
-          const left = (emp.potentialMax || 0) - (emp.potential || 0);
-          if (emp.companyDisabled || !(left > 0) || !place.has(emp._id)) continue;
-          let model;
-          try { model = session.model(place.get(emp._id), { energyValue: [], coworkers: false }); } catch { continue; }
-          const { employee, context } = model;
-          const value = EC.trainingOutlook({ ...employee, potentialMax: emp.potentialMax }, context, { depth: 0 }).value * snapshot.ppValue;
-          for (let n = Math.min(emp.trainingsPerDay || 1, left); n > 0; n--) out.push({ value, name: emp.name, company: entry.company._id, employee: emp._id });
+          const o = emp.companyDisabled ? null : outlooks.get(emp._id);
+          if (o) out.push(...trainingsOf(o, { name: emp.name, company: entry.company._id }, snapshot.ppValue));
         }
       }
-    } catch {
-      return [];
-    } finally {
-      session?.free();
-      h?.free();
-    }
+    } catch { return []; }
     return out;
   }
+  // Each training someone can do in a day, in money: an outlook, whose it is and where.
+  const trainingsOf = ({ id, value, trainings }, { name, company }, ppValue) =>
+    Array.from({ length: Math.ceil(trainings) }, () => ({ value: value * ppValue, name, company, employee: id }));
 
   // --- Building and loading ---
 
@@ -350,7 +340,9 @@ const EconomySnapshot = (() => {
    *  an unknown company, so its place isn't taken for a new one.
    *  The economy EconomyCore.day() reads: { config, production, trainings,
    *  profile, countries, settings } (EconomyCore's header has the shape);
-   *  production is null when the companies didn't load.
+   *  production is null when the companies didn't load. `planning` beside
+   *  them is what EconomyPlans plans on, { team, market, now, totals }, or
+   *  null: `totals` are the Management totals a build can reach.
    */
   function build(raw, { now } = {}) {
     const g = raw.gameConfig.data, user = raw.profile.data;
@@ -363,7 +355,7 @@ const EconomySnapshot = (() => {
       profile: { level: user.leveling?.level ?? null, countryId: user.country ?? null },
       countries, settings: {},
     };
-    if (!raw.companies?.data) return { ...shape, production: null, trainings: {} };
+    if (!raw.companies?.data) return { ...shape, production: null, trainings: {}, planning: null };
     const items = {};
     for (const [code, it] of Object.entries(g.items || {})) {
       if (it?.productionPoints > 0) items[code] = { productionPoints: it.productionPoints, productionNeeds: { ...(it.productionNeeds || {}) } };
@@ -373,11 +365,15 @@ const EconomySnapshot = (() => {
     const rows = listOf(raw.companies.data).filter(r => r?.company?._id);
     const team = teamOf({ user, homeIncomeTax: incomeTax[user.country],
       companies: rows.filter(r => !r.failed).map(r => ({ company: r.company, employees: r.employees, region: r.region || null,
-        incomeTax: incomeTax[r.region?.country], manager: r.manager })) });
-    const market = marketOf({ config: g, ppValue: raw.ppValue?.data, price: c => prices[c]?.value ?? null });
+        incomeTax: incomeTax[r.region?.country], manager: r.manager })),
+      toolLog: raw.tools ? { owned: EA.toolLogOf(user._id, raw.tools.rows), complete: raw.tools.complete } : null });
+    // The game's own prices keep a plan from switching products on a day's spike, as in Employee Training.
+    const market = marketOf({ config: g, ppValue: raw.ppValue?.data, price: c => prices[c]?.value ?? null,
+      gameValues: raw.gameValues?.data ?? null, wageStats: raw.managerWageStats?.data ?? null });
     const totals = managementTotals(g.skills?.management?.levels && Object.entries(g.skills.management.levels)
       .sort((a, b) => +a[0] - +b[0]).map(([, l]) => l.value), user.skills?.management);
-    const valued = market.ppValue ? valueCompanies(team, market, { totals, now: now ?? (Date.parse(raw.companies.fetchedAt) || Date.now()) })
+    now ??= Date.parse(raw.companies.fetchedAt) || Date.now();
+    const valued = market.ppValue ? valueCompanies(team, market, { totals, now })
       : { companies: {}, trainings: {}, reason: "The game's PP value didn't load." };
     const companies = rows.map(({ company: c }) => ({
       id: c._id, name: c.name || null, item: c.itemCode || null, disabled: !!c.disabledAt,
@@ -395,7 +391,18 @@ const EconomySnapshot = (() => {
         managerRate: Managers.rateBand(raw.managerWageStats?.data, g.skills?.management?.levels)?.average ?? null,
       },
       trainings: valued.trainings,
+      planning: market.ppValue ? { team: withSelfWork(team, user, g, market), market, now, totals } : null,
     };
+  }
+
+  // The team with one full bar of the player's own work on the best-margin
+  // product of their running companies: what 10 energy earns, which a
+  // planner's snapshot prices a scout's rerolls at.
+  function withSelfWork(team, user, config, market) {
+    const projectedSelfWork = Economy.fullBarSelfWork({ energy: user.skills?.energy?.total ?? null, production: user.skills?.production?.total ?? null,
+      cost: config?.user?.energyCostPerAction ?? null, companies: team.companies.map(x => x.company).filter(c => !c.disabledAt),
+      perPP: code => market.list.find(p => p.code === code)?.perPP ?? null });
+    return { ...team, totalProfit: { projectedSelfWork } };
   }
 
   /*
@@ -405,7 +412,7 @@ const EconomySnapshot = (() => {
    */
   const load = (player, given = {}) => Inputs.load(player, { ...given, sample: EC.PRICE_TRADES.sample });
 
-  return { managementLevel, teamOf, marketOf, managementTotals, valueCompanies, productPricesOf, build, load, priceSample: EC.PRICE_TRADES.sample };
+  return { managementLevel, teamOf, withSelfWork, marketOf, managementTotals, valueCompanies, trainingsOf, productPricesOf, build, load, priceSample: EC.PRICE_TRADES.sample };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = EconomySnapshot;

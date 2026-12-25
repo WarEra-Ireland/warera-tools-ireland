@@ -361,7 +361,9 @@ impl Roster {
     /// Builds the projection's call for one company and projects it: members
     /// in order, each the snapshot's employee or (at the `gap`, and at
     /// `peer`: a coworker a Study buddy gave a point) a held record, with its
-    /// tool from hour 0 and its timeline.
+    /// tool from hour 0 and its timeline. `seats_held`: seats counted as
+    /// taken that no member fills (`Call::seats_held`).
+    #[allow(clippy::too_many_arguments)]
     fn project<'p>(
         &self,
         projector: &'p mut CompanyProjector,
@@ -370,6 +372,7 @@ impl Roster {
         members: &[LayoutMember],
         gap: Option<Gap>,
         peer: Option<Gap>,
+        seats_held: f64,
     ) -> &'p Projected {
         if projector.company != Some(company) {
             projector.calls.call.company = self.companies[company].clone();
@@ -381,6 +384,7 @@ impl Roster {
         call.management = self.management;
         call.toolbox_value = self.toolbox_value;
         call.current_size = self.current_size[company];
+        call.seats_held = seats_held;
         call.members.clear();
         call.segments.clear();
         for (k, member) in members.iter().enumerate() {
@@ -1545,6 +1549,7 @@ impl Pricer<'_> {
                 &group.members,
                 gap,
                 peer,
+                0.0,
             );
             let people = &self.roster().people;
             let mut projection = projection_of(
@@ -2846,6 +2851,7 @@ impl Retention {
 
     /// `company` with `members` over `end` hours, the tool timelines over
     /// `timeline_end`; spare tools are the free ones and `employee`'s.
+    /// `seats_held` as `Call::seats_held`.
     fn project(
         &mut self,
         company: usize,
@@ -2853,6 +2859,7 @@ impl Retention {
         timeline_end: f64,
         employee: usize,
         members: &[MemberTool],
+        seats_held: f64,
     ) -> Result<Rc<Timed>, Fail> {
         let roster = &self.roster;
         let held: HashSet<usize> = members.iter().filter_map(|m| m.tool).collect();
@@ -2873,7 +2880,8 @@ impl Retention {
                 line,
             })
             .collect();
-        let projected = roster.project(&mut self.projector, end, company, &members, None, None);
+        let projected =
+            roster.project(&mut self.projector, end, company, &members, None, None, seats_held);
         let projection = projection_of(
             projected,
             members.iter().map(|m| {
@@ -2927,14 +2935,15 @@ impl Retention {
         let baseline = match self.baselines.get(&company) {
             Some(b) => b.clone(),
             None => {
-                let b = self.project(company, end, timeline_end, employee, &members)?;
+                let b = self.project(company, end, timeline_end, employee, &members, 0.0)?;
                 self.baselines.insert(company, b.clone());
                 b
             }
         };
         let rest: Vec<MemberTool> =
             members.iter().copied().filter(|m| m.employee != employee).collect();
-        let without = self.project(company, end, timeline_end, employee, &rest)?;
+        // Their seat is taken again: it leaves no lone-only trait working.
+        let without = self.project(company, end, timeline_end, employee, &rest, 1.0)?;
         let roster = &self.roster;
         Ok(kept(employee, &baseline, &without, |x| working_days(&roster.people[x])))
     }
@@ -2955,8 +2964,8 @@ impl Retention {
         let mut members = rest.clone();
         members.push(MemberTool { employee, tool: self.roster.equipped[employee] });
         let (end, timeline_end) = self.horizon(&members);
-        let with = self.project(company, end, timeline_end, employee, &members)?;
-        let without = self.project(company, end, timeline_end, employee, &rest)?;
+        let with = self.project(company, end, timeline_end, employee, &members, 0.0)?;
+        let without = self.project(company, end, timeline_end, employee, &rest, 0.0)?;
         let roster = &self.roster;
         Ok(kept(employee, &with, &without, |x| working_days(&roster.people[x])))
     }

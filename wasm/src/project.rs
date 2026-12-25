@@ -506,6 +506,9 @@ pub struct Call {
     pub company: CompanyRecord,
     pub members: Vec<Member>,
     pub segments: Vec<Segment>,
+    /// Seats counted as taken that no member fills: an employee the call
+    /// leaves out, whose seat would be filled again.
+    pub seats_held: f64,
 }
 
 /// A call's inputs with the snapshot employees it refers to, and those its
@@ -835,6 +838,18 @@ fn effects(
             if (if moved { hour } else { hour + e.move_age_hours }) < 72.0 - 1e-6 {
                 out.bonus -= 30.0;
             }
+            continue;
+        }
+        // A lone-only trait works where the call puts its holder alone. One
+        // left alone as coworkers retire doesn't: the seats they free are
+        // taken again, as the scouting counts them (`seat_openings`), and
+        // so is the seat of someone the call leaves out.
+        if matches!(id, TalksToMachines | Loner)
+            && scene.situation.coworkers == 0.0
+            && co.capacity >= 2.0
+            && (view.call.seats_held > 0.0
+                || (0..view.call.members.len()).any(|k| view.employee(k).id != e.id))
+        {
             continue;
         }
         let comic = id == Comic;
@@ -2059,6 +2074,73 @@ mod tests {
         assert_eq!(
             rate(&[person(1, true, false, 2.0), person(2, false, false, 2.0)], 3.0),
             Some(3.0)
+        );
+    }
+
+    // Talks to Machines and Loner work only alone. A holder the call puts
+    // alone gets them from the start; one whose two coworkers retire on
+    // days 5 and 10 doesn't once they have gone, since their seats are
+    // taken again. A company of one seat is always alone.
+    #[test]
+    fn lone_traits_work_only_where_the_call_puts_their_holder_alone() {
+        let person = |id: u32, days: f64, t: Option<Trait>| {
+            let mut e = EmployeeRecord {
+                id,
+                company: 7,
+                retire_in_days: Some(days),
+                production: 10.0,
+                responsibility: 2.0,
+                luck: 2.0,
+                age: 30.0,
+                traits: t.map(|t| TraitRecord::new(Some(t), 0)).into_iter().collect(),
+                ..EmployeeRecord::default()
+            };
+            e.update_flags();
+            e
+        };
+        let value_held = |capacity: f64, members: &[EmployeeRecord], seats_held: f64| {
+            let company = CompanyRecord {
+                id: 7,
+                margin: 1.0,
+                engine_daily_prod: 100.0,
+                capacity,
+                ..CompanyRecord::default()
+            };
+            let held: Vec<HeldMember> = members
+                .iter()
+                .map(|employee| HeldMember {
+                    employee,
+                    saved: 0.0,
+                    tool: None,
+                    line: None,
+                    line_start: 0.0,
+                })
+                .collect();
+            let size = members.len() as f64;
+            let mut projector = DirectProjector::new(company, 0.0, 0.0, size);
+            projector.call.seats_held = seats_held;
+            projector.value(20.0 * 24.0, &held)
+        };
+        let value = |capacity: f64, members: &[EmployeeRecord]| value_held(capacity, members, 0.0);
+        let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-6 * b.abs().max(1.0), "{a} {b}");
+        for t in [Trait::TalksToMachines, Trait::Loner] {
+            let team = |t: Option<Trait>| {
+                [person(1, 30.0, t), person(2, 5.0, None), person(3, 10.0, None)]
+            };
+            close(value(3.0, &team(Some(t))), value(3.0, &team(None)));
+            let alone = value(3.0, &[person(1, 30.0, Some(t))]);
+            assert!(alone > value(3.0, &[person(1, 30.0, None)]) + 1.0, "{}", t as usize);
+            close(value(1.0, &[person(1, 30.0, Some(t))]), alone);
+            // A seat the call holds for someone it leaves out is taken too.
+            close(
+                value_held(3.0, &[person(1, 30.0, Some(t))], 1.0),
+                value(3.0, &[person(1, 30.0, None)]),
+            );
+        }
+        // Talks to Machines alone adds the engine's output again, every day.
+        close(
+            value(3.0, &[person(1, 30.0, Some(Trait::TalksToMachines))]),
+            value(3.0, &[person(1, 30.0, None)]) + 20.0 * 100.0,
         );
     }
 

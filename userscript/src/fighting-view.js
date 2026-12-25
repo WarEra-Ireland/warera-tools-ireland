@@ -163,7 +163,7 @@ const FightingView = (() => {
       const [tables, player] = await Promise.all([ModelWorker.tables(), resolveUsername(username)]);
       if (!player) throw new Error(`No War Era player is called "${username}".`);
       await checkAlliance(player);
-      const raw = await FightingInputs.load(player, { sample: tables.priceSample,
+      const raw = await FightingInputs.load(player, { sample: tables.priceSample, tools: ToolHistory.read,
         step: (n, state, info) => { if (state === 'active') at(STAGES[n - 1], ''); else if (info?.count) at(STAGES[n - 1], info.count); } });
       if (!mine()) return;
       own = ownFor(username, raw.gameConfig.data);

@@ -1354,6 +1354,136 @@ pub fn fresh_set_of(groups: Vec<SetGroup>, options: &FreshSetOptions) -> FreshSe
     }
 }
 
+// --- Hands a planner weighs ---
+
+/// A candidate dealt as the game deals one, for a planner to weigh where a
+/// hand's worth isn't the newcomer's own tables' (a hand in a disabled
+/// company is worth what the plan makes of each candidate): the card, and
+/// the share of dealt candidates it stands for (`weight`).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dealt {
+    pub rarity: &'static str,
+    pub gender: &'static str,
+    pub production: f64,
+    pub luck: f64,
+    pub responsibility: f64,
+    /// The wage expectation, 1 = the market's wage for their Production.
+    pub expectation: f64,
+    pub age: f64,
+    pub potential: f64,
+    /// The trait's code, and Diamond in the Rough's stat; a Specialist's
+    /// good is left to the caller (the company's, as the tables take it).
+    #[serde(rename = "trait")]
+    pub trait_code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arg: Option<&'static str>,
+    pub weight: f64,
+}
+
+/// `per_rarity` candidates of each rarity, dealt as `fresh_set_of` deals
+/// them (gender, stats, wage expectation, age, potential and trait), from
+/// `seed`. Rarity sets most of a candidate's worth and the rarer ones are
+/// few, so each rarity is drawn as often and weighed by its odds at
+/// `management` levels: the weights sum to 1.
+pub fn deal_candidates(management: f64, per_rarity: u32, seed: u32) -> Vec<Dealt> {
+    let odds = candidate_odds(management);
+    let mut random = Mulberry32 { state: seed };
+    let mut out = Vec::new();
+    for (rarity, (&chance, tier)) in Rarity::ALL.iter().zip(odds.iter().zip(&CFG.recruiting.tiers))
+    {
+        // Every rarity is dealt, one the odds never deal weighing 0, so the
+        // same seed deals the same candidates at any Management.
+        for _ in 0..per_rarity {
+            let gender = if random.next() < 0.5 { GENDERS[0] } else { GENDERS[1] };
+            let [production, luck, responsibility] = deal_stats(tier, &mut random);
+            let expectation = CFG.wage_floor + random.next() * DEALT_WAGE_SPREAD;
+            let age = Hire::MIN_AGE + (random.next() * AGE_COUNT as f64).floor();
+            let potential = whole_in(tier.potential, random.next());
+            let rollable: Vec<Trait> = TRAITS
+                .iter()
+                .copied()
+                .filter(|t| {
+                    let r = t.rule();
+                    r.weight > 0
+                        && r.gender.is_none_or(|g| gender_name(g) == gender)
+                        && (tier.negative_traits || !is_negative(*t))
+                })
+                .collect();
+            let total = rollable.iter().fold(0.0, |a, t| a + f64::from(t.rule().weight));
+            let mut left = random.next() * total;
+            let mut rolled = rollable[0];
+            for &t in &rollable {
+                rolled = t;
+                left -= f64::from(t.rule().weight);
+                if left < 0.0 {
+                    break;
+                }
+            }
+            const STATS: [&str; 3] = ["production", "luck", "responsibility"];
+            let stat = STATS[((random.next() * 3.0) as usize).min(2)];
+            let arg = (rolled.rule().arg == crate::traits::ArgumentKind::Stat).then_some(stat);
+            out.push(Dealt {
+                rarity: rarity.code(),
+                gender,
+                production,
+                luck,
+                responsibility,
+                expectation,
+                age,
+                potential,
+                trait_code: rolled.code(),
+                arg,
+                weight: chance / f64::from(per_rarity),
+            });
+        }
+    }
+    out
+}
+
+/// A candidate whose worth is known: what they add, their working days and
+/// the share of dealt candidates they stand for.
+#[derive(Clone, Copy, Deserialize)]
+pub struct Weighed {
+    pub value: f64,
+    pub days: f64,
+    pub weight: f64,
+}
+
+/// A paid hand of `slots` candidates drawn from `candidates` by weight,
+/// the pick the best of them, at a slot rate of 0: what holding the slot
+/// meanwhile costs is in the values already. For `bar`, `run` and `beat`
+/// as `fresh_set_of`'s.
+pub fn fresh_set_of_values(candidates: &[Weighed], slots: u32) -> FreshSet {
+    let known: Vec<Weighed> = candidates
+        .iter()
+        .copied()
+        .filter(|c| c.value.is_finite() && c.weight > 0.0 && c.weight.is_finite())
+        .collect();
+    let total = known.iter().fold(0.0, |a, c| a + c.weight);
+    let mut order: Vec<usize> = (0..known.len()).collect();
+    sort_places(&mut order, &|a, b| known[a].value.total_cmp(&known[b].value));
+    // The chance the best of `slots` is this one: F^slots - (F - its share)^slots.
+    let (mut below, mut picks) = (0.0, Vec::with_capacity(known.len()));
+    for &i in &order {
+        let c = known[i];
+        let share = if total > 0.0 { c.weight / total } else { 0.0 };
+        let upto = (below + share).min(1.0);
+        let probability = upto.powi(slots as i32) - below.powi(slots as i32);
+        below = upto;
+        picks.push(RankedPick { value: c.value, gross: c.value, days: c.days, probability });
+    }
+    let mean =
+        |part: fn(&RankedPick) -> f64| picks.iter().fold(0.0, |a, x| a + x.probability * part(x));
+    let (best, gross, days) = (mean(|x| x.value), mean(|x| x.gross), mean(|x| x.days));
+    let average = if total > 0.0 {
+        known.iter().fold(0.0, |a, c| a + c.weight * c.value) / total
+    } else {
+        0.0
+    };
+    FreshSet { best, gross, days, rate: 0.0, average, coworkers: 0.0, picks }
+}
+
 /// A fresh set's figures: `{ best, gross, days, rate, average, coworkers }`.
 #[derive(Serialize)]
 pub struct Summary {
@@ -2069,5 +2199,68 @@ mod tests {
         let late = set.run(Costs { today: &[], day: Some(&day) });
         assert_eq!(late.today, 0.0);
         assert!(late.empty >= 1.0 && late.value < run.value);
+    }
+
+    #[test]
+    fn dealt_candidates_follow_their_rarity_and_its_odds() {
+        let dealt = deal_candidates(0.0, 40, 7);
+        assert_eq!(dealt.len(), 5 * 40);
+        let total = dealt.iter().fold(0.0, |a, d| a + d.weight);
+        assert!((total - 1.0).abs() < 1e-9);
+        for (rarity, tier) in Rarity::ALL.iter().zip(&CFG.recruiting.tiers) {
+            let of: Vec<&Dealt> = dealt.iter().filter(|d| d.rarity == rarity.code()).collect();
+            assert_eq!(of.len(), 40);
+            for d in of {
+                let points = d.production + d.luck + d.responsibility;
+                assert!(points >= tier.stat_points.min && points <= tier.stat_points.max);
+                assert!(d.potential >= tier.potential.min && d.potential <= tier.potential.max);
+                assert!((Hire::MIN_AGE..=Hire::MAX_AGE).contains(&d.age));
+                let t = Trait::from_code(d.trait_code).expect("a trait the table knows");
+                assert!(tier.negative_traits || !is_negative(t));
+                assert_eq!(d.arg.is_some(), t.rule().arg == crate::traits::ArgumentKind::Stat);
+            }
+        }
+        // Management moves weight from Common to the rarer ones, and deals
+        // the same candidates.
+        let managed = deal_candidates(10.0, 40, 7);
+        assert!(
+            managed
+                .iter()
+                .zip(&dealt)
+                .all(|(a, b)| a.production == b.production && a.trait_code == b.trait_code)
+        );
+        let common = |list: &[Dealt]| {
+            list.iter().filter(|d| d.rarity == "common").fold(0.0, |a, d| a + d.weight)
+        };
+        assert!(common(&managed) < common(&dealt));
+    }
+
+    #[test]
+    fn a_hand_of_known_values_picks_the_best_of_its_slots() {
+        // Two candidates in three, one worth 10: a hand holds them with
+        // 1 - (2/3)^3 = 19/27.
+        let set = fresh_set_of_values(
+            &[
+                Weighed { value: 0.0, days: 30.0, weight: 1.0 },
+                Weighed { value: 0.0, days: 30.0, weight: 1.0 },
+                Weighed { value: 10.0, days: 20.0, weight: 1.0 },
+            ],
+            3,
+        );
+        let chances = set.picks.iter().fold(0.0, |a, x| a + x.probability);
+        assert!((chances - 1.0).abs() < 1e-12);
+        assert!((set.beat(5.0) - 19.0 / 27.0).abs() < 1e-12);
+        assert!((set.best - 10.0 * 19.0 / 27.0).abs() < 1e-12);
+        assert_eq!(set.rate, 0.0);
+        // Equal weights give the drawn hand's chances.
+        let even: Vec<Weighed> =
+            (0..50).map(|k| Weighed { value: k as f64, days: 1.0, weight: 1.0 }).collect();
+        let set = fresh_set_of_values(&even, 3);
+        for (k, pick) in set.picks.iter().enumerate() {
+            assert!((pick.probability - best_of_chance(k, 50, 3)).abs() < 1e-12);
+        }
+        // A bar at a reroll's cost: E[(X - bar)+] = cost.
+        let run = set.bar(Costs::flat(&[2.0]));
+        assert!((set.above(run.bar) - 2.0).abs() < 1e-9);
     }
 }

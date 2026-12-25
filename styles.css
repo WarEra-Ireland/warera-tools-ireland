@@ -3050,6 +3050,7 @@ button.tr-into-row { cursor: pointer; }
 .tr-into-full { opacity: .8; }
 .tr-into-rank, .tr-into-num { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .tr-into-num { font-size: 13px; color: inherit; white-space: nowrap; }
+.tr-into-num.tr-into-note { white-space: normal; text-align: right; }
 .tr-into-bar { height: 8px; border-radius: 4px; overflow: hidden; background: color-mix(in srgb, var(--border) 60%, transparent); }
 .tr-into-full .tr-into-bar, .tr-into-bar.tr-into-none { background: none; }
 .tr-into-bar i { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
@@ -3063,7 +3064,7 @@ button.tr-into-row { cursor: pointer; }
   .tr-into-row { grid-template-columns: 18px minmax(0, 1fr) auto; }
   .tr-into-row .tr-into-bar { display: none; }
   .tr-into-name > span { white-space: normal; }
-  .tr-into-row .tr-into-note { grid-column: 2 / -1; font-size: 12px; }
+  .tr-into-row .tr-into-note { grid-column: 2 / -1; font-size: 12px; text-align: left; }
 }
 @media (max-width: 600px) { .tr-cands { grid-template-columns: minmax(0, 1fr); } }
 .tr-cand-res { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); }

@@ -4,7 +4,9 @@
  *  worker judged (its handOf, the site's Hire tab verdict): each card's
  *  figure is where the candidate ranks among new hands' best, green on the
  *  one to hire; under the cards, one line says what to do and what the
- *  figures are. No DOM, no model.
+ *  figures are. A hand dealt in a disabled company is judged by what the
+ *  plan makes of each candidate on the bench there (`bench`). No DOM, no
+ *  model.
  *  Runs in the extension and in Node (module.exports).
  */
 const HireRules = (() => {
@@ -57,11 +59,21 @@ const HireRules = (() => {
     }
     const next = hand.next ? ` The next reroll's 10 energy would earn about ${coins(hand.next.money)} otherwise.` : '';
     const scouted = boost > 0 ? ` Your Recruiter scouted this hand (+${boost} Management)${scout === 'kept' ? ', and rerolls keep it' : scout === 'dropped' ? ', which a reroll loses' : ''}.` : '';
-    const figures = 'Each figure: how many new hands\' best they beat.';
+    const figures = hand.bench ? 'Each figure: how many new hands\' best they beat, by what your plan makes of them on the bench.'
+      : 'Each figure: how many new hands\' best they beat.';
     if (hand.take === 'hire') {
       const place = hand.cands.find(c => c.i === hand.best)?.place;
-      const then = place ? ` They're worth most in ${place.company}: hire them, then move them there.` : '';
+      // `once`: what the plan does first there; `trade`: whom it moves from there into this company.
+      const then = !place ? '' : place.kind === 'bench' ? (place.stays ? ` Your plan puts them to work here, with ${place.company} turned on.`
+          : place.full ? ` Your plan finds them a place in ${place.company}, which is full today: hire them, then follow your plan's moves.`
+          : ` Your plan ${place.with ? `swaps them with ${place.with} in ${place.company}` : `moves them to ${place.company}`}: hire them, then ${place.with ? 'swap them' : 'move them there'}.`)
+        : place.kind === 'here' ? ` They work there ${place.once}.`
+        : place.trade ? ` They're worth most in ${place.company}: hire them, then swap them with ${place.trade}, whom your plan moves here.`
+        : ` They're worth most in ${place.company}${place.once ? ` ${place.once}` : ''}: hire them, then move them there.`;
       return `Hire the one marked ✓: ${hand.bar == null ? 'it is the best' : `it clears the bar (${pct(hand.bar)})`}.${then} ${figures}${scouted}`;
+    }
+    if (hand.take === 'noslot') {
+      return `No slot to hire into: your plan ${hand.taker ? `moves ${hand.taker} here` : 'disables this company'} and leaves no other slot free. ${figures}${scouted}`;
     }
     const near = nearTie(hand);
     if (near) {
@@ -70,6 +82,7 @@ const HireRules = (() => {
     if (hand.take === 'reroll') {
       return `Reroll all: none clears the bar (${pct(hand.bar)}). About ${plural(hand.n, 'reroll')}${hand.over || ''} (${hand.n * 10} energy).${next} ${figures}${scouted}`;
     }
+    if (hand.bench) return `Leave the slot empty: your plan has no use for any of them on the bench, and rerolling is unlikely to find one it has.${scouted}`;
     return `Leave the slot empty: nobody here earns more than they cost, and rerolling is unlikely to find one who does.${scouted}`;
   }
 

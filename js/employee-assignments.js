@@ -314,13 +314,24 @@ const EmployeeAssignments = (() => {
    * (planBrief's `companies` and `moves`), as it is once that plan is
    * carried out: its companies on and off and everyone in their new place,
    * from now. What the game would report of them there (bonus, happiness,
-   * Luck) is what the planner's projection gives them on the first hour. */
-  function snapshotOf(team, market, settings, now = Date.now(), plan = null) {
+   * Luck) is what the planner's projection gives them on the first hour.
+   * `newcomers`: made-up employee records ({ _id, name, company, age,
+   * gender, nationality, base, potential, potentialMax, wage,
+   * wageExpectation, traits }, as a hired candidate's would start), added
+   * to their companies as just hired, nothing the game reports of them;
+   * those companies are rebuilt as a plan's are. `days`: the horizon,
+   * instead of the one `settings` gives. */
+  function snapshotOf(team, market, settings, now = Date.now(), plan = null, { newcomers = [], days: horizon = null } = {}) {
     if (!team || !market?.ppValue) return { errors: ['Load your employees and product prices first.'] };
     if (plan) {
       team = teamAfter(team, plan.companies);
       team = { ...team, totalProfit: { ...team.totalProfit, projectedSelfWork: selfWorkIn(team, market) } };
     }
+    const added = new Set(newcomers.map(n => n._id));
+    if (added.size) team = { ...team, companies: team.companies.map(entry => {
+      const join = newcomers.filter(n => n.company === entry.company._id);
+      return join.length ? { ...entry, employees: [...entry.employees, ...join] } : entry;
+    }) };
     const errors = [];
     const newPlace = new Map((plan?.moves || []).map(m => [m.employee, m.to]));
     const joined = new Set(newPlace.values());
@@ -347,8 +358,10 @@ const EmployeeAssignments = (() => {
       const shared = list => list.find(e => Array.isArray(e.productionBonus?.contributions))?.productionBonus.contributions
         .filter(x => ['management', 'manager', 'coreRegion'].includes(x.source)).reduce((n, x) => n + x.percent, 0) ?? null;
       // A disabled company produces nothing: its employees can only move out.
-      const disabled = isDisabled(entry), known = shared(active);
-      const bonus = known ?? (disabled ? 0 : !active.length && joined.has(c._id) ? emptyBonus(entry) : null);
+      // A newcomer reports nothing: beside nobody else, the company has the bonus it has empty.
+      const reporting = active.filter(e => !added.has(e._id));
+      const disabled = isDisabled(entry), known = shared(reporting);
+      const bonus = known ?? (disabled ? 0 : !reporting.length && (joined.has(c._id) || active.length) ? emptyBonus(entry) : null);
       // The happiness employee tax takes, as an active employee reports it; the
       const taxed = active.flatMap(e => e.happinessBreakdown?.contributions || []).find(x => x.reason === 'incomeTax');
       // model's rule for the tax otherwise: the region's, or the owner's own
@@ -356,7 +369,7 @@ const EmployeeAssignments = (() => {
       const tax = Number.isFinite(entry.incomeTax) ? entry.incomeTax : team.homeIncomeTax;
       const taxLoss = taxed ? -taxed.delta : Number.isFinite(tax) ? EM.api.taxHappinessLoss(tax) : null;
       const reasons = missing(entry, active);
-      if (active.length && known == null && !disabled) reasons.push('its production bonus did not load');
+      if (reporting.length && known == null && !disabled) reasons.push('its production bonus did not load');
       if (reasons.length) excluded.set(c._id, reasons);
       // Nobody works there, and nothing else keeps it out of the plan.
       const vacant = !active.length && !entry.rosterMissing && reasons.length === 1;
@@ -370,6 +383,8 @@ const EmployeeAssignments = (() => {
         ...(picks ? { onBonus: disabled ? shared(turnedOn(entry).employees.filter(e => !e.leftAt)) : null, managerPay: managerPay(entry), ...(vacant ? { vacant } : {}) } : {}) };
     });
     const pinned = new Set(settings.pinned);
+    // A newcomer's only lasting loss is the employee tax's.
+    const taxLossOf = id => companies.find(c => c.id === id)?.taxLoss || 0;
     const trains = dailyTrainings(team) > 0;
     const employees = team.companies.flatMap(entry => activeOf(entry).map(e => {
       const company = entry.company;
@@ -381,12 +396,12 @@ const EmployeeAssignments = (() => {
       const equipped = tool ? { id: `equipped:${e._id}`, holder: e._id, name: `${e.name}'s equipped tool`, type: EM.toolTypeOfCode(tool.code),
         bonus: e.toolStatus?.rolledPercent ?? tool.skills?.production,
         hours: settings.equippedHours[e._id] !== undefined && Number.isFinite(saved) ? saved : Math.max(0, tool.state / (tool.maxState || 100) * 500) } : null;
-      const reasons = [];
-      if (![e.base?.production, e.base?.responsibility, e.breakdown?.production?.total, e.breakdown?.responsibility?.total,
+      const reasons = [], made = added.has(e._id);
+      if (!made && ![e.base?.production, e.base?.responsibility, e.breakdown?.production?.total, e.breakdown?.responsibility?.total,
         e.productionBonus?.total, e.happinessBreakdown?.value, e.estimate?.production, e.age, e.wage].every(Number.isFinite) || !e.nationality || !Number.isFinite(tenure)) reasons.push(`${e.name}'s current stats did not load`);
       const away = EC.awayOf(e, now), back = away?.until, awayHours = back ? (back - now) / 36e5 : 0;
       if (away && !back) reasons.push(`${e.name} is away, and the game didn't say until when`);
-      const specs = savedSpecializations(e);
+      const specs = made ? {} : savedSpecializations(e);
       if (!specs) reasons.push(`${e.name}'s saved specializations did not load`);
       if (reasons.length) excluded.set(company._id, [...(excluded.get(company._id) || []), ...reasons]);
       const missedDays = awayHours ? daysMissed(back, now, e.lastSpecializedDay) : 0;
@@ -423,7 +438,7 @@ const EmployeeAssignments = (() => {
         // For the keep step and recruiting: happiness lost over the working
         // life, the lasting losses a newcomer would share, a hand
         // waiting for its card, a tool with capacity left.
-        lifeLoss: lifeLoss({ ...e, retireInDays }, { now, awayHours }), sharedLoss: lifeLoss(e, { lasting: true, shared: true, now }),
+        lifeLoss: made ? taxLossOf(company._id) : lifeLoss({ ...e, retireInDays }, { now, awayHours }), sharedLoss: made ? taxLossOf(company._id) : lifeLoss(e, { lasting: true, shared: true, now }),
         pendingTraining: !!e.pendingTraining, hasTool: !!e.toolItem && e.toolItem.state > 0 };
     }));
     // The companies the plan moves someone into or out of, or turns on: what
@@ -436,8 +451,9 @@ const EmployeeAssignments = (() => {
         changed.add(e.company).add(to);
         Object.assign(e, { company: to, tenure: 0, moveAgeHours: 0 });
       }
-      for (const e of employees) if (changed.has(e.company)) Object.assign(e, { trainingLuck: undefined, observed: {} });
     }
+    for (const n of newcomers) changed.add(n.company);
+    for (const e of employees) if (changed.has(e.company)) Object.assign(e, { trainingLuck: undefined, observed: {} });
     for (const c of companies) if (excluded.has(c.id)) c.excluded = `Not planned: ${excluded.get(c.id).join('; ')}.`;
     const tools = employees.flatMap(e => e.equipped ? [e.equipped] : []);
     if (changed.size) {
@@ -468,17 +484,18 @@ const EmployeeAssignments = (() => {
     // money. The model spends the team's scouts on the seats that open: a
     // seat empty now, and an employee's when they retire. Those Recruits are
     // to come, so their rerolls are priced at what 10 energy earns on
-    // self-work.
+    // self-work. The hands are valued with the company's seats filled, as
+    // rerolling them keeps it: a trait that works only alone never does.
     const price = selfWorkPrice(team, market);
     for (const c of companies) if (!c.excluded) {
       const scout = bonus => market.ppValue * scoutValueOf([{ bonus: bonus / 100, happinessLoss: c.taxLoss,
         ctx: { sellRatio: c.margin / market.ppValue, toolboxValue: toolboxValue / market.ppValue, management: team.management || 0, futureTraining: false,
-          situation: { itemType: c.type, product: c.product, incomeTax: c.tax } } }], price);
+          seatsFilled: c.capacity >= 2, situation: { itemType: c.type, product: c.product, incomeTax: c.tax } } }], price);
       c.scoutValue = c.disabled ? 0 : scout(c.bonus);
       // For a plan that turns it on (EmployeePlanner's figuresOf).
       if (picks && c.disabled && c.onBonus != null) c.onScoutValue = scout(c.onBonus);
     }
-    const days = settings.horizon === 'career' ? lives : Number(settings.horizon);
+    const days = horizon ?? (settings.horizon === 'career' ? lives : Number(settings.horizon));
     // Product switches need the switch's concrete priced;
     // without it the planner keeps every company on its product.
     const switches = market.concretePrice > 0 ? { market: { list: market.list, gameMargin: market.gameMargin || {}, types: market.types || {} },
@@ -488,7 +505,10 @@ const EmployeeAssignments = (() => {
       ownerCountry: team.country || null, minMax: settings.minMax,
       ...(picks ? { running: { limit: picks.limit, trainings: dailyTrainings(team) || 0 } } : {}),
       ...steel, ...(switches ? { switches } : {}) };
-    if (learners.length) trainingValuesOf(snapshot, market.ppValue);
+    // The projection reads them only where the team trains: a snapshot
+    // with newcomers, made many times over for one hand, goes without them
+    // where it doesn't.
+    if (learners.length && (trains || !added.size)) trainingValuesOf(snapshot, market.ppValue);
     return { errors, snapshot };
   }
 
@@ -908,6 +928,21 @@ const EmployeeAssignments = (() => {
     };
   }
 
+  const settingsKey = account => `tr-assignments-v1:${account}`;
+  // An account's settings as this browser keeps them, or the defaults.
+  function savedSettings(account) {
+    let raw = null;
+    try { raw = JSON.parse(localStorage.getItem(settingsKey(account)) || 'null'); } catch { /* storage blocked */ }
+    return sanitize(raw).settings;
+  }
+
+  // The planner worker, loading the same script versions as the page.
+  function plannerWorker() {
+    const tag = name => document.querySelector(`script[src*="js/${name}.js"]`)?.getAttribute('src')?.match(/[?&]v=([\w.-]+)/)?.[1] || '';
+    const url = document.getElementById('tr-assignments-body').dataset.worker;
+    return new Worker(`${url}&traits=${tag('employee-traits')}&core=${tag('employee-core')}&planner=${tag('employee-planner')}&career=${tag('employee-career')}&model=${tag('employee-model')}`);
+  }
+
   // onResult hears the latest comparison for the page's Next actions and card values:
   // { running: true } while it searches, then { gain, days, horizon, changes,
   // cancelled, steps, moves, companies, tools } (planBrief's; steps: each recommended step in brief,
@@ -924,7 +959,7 @@ const EmployeeAssignments = (() => {
     const KP = EmployeeKeptPlan;
     let shelved = null;
     let draft = null;
-    const key = () => `tr-assignments-v1:${account}`;
+    const key = () => settingsKey(account);
     const persist = () => { try { localStorage.setItem(key(), JSON.stringify(settings)); } catch { /* storage blocked */ } };
     const save = () => { notices = []; persist(); };
     const $ = sel => root.querySelector(sel);
@@ -942,15 +977,13 @@ const EmployeeAssignments = (() => {
     // the output-only comparison alongside (EmployeePlanner.recommendWith).
     // Each run takes fresh ones, started ahead so it doesn't wait for their
     // start-up, and ends them after: a module's memory stays at its peak.
-    const tag = name => document.querySelector(`script[src*="js/${name}.js"]`)?.getAttribute('src')?.match(/[?&]v=([\w.-]+)/)?.[1] || '';
-    const newWorker = () => new Worker(`${root.dataset.worker}&traits=${tag('employee-traits')}&core=${tag('employee-core')}&planner=${tag('employee-planner')}&career=${tag('employee-career')}&model=${tag('employee-model')}`);
     const alongside = (globalThis.navigator?.hardwareConcurrency || 2) > 2;
     const standby = [];
     function warm() {
-      try { while (standby.length < (alongside ? 2 : 1)) standby.push(newWorker()); }
+      try { while (standby.length < (alongside ? 2 : 1)) standby.push(plannerWorker()); }
       catch (err) { console.warn('[planner] worker failed', err); }
     }
-    const take = () => standby.shift() || newWorker();
+    const take = () => standby.shift() || plannerWorker();
     function stop() {
       worker?.terminate(); helper?.terminate();
       worker = helper = null; running = null;
@@ -1958,6 +1991,6 @@ const EmployeeAssignments = (() => {
     return { reset, request, reprioritize, cancel, get generation() { return generation; },
       dispose() { generation++; stopAll(); batches.clear(); } };
   }
-  return { mount, busyBar, searchLonger, sanitize, fieldErrors, snapshotOf, turnedOn, runRange, picksRunning, teamAfter, selfWorkIn, savedSpecializations, dailyTrainings, careerDays, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planCards, planView, planBrief, toolTiers, toolItems, toolNames, toolLabel };
+  return { mount, busyBar, plannerWorker, plannerWorkers: cardWorkers, searchLonger, sanitize, savedSettings, fieldErrors, snapshotOf, turnedOn, runRange, picksRunning, teamAfter, selfWorkIn, savedSpecializations, dailyTrainings, careerDays, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planCards, planView, planBrief, toolTiers, toolItems, toolNames, toolLabel };
 })();
 if (typeof module !== 'undefined') module.exports = EmployeeAssignments;

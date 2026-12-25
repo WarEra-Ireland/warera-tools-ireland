@@ -612,6 +612,40 @@ pub fn fresh_set_value(
     Ok(FreshSet(Rc::new(fresh::fresh_set_value(&groups.decode()?, &options.decode()?)?)))
 }
 
+/// `dealCandidates({ management, perRarity, seed })`: candidates dealt as
+/// the game deals them, each rarity as often, weighed by its odds (see
+/// fresh.rs `deal_candidates`).
+#[wasm_bindgen(js_name = dealCandidates)]
+pub fn deal_candidates(options: Js<DealOptions>) -> Result<Js<Vec<fresh::Dealt>>, JsValue> {
+    let o = options.decode()?;
+    let per = model::known(o.per_rarity).map_or(4, |n| n.max(0.0) as u32);
+    let seed = model::known(o.seed).map_or(1, |n| n as u32);
+    Js::new(&fresh::deal_candidates(model::known(o.management).unwrap_or(0.0), per, seed))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DealOptions {
+    management: Option<f64>,
+    per_rarity: Option<f64>,
+    seed: Option<f64>,
+}
+
+/// `freshSetOfValues(candidates, slots)`: a paid hand of `slots` drawn
+/// from candidates whose worth is known ([{ value, days, weight }]), at a
+/// slot rate of 0 (see fresh.rs `fresh_set_of_values`).
+#[wasm_bindgen(js_name = freshSetOfValues)]
+pub fn fresh_set_of_values(
+    candidates: Js<Vec<fresh::Weighed>>,
+    slots: Option<f64>,
+) -> Result<FreshSet, JsValue> {
+    let slots = model::known(slots).map_or(fresh_slots(), |n| n.max(1.0) as u32);
+    Ok(FreshSet(Rc::new(fresh::fresh_set_of_values(&candidates.decode()?, slots))))
+}
+fn fresh_slots() -> u32 {
+    cfg::CFG.recruiting.candidate_slots as u32
+}
+
 /// A paid hand's value; `beat(bar)`, `bar(costs, day)` and `run(costs, day)` read
 /// its picks.
 #[wasm_bindgen]

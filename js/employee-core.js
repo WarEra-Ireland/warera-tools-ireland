@@ -279,6 +279,24 @@ const EmployeeCore = (() => {
     };
     return out;
   }
+  // Candidates dealt as the game deals them, for a planner to weigh:
+  // `perRarity` of each rarity the odds at `management` levels deal, from
+  // `seed`, each { rarity, gender, production, luck, responsibility,
+  // expectation (1 = the market's wage), age, potential, trait, arg
+  // (Diamond in the Rough's stat; a Specialist's good is left out), weight
+  // (the share of dealt candidates it stands for; they sum to 1) }.
+  const dealCandidates = ({ management = 0, perRarity = 4, seed = 1 } = {}) => api().dealCandidates({ management, perRarity, seed });
+  // A paid hand of `slots` drawn from candidates whose worth is known,
+  // [{ value, days, weight }], the pick the best of them, at a slot rate of
+  // 0: freshSetValue's summary with beat(bar), bar(costs) and run(costs).
+  function freshSetOfValues(candidates, slots) {
+    const set = api().freshSetOfValues(candidates, slots);
+    const out = set.summary();
+    out.beat = bar => set.beat(bar);
+    out.bar = costs => set.bar(...rerollCosts(costs));
+    out.run = costs => set.run(...rerollCosts(costs));
+    return out;
+  }
   // How many times the Automated Engine's own output an API employee's
   // traits add while they work beside `coworkers` coworkers: 1 for Talks
   // to Machines alone (the engine's output doubles), else 0.
@@ -289,7 +307,7 @@ const EmployeeCore = (() => {
   const EC = {
     toolboxRate, RARITIES, currentTraits, ownTraitProduction, paidProduction, engineShare, subject, inputs,
     cardPool, cardOutcomes, gameDailyProfit, gameMargins, tradePrice, PRICE_TRADES, wildCardOutcomes, secondWindValue, energyOn, trainingOutlook, outlookOn, rolledTraitValue, futureLuckValue,
-    potentialValue, candidateValue, freshSetValue, rerollCosts,
+    potentialValue, candidateValue, freshSetValue, dealCandidates, freshSetOfValues, rerollCosts,
     comparisonProduction, productionStanding, peerProduction, nationalitySituation, locationSituation, eligibleTraits, wildCardRisk, canNegotiate, longShotChance, traitValue,
     drill, neg, wind, cardValue, rarityOdds,
     expectedTrainingValue, marginPerPoint, hourlyProfit, careerBonus, workingDays, awayOf,

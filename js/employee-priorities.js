@@ -116,7 +116,7 @@ const EmployeePriorities = (() => {
         } else if (hire) {
           const advice = vacant ? 'Leave the slot open. A typical hire here would not cover the energy cost.'
             : `${esc(runText(r.run))} to clear the hiring bar. ${amount} per 10 energy before moves.`;
-          body = `<p>${entry.employees.length} of ${r.cap} slots used${r.run.scout != null ? ' · Recruiter scout' : ''}</p>
+          body = `<p>${r.staff} of ${r.cap} slots used${r.once ? ' ' + esc(host.actions.onceText(r.once)) : ''}${r.run.scout != null ? ' · Recruiter scout' : ''}</p>
             <p>${advice}</p>${openTool('hire', 'Compare candidates', target)}`;
         } else {
           const room = entry.employees.length < headcountCap(c);
@@ -133,8 +133,8 @@ const EmployeePriorities = (() => {
         return `<div class="trq-priority">${emp ? employeeLink(emp) + awayTag(emp) + ' · ' : ''}${companyLinkHtml(c)}${body}</div>`;
       };
       return {
-        key: JSON.stringify([kind, vacant, c._id, emp?._id, emp?.lastTrainedAt, r.hand?.drawnAt, r.left, entry.employees.length]),
-        product: c.itemCode, companies: [c._id], title, subtitle: hire ? plural(r.cap - entry.employees.length, 'open slot') : name,
+        key: JSON.stringify([kind, vacant, c._id, emp?._id, emp?.lastTrainedAt, r.hand?.drawnAt, r.left, r.staff ?? entry.employees.length]),
+        product: c.itemCode, companies: [c._id], title, subtitle: hire ? plural(r.cap - r.staff, 'open slot') : name,
         negative: vacant || lifetime < 0, kind: vacant ? 'net gain' : hand ? 'Hand waiting' : firing ? 'Fire' : amount.includes('PP') ? 'per 10 energy' : 'career gain',
         heading: train ? 'Train ' + emp.name : undefined,
         amount, detail, employeeId: emp?._id, careerGain: lifetime != null ? gainLabel(lifetime, 3) : gain != null ? amount : null,

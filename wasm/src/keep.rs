@@ -193,6 +193,8 @@ struct Place {
     bonus: f64,
     manager_pct: f64,
     disabled: bool,
+    /// Its seats.
+    capacity: f64,
     /// The team's scouted Recruits, when hiring there is valued.
     scouting: Option<Rc<Scouting>>,
 }
@@ -301,6 +303,7 @@ impl Data {
                     bonus: r.bonus,
                     manager_pct: c.manager_pct,
                     disabled: r.disabled,
+                    capacity: c.capacity,
                     scouting: r.scouting.clone(),
                 }
             })
@@ -651,6 +654,11 @@ impl Data {
             future_training: true,
             recruiter_value: None,
             recruiter_kick: None,
+            alone_cost: None,
+            // With coworkers, a seat one of them frees on retiring is
+            // taken again, as the projection counts it: a lone-only trait
+            // works only for someone the roster leaves alone.
+            seats_filled: c.capacity >= 2.0 && !others.is_empty(),
             situation: Rc::new(situation),
         }
     }
@@ -788,7 +796,10 @@ impl Data {
                     luck: Hire::AVERAGE_STAT,
                     wage: None,
                 };
-                let join = self.join(c, employees, &newcomer);
+                let mut join = self.join(c, employees, &newcomer);
+                // The hands are valued with the company's seats filled, as
+                // rerolling them keeps it: a lone-only trait never works.
+                join.context.seats_filled = c.capacity >= 2.0;
                 Group { nationality, weight: count, setting: setting_of(join) }
             })
             .collect()
@@ -1143,7 +1154,9 @@ impl Session {
         Ok(kept)
     }
 
-    /// The coworkers of roster `key` before a newcomer.
+    /// The coworkers of roster `key` before a newcomer. The seat of the
+    /// employee a roster leaves out is taken again, by the newcomer or
+    /// another hire, so it leaves no lone-only trait working.
     fn bases(&mut self, key: RosterKey) -> Rc<Bases> {
         if let Some(b) = self.kept.bases.get(&key) {
             return b.clone();
@@ -1157,7 +1170,8 @@ impl Session {
             .enumerate()
             .map(|(at, &i)| {
                 let m = &data.members[i];
-                let context = data.context(c, m, &persons, at, None, Energy::Number(0.0));
+                let mut context = data.context(c, m, &persons, at, None, Energy::Number(0.0));
+                context.seats_filled |= key.1.is_some() && c.capacity >= 2.0;
                 let was = m
                     .traits()
                     .iter()
@@ -1557,9 +1571,24 @@ impl Session {
         let employees = self.data.roster(key);
         let join = self.data.join(&self.data.places[key.0], &employees, &n.into());
         let place = join.context.situation.place.clone();
-        let Setting { context, bonus, happiness_loss } = setting_of(join);
+        let Setting { mut context, bonus, happiness_loss } = setting_of(join);
         let alt = options.alt.filter(|a| a.is_finite()).unwrap_or(0.0);
+        context.alone_cost = self.alone_cost(key, alt);
         let options = CandidateOptions { context, bonus, happiness_loss, alt };
         Priced { value: fresh::candidate_value(candidate, &options), place }
+    }
+
+    /// What one employee alone in roster `key`'s company keeps empty, in PP
+    /// a day: its other seats, each at what the slot there earns rerolling
+    /// to the bar at `alt`, the rate a hire's own seat is charged. None
+    /// for a company of one seat.
+    fn alone_cost(&mut self, key: RosterKey, alt: f64) -> Option<f64> {
+        let seats = self.data.places[key.0].capacity - 1.0;
+        if !(seats >= 1.0) {
+            return None;
+        }
+        let slots = crate::cfg::CFG.recruiting.candidate_slots as u32;
+        let rate = self.fresh_set(key, alt, slots, true).rate;
+        (rate > 0.0).then_some(seats * rate)
     }
 }

@@ -43,7 +43,7 @@ const FightingCore = (() => {
     privateMercenary: { label: 'Private Mercenary', cap: 0.70, capUnderContract: 0.75, strategic: false },
   };
   // Bumped whenever a formula changes what a strategy evaluates to.
-  const MODEL_VERSION = 'fighting-model-15';
+  const MODEL_VERSION = 'fighting-model-16';
 
   // The unit type a run plans for: the setting, else the player's unit's.
   const unitTypeOf = (snapshot) => [snapshot.settings?.unitType, snapshot.profile.unitType].find(t => UNIT_TYPES[t]) || 'paramilitary';
@@ -176,6 +176,9 @@ const FightingCore = (() => {
   // Every player can run two companies before any company skill; a build
   // never runs fewer.
   const MIN_COMPANIES = Economy.MIN_COMPANIES;
+  // How many of the player's companies run at their skills today.
+  const companiesNow = (snapshot) => Math.min(snapshot.production?.companies.length ?? 0,
+    Economy.companyLimit(effectiveSkills(snapshot, snapshot.profile.currentSkills || {}).companies.value));
   const streamEnabled = (snapshot, id) => snapshot.settings.incomeToggles?.[id] !== false;
 
   const skillValueOf = (skills, k) => skills[k]?.value || 0;
@@ -271,7 +274,10 @@ const FightingCore = (() => {
       out.push({ id: 'product-prices', text: 'Products and their inputs are priced at the average of their latest trades over the past day, as in Employee Training.' });
     }
     if (employees && companies.owned > 0) {
-      out.push({ id: 'roster', text: "Employees are valued with Employee Training's employee model for a day at this build's Management: their traits, happiness, tools, wages and toolboxes. Anyone whose leaving earns the company more is let go, and so is a manager who costs more than they add." });
+      if (companies.plan) {
+        out.push({ id: 'planned', text: `Your companies run as Employee Training's planner would run ${companies.kept.length === companies.owned ? 'them' : `${companies.kept.length} of your ${companies.owned}`}: which ones are on, who works in which, with which tool, and what they make. Do its plan first to earn this.` });
+        out.push({ id: 'roster', text: "Employees are valued with Employee Training's employee model at this build's Management, on an average day of the time they have left to work: their traits, happiness, tools, wages, toolboxes and the specialization they build up. Nobody is let go." });
+      } else out.push({ id: 'roster', text: "Employees are valued with Employee Training's employee model for a day at this build's Management: their traits, happiness, tools, wages and toolboxes. Anyone whose leaving earns the company more is let go, and so is a manager who costs more than they add." });
       if (companies.kept.some(c => c.alone != null)) {
         out.push({ id: 'engine-alone', text: 'Where one employee earns more working alone (Talks to Machines doubles the engine, Loner adds 100% to their own output), the others are let go.' });
       }
@@ -279,7 +285,7 @@ const FightingCore = (() => {
         out.push({ id: 'not-planned', text: "Some companies are ones Employee Training doesn't plan (hover the note for why); they are valued the same way, but the model may miss something there." });
       }
     }
-    if ((production || employees) && companies.kept.some(c => c.turnedOn)) {
+    if ((production || employees) && !companies.plan && companies.kept.some(c => c.turnedOn)) {
       out.push({ id: 'turned-on', text: 'A company place beyond your working companies turns your best disabled company back on: its engine and its own staff, valued like the others.' });
     }
     if ((production || employees) && companies.newCompany) {
@@ -709,7 +715,7 @@ const FightingCore = (() => {
     };
   }
 
-  return { SLOTS, MODEL_VERSION, UNIT_TYPES, unitTypeOf, battleBonusCap, battleBonusOf, MIN_COMPANIES, INCOME_SKILLS, incomeForSkills, createIncomeEvaluator, createSearchEvaluator, buyCost, evaluateStrategy, effectiveSkills, shoppingList, sameStats, softCapPercent };
+  return { SLOTS, MODEL_VERSION, UNIT_TYPES, unitTypeOf, battleBonusCap, battleBonusOf, MIN_COMPANIES, companiesNow, INCOME_SKILLS, incomeForSkills, createIncomeEvaluator, createSearchEvaluator, buyCost, evaluateStrategy, effectiveSkills, shoppingList, sameStats, softCapPercent };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = FightingCore;

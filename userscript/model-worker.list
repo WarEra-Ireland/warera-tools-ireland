@@ -12,6 +12,7 @@ js/employee-assignments.js
 js/employee-kept-plan.js
 js/economy-inputs.js
 js/economy-snapshot.js
+js/economy-plans.js
 js/employee-summary.js
 userscript/src/summary-worker.js
 js/fighting-core.js

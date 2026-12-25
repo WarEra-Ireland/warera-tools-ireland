@@ -42,7 +42,8 @@
  *    hurry()                            the summary being worked out goes on with
  *                                       the best plan found so far
  *    stopSummary()                      gives up the summary being worked out
- *    hand({ company, slots, … })        a paid hand judged on the last summary's team
+ *    hand({ company, slots, … })        a paid hand judged on the last summary's team;
+ *                                       `benchKept`: the last answer's, kept
  *    train({ employee, offers, … })     a dealt hand priced and picked from on it
  *
  *  and the fighting build search's (fighting-worker.js has them):
@@ -261,9 +262,9 @@ const ModelWorker = (() => {
   // A paid hand judged on the last summary's team (the worker's handOf):
   // `company` its id, `slots` the candidates as the game has them, `boost`
   // the hand's Recruiter boost, `scoutKept` whether rerolls keep one.
-  function hand({ company, slots, boost = 0, scoutKept = false, rerolls = 0 }) {
+  function hand({ company, slots, boost = 0, scoutKept = false, rerolls = 0, benchKept = null }) {
     const n = next++;
-    return ask(`hand:${n}`, { kind: 'summary:hand', n, company, slots, boost, scoutKept, rerolls });
+    return ask(`hand:${n}`, { kind: 'summary:hand', n, company, slots, boost, scoutKept, rerolls, benchKept });
   }
   // A dealt hand priced and picked from as the site's Train tab does it, on
   // the last summary's team (the worker's trainOf): `employee` their id, the

@@ -16,13 +16,17 @@
  *                  owner's Management total, the company's best roster and
  *                  its day { value, employeesIncome, engineExtra,
  *                  engineExtraPP, staff, manager, alone, hires }, without
- *                  the base engine; null when the model couldn't value it
+ *                  the base engine; null when the model couldn't value it.
+ *                  `plans`, when there: by how many companies may run, who
+ *                  works where in them as Employee Training's planner has
+ *                  it (EconomyPlans.planOf)
  *    trainings   the trainings a day's energy could pay for, each one's
  *                  money, company and employee: [{ value, company,
  *                  employee }], or { [Management total]: [...] } (none
  *                  when absent). A company the day doesn't run trains
  *                  nobody, and nor does an employee its roster lets go; a
- *                  training with no company always counts
+ *                  training with no company always counts. A plan has its
+ *                  own for its people, valued where it puts them
  *    profile     { level, countryId }, countries { id: { taxes } },
  *    settings    { managerRate }
  *  `skills` are the skills' values: { energy, production, companies,
@@ -168,6 +172,7 @@ const EconomyCore = (() => {
       // (a disabled one can be turned back on), or the market's best.
       const codes = new Set(companies.length ? [] : marketBest ? [marketBest.item] : []);
       for (const c of companies) if (c.item) codes.add(c.item);
+      for (const plan of Object.values(production.plans || {})) for (const code of Object.values(plan?.goods || {})) codes.add(code);
       for (const code of [...codes]) Object.keys(production.items[code]?.productionNeeds || {}).forEach(k => codes.add(k));
       out = { companies, enabled, marketBest, enabledTarget, template, priceCodes: [...codes] };
     }
@@ -204,33 +209,73 @@ const EconomyCore = (() => {
     bestProduct([...new Set(rows.map(r => r.item).filter(Boolean))], code => rows.find(r => r.item === code).margin) || prep.marketBest;
 
   /*
-   *  The company count is the Companies skill's capacity, built and run.
-   *  Owned companies run with the model's best roster at these skills'
-   *  Management, the most profitable first: a disabled one (left over from
-   *  a reset, say) is turned back on when it earns more than a working one
-   *  or there's a place for it, and marked `turnedOn`. With fewer places
-   *  than companies the rest are left out; each place beyond the owned
-   *  companies is a new company like the median working one: its engine
-   *  level and Break Room, each place an employee earning what the median
-   *  current one would there (the model's output, wage and toolboxes, with
-   *  no manager), making the self-work product (selfWorkTarget).
-   *  Construction is free.
+   *  A company the plan runs, a day at a Management total: like companyDay,
+   *  with the people the plan has there, on the good it makes. Everyone
+   *  stays, and so does its manager, as the planner has it.
+   */
+  function plannedDay(economy, c, plan, points) {
+    const read = ([low, more]) => low + more * points;
+    const item = plan.goods[c.id] ?? c.item, margin = item === c.item ? c.margin : productMargin(economy, item);
+    const contract = plan.managers[c.id] || null, people = plan.people.filter(p => p.company === c.id);
+    const staff = people.map(p => ({ id: p.id, name: p.name, kept: true, outputPP: read(p.output), wage: p.wage, loot: p.loot,
+      contribution: read(p.value) - read(p.engine) * margin, ...(p.from !== c.id ? { from: p.from } : {}) }));
+    const extraPP = people.reduce((s, p) => s + read(p.engine), 0), pay = contract?.pay || 0;
+    // A percent of the manager's adds as much as one of the owner's.
+    const adds = contract ? people.reduce((s, p) => s + p.value[1], 0) / MANAGEMENT_PCT_PER_POINT * contract.bonusPct : 0;
+    const engineIncome = (c.enginePP + extraPP) * margin;
+    const employeesIncome = staff.reduce((s, e) => s + e.contribution, 0) - pay;
+    return { id: c.id, name: c.name, item, margin, disabled: c.disabled, engineLevel: c.engineLevel, notPlanned: null, enginePP: c.enginePP,
+             ...(item !== c.item ? { switchedFrom: c.item } : {}), ...(c.disabled ? { turnedOn: true } : {}),
+             value: engineIncome + employeesIncome, engineIncome, employeesIncome, engineShare: c.enginePP > 0 ? extraPP / c.enginePP : 0,
+             staff, manager: contract && { ...contract, adds, kept: true }, alone: null };
+  }
+
+  // The plan for `count` companies of `owned`, null without one.
+  const planFor = (economy, count, owned) => economy.production?.plans?.[Math.min(count, owned)] || null;
+
+  /*
+   *  The companies a day runs of those owned, `count` at most: { kept,
+   *  dropped, plan }. With the planner's plan for that many (`plan`), the
+   *  companies it has on with the people it has in them; a company it leaves
+   *  as it is stays with its own. Without one, the most profitable with the
+   *  people they have today: a disabled one is turned back on when it earns
+   *  more than a working one or there's a place for it.
+   */
+  function runs(economy, prep, rows, count, points) {
+    const plan = planFor(economy, count, rows.length);
+    if (plan) {
+      const on = new Set(plan.on), stays = r => on.has(r.id) || (r.notPlanned && !r.disabled);
+      return { plan, kept: rows.flatMap((r, i) => !stays(r) ? [] : [on.has(r.id) ? plannedDay(economy, prep.companies[i], plan, points) : r]),
+               dropped: rows.filter(r => !stays(r)) };
+    }
+    // Ties keep a working company before a disabled one, then the owned order.
+    const order = rows.map((r, i) => i).filter(i => !rows[i].off)
+      .sort((a, b) => rows[b].value - rows[a].value || rows[a].disabled - rows[b].disabled || a - b);
+    const keptSet = new Set(order.slice(0, count));
+    return { plan: null, kept: rows.flatMap((r, i) => keptSet.has(i) ? [r.disabled ? { ...r, turnedOn: true } : r] : []),
+             dropped: rows.filter((r, i) => !keptSet.has(i)) };
+  }
+
+  /*
+   *  The company count is the Companies skill's capacity, built and run:
+   *  owned companies (runs), the ones turned back on marked `turnedOn`, and
+   *  for each place beyond them a new company like the median working one:
+   *  its engine level and Break Room, each place an employee earning what
+   *  the median current one would there (the model's output, wage and
+   *  toolboxes, with no manager), making the self-work product
+   *  (selfWorkTarget). Construction is free. `plan`, where the planner's
+   *  was used: how many people move and companies make something else in it.
    */
   function companyPortfolio(economy, skills) {
     const count = companyLimit(skills.companies);
     const prep = prepare(economy);
-    const unknown = { capacity: count, count, owned: 0, kept: [], dropped: [], newCompanies: 0, newCompany: null,
+    const unknown = { capacity: count, count, owned: 0, kept: [], dropped: [], newCompanies: 0, newCompany: null, plan: null,
                       target: prep?.enabledTarget || null, engineIncome: null, employeesIncome: null };
     if (!prep) return unknown;
     const points = skills.management || 0;
     const rows = prep.companies.map(c => companyDay(c, points));
     if (rows.some(r => r.value == null)) return { ...unknown, owned: rows.length };
-    // Ties keep a working company before a disabled one, then the owned order.
-    const order = rows.map((r, i) => i).filter(i => !rows[i].off)
-      .sort((a, b) => rows[b].value - rows[a].value || rows[a].disabled - rows[b].disabled || a - b);
-    const keptSet = new Set(order.slice(0, count));
-    const kept = rows.flatMap((r, i) => keptSet.has(i) ? [r.disabled ? { ...r, turnedOn: true } : r] : []);
-    const dropped = rows.filter((r, i) => !keptSet.has(i));
+    const { plan, kept, dropped } = runs(economy, prep, rows, count, points);
     const newCompanies = Math.max(0, count - rows.length);
     const target = selfWorkTarget(prep, kept);
     let newCompany = null;
@@ -244,6 +289,7 @@ const EconomyCore = (() => {
     if (newCompanies && !newCompany) return { ...unknown, owned: rows.length };
     const sum = (key) => kept.reduce((s, r) => s + r[key], 0) + newCompanies * (newCompany?.[key] || 0);
     return { capacity: count, count, owned: rows.length, kept, dropped, newCompanies, newCompany, target,
+             plan: plan && { moved: plan.moved, switched: plan.switched },
              engineIncome: sum('engineIncome'), employeesIncome: sum('employeesIncome') };
   }
 
@@ -261,9 +307,9 @@ const EconomyCore = (() => {
     return bySkills.get(key);
   }
 
-  // The economy's trainings at a Management total (card odds and output
-  // bonus move with it), or its one list.
-  const trainingsAt = (economy, points) => Array.isArray(economy.trainings) ? economy.trainings : economy.trainings?.[points] || [];
+  // Trainings at a Management total (card odds and output bonus move with
+  // it), or the one list there is.
+  const trainingsAt = (trainings, points) => Array.isArray(trainings) ? trainings : trainings?.[points] || [];
 
   // Whether a day with `portfolio` does a training: its company runs and
   // keeps its employee. With the companies unknown, every training counts.
@@ -272,6 +318,20 @@ const EconomyCore = (() => {
     const c = portfolio.kept.find(k => k.id === t.company);
     if (!c) return false;
     return t.employee == null || !c.staff?.length || c.staff.some(e => e.id === t.employee && e.kept);
+  }
+
+  // The trainings a day with `portfolio` can do, worked out once for it
+  // (it goes with one Management total). A plan's people train as it values
+  // them, in the company it puts them in; today's list is then only for the
+  // companies the planner leaves as they are.
+  const doable = new WeakMap();
+  function trainingsOf(economy, points, portfolio) {
+    if (!doable.has(portfolio)) {
+      const plan = portfolio.plan && planFor(economy, portfolio.count, portfolio.owned), on = new Set(plan?.on);
+      const today = trainingsAt(economy.trainings, points).filter(t => !on.has(t.company) && trains(portfolio, t));
+      doable.set(portfolio, plan ? [...trainingsAt(plan.trainings, points), ...today] : today);
+    }
+    return doable.get(portfolio);
   }
 
   // A day's energy: it regenerates a tenth of the bar an hour, 10 an action.
@@ -283,8 +343,7 @@ const EconomyCore = (() => {
     const cost = economy.config.energyCostPerAction || ENERGY_PER_ACTION;
     const actions = HOURS_PER_DAY / economy.config.regenDividedBy * (skills.energy || 0) / cost;
     const production = skills.production || 0;
-    const list = trainings ? trainingsAt(economy, skills.management || 0) : [];
-    const spent = spendEnergy({ actions, trainings: list.filter(t => trains(portfolio, t)),
+    const spent = spendEnergy({ actions, trainings: trainings ? trainingsOf(economy, skills.management || 0, portfolio) : [],
       selfWork: target ? production * target.margin : 0 });
     const work = selfWork({ works: spent.works, production, perPP: target?.margin ?? 0 });
     return {

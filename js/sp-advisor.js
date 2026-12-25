@@ -5,7 +5,9 @@
  *  the player switches from the economy build to the war build, and then
  *  as an option, not advice.
  *  The advice is SkillPointAdvisorCore's; money a day is the shared
- *  economy model's (EconomySnapshot, valued by the employee model), damage
+ *  economy model's (EconomySnapshot, valued by the employee model), with
+ *  the companies and people as Employee Training's planner would have them
+ *  for each number of companies the advice can come to (EconomyPlans); damage
  *  a day the Fighting Build's combat model with the gear the player has
  *  equipped.
  *
@@ -34,26 +36,59 @@ const SkillPointAdvisorTool = (() => {
   const damage = (x) => Math.round(x).toLocaleString('en');
   const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 
-  // The loaded player: { player, me, economy, scoreEconomy, war, mode, floor,
+  // The loaded player: { player, me, economy, todo, scoreEconomy, war, mode, floor,
   // switched }. `switched`: the War build button was pressed while the
   // economy build showed, the only time a reset is mentioned.
   let state = null;
   let loadToken = 0;
+  // The planning of the player being loaded.
+  let planning = null;
+
+  // The economy with a plan for the companies the player may run today and
+  // for each place more, up to all they own. Points are only ever added, so
+  // fewer never come up. As it was when they can't be planned. `todo`: the
+  // plan Employee Training shows, whose steps are named.
+  async function withPlans(economy, me, userId) {
+    const all = EconomyPlans.counts(economy);
+    if (!economy.planning || !all.length) return { economy };
+    const now = Math.min(EconomyCore.companyLimit(SP.valueAt(me, 'companies', me.levels.companies || 0)), all.at(-1));
+    const counts = all.filter(n => n >= now);
+    const plans = 'Which companies run, who works where, with which tool, and what they make';
+    const sub = counts.length === 1 ? plans : `${plans}, with ${counts[0]} to ${counts.at(-1)} companies running`;
+    let ready = 0;
+    const tell = () => steps.setStep(3, 'active', { sub, count: counts.length > 1 ? `${ready} of ${counts.length}` : '' });
+    tell();
+    const on = EconomyPlans.inBrowser(economy.planning, userId), workerFactory = EmployeeAssignments.plannerWorker;
+    let shown = null;
+    const job = EconomyPlans.start(on, { counts, workerFactory, workers: EmployeeAssignments.plannerWorkers(),
+      onPlan(count, plan, found) {
+        ready++;
+        if (planning === mine) tell();
+        if (count === now) shown = EconomyPlans.shown(on, found, workerFactory);
+      } });
+    const mine = planning = { stop() { job.stop(); shown?.stop(); } };
+    const made = await job.done;
+    return made ? { economy: EconomyPlans.withPlans(economy, made), todo: await shown.done || made[now] } : { economy };
+  }
 
   async function load(username, mode) {
+    const token = loadToken;
     steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
     const player = await resolveUsername(username);
     await checkAlliance(player);
     steps.setStep(1, 'done', { count: `→ ${player.username}` });
-    steps.setStep(2, 'active', { sub: 'Companies, employees, managers and product prices, valued by the employee model' });
+    steps.setStep(2, 'active', { sub: 'Companies, employees, managers, tools and product prices, valued by the employee model' });
     await EmployeeModel.ready;
-    const raw = await EconomySnapshot.load(player);
-    const economy = EconomySnapshot.build(raw);
-    const companies = economy.production?.companies.length;
+    const raw = await EconomySnapshot.load(player, { tools: EmployeeTrainingTool.loadToolLog });
+    const built = EconomySnapshot.build(raw);
+    const companies = built.production?.companies.length;
     steps.setStep(2, 'done', { count: companies == null ? 'unavailable' : plural(companies, 'company', 'companies') });
     const me = SP.playerOf(raw.profile.data, raw.gameConfig.data);
+    const { economy, todo } = await withPlans(built, me, raw.profile.data._id);
+    if (token !== loadToken) return null;
+    steps.setStep(3, 'done', { sub: '', count: economy === built && companies ? 'counted as they are staffed today' : '' });
     const build = skillBuild(raw.profile.data.skills);
-    return { player, me, economy, scoreEconomy: SP.economyScorer(economy, me), war: null,
+    return { player, me, economy, todo, scoreEconomy: SP.economyScorer(economy, me), war: null,
              mode: mode || (build.kind === 'combat' ? 'war' : 'economy'), floor: undefined, switched: false };
   }
 
@@ -62,7 +97,9 @@ const SkillPointAdvisorTool = (() => {
   // eats, so it's the cheapest health per coin.
   async function loadWar(s) {
     setStatus('Loading fighting prices for the war build…');
-    const snapshot = await FightingSnapshot.load(s.player);
+    // The companies as the economy build counts them, on the plans it has.
+    const loaded = await FightingSnapshot.load(s.player, { tools: EmployeeTrainingTool.loadToolLog }), { plans } = s.economy.production || {};
+    const snapshot = plans ? EconomyPlans.withPlans(loaded, plans) : loaded;
     const draft = FightingCompare.profileDraft(snapshot);
     const price = (code) => snapshot.prices[code]?.value ?? null;
     const regen = (code) => snapshot.config.items[code].healthRegenPercent;
@@ -80,20 +117,32 @@ const SkillPointAdvisorTool = (() => {
     .map(k => `<span class="spa-chip">${label(k)} ${from ? `${from[k] || 0} → ` : ''}<b>${levels[k]}</b></span>`).join('')
     || '<span class="spa-sub">No points spent.</span>';
 
-  // The companies a day at these levels runs, and any swap it makes: a
+  // The companies a day at these levels runs, and what has to be done in
+  // the game for it: Employee Training's plan, or where there is none a
   // disabled company turned back on in place of a working one.
   function companiesLine(s) {
-    const { me } = s;
+    const { me, todo } = s;
     const skills = Object.fromEntries(SP.ECONOMY_SKILLS.map(k => [k, SP.valueAt(me, k, me.levels[k] || 0)]));
     const co = EconomyCore.day(s.economy, skills).companies;
     if (!co.kept?.length) return '';
-    const on = co.kept.filter(c => c.turnedOn), off = co.dropped.filter(c => !c.disabled);
     const names = (list) => list.map(c => `<b>${escapeHtml(c.name || itemName(c.item))}</b>`).join(', ');
-    const runs = `Runs ${names(co.kept)}${co.newCompanies ? ` and ${plural(co.newCompanies, 'new company', 'new companies')}` : ''}.`;
+    const more = co.newCompanies ? ` and ${plural(co.newCompanies, 'new company', 'new companies')}` : '';
+    const training = `<a href="#training?u=${encodeURIComponent(s.player.username)}&tab=assignments">Employee Training's planner</a>`;
+    if (todo) {
+      const { companies } = s.economy.production, named = (ids) => names(companies.filter(c => ids.includes(c.id)));
+      const steps = [todo.enabled.length ? `turn ${named(todo.enabled)} back on` : '', todo.disabled.length ? `disable ${named(todo.disabled)}` : '',
+        todo.moved ? `move ${plural(todo.moved, 'employee')} to another company` : '',
+        todo.switched ? `have ${plural(todo.switched, 'company', 'companies')} make another product` : '',
+        todo.tools ? `change the tools of ${plural(todo.tools, 'employee')}` : ''].filter(Boolean);
+      return `<div class="spa-sub">Runs ${named(companies.filter(c => todo.on.includes(c.id) || c.notPlanned && !c.disabled).map(c => c.id))}${more}.</div>${
+        steps.length ? `<div class="spa-tip">💡 The figures here count your companies as ${training} would run them. To get there, ${steps.length > 1 ? `${steps.slice(0, -1).join(', ')} and ${steps.at(-1)}` : steps[0]}: its steps say who and where.</div>` : ''}`;
+    }
+    const on = co.kept.filter(c => c.turnedOn), off = co.dropped.filter(c => !c.disabled);
+    const runs = `Runs ${names(co.kept)}${more}.`;
     if (!on.length) return `<div class="spa-sub">${runs}</div>`;
     const gain = on.reduce((t, c) => t + c.value, 0) - off.slice(0, on.length).reduce((t, c) => t + c.value, 0);
     return `<div class="spa-sub">${runs}</div><div class="spa-tip">💡 Turn ${names(on)} back on${off.length
-      ? ` and disable ${names(off.slice(0, on.length))}: ${signed(gain)} a day` : `: ${signed(gain)} a day`}. The figures here assume you do, with everyone where they work now. <a href="#training?u=${encodeURIComponent(s.player.username)}&tab=assignments">Employee Training's planner</a> also moves people between companies, so it may pick others: follow its plan if they differ.</div>`;
+      ? ` and disable ${names(off.slice(0, on.length))}: ${signed(gain)} a day` : `: ${signed(gain)} a day`}. The figures here assume you do, with everyone where they work now. ${training} also moves people between companies, so it may pick others: follow its plan if they differ.</div>`;
   }
 
   // Gear by rarity and slot, as the Fighting Build names it; a weapon by name.
@@ -227,8 +276,10 @@ const SkillPointAdvisorTool = (() => {
 
   const helpText = () => `<p>An <strong>economy build</strong> weighs a point by the money a day it adds: your companies' engines and
     employees after wages (valued as Employee Training values them, at your Management), self-work with your energy, the trainings
-    your energy pays for first, and a manager job with your Management points. A Companies level runs one more company: a disabled
-    one turned back on first, then a new one like your median company.</p>
+    your energy pays for first, and a manager job with your Management points. The companies are counted as Employee Training's
+    planner would run them: which ones are on, who works in which, with which tool, and what they make. It plans again for
+    each number of companies, so a Companies level is worth what one more adds after people have moved into it. Past the
+    companies you own, a level builds a new one like your median company.</p>
     <p>A <strong>war build</strong> weighs a point by the damage a day it adds with the gear and ammunition you have equipped, at the
     Fighting Build Optimiser's battle settings. The game doesn't say which food you eat, so it's the cheapest health per coin. A
     combat point is only picked while your money a day (income less food, ammunition and gear wear) stays at or above your floor;
@@ -246,6 +297,8 @@ const SkillPointAdvisorTool = (() => {
     if (mode) params.set('build', mode);
     writeHash('sp-advisor', params);
     const token = ++loadToken;
+    planning?.stop();
+    planning = null;
     $go.disabled = true;
     setStatus('');
     $out.innerHTML = '';

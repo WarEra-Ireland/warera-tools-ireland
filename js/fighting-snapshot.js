@@ -11,6 +11,10 @@
  *  Currently equipped gear is no baseline for the search: it turns over
  *  often and isn't what a build should buy. The profile keeps it only so
  *  Your build can start from what the player fights with today.
+ *
+ *  `planning` beside the inputs is what EconomyPlans plans the companies
+ *  on. It is no input of a build: withSettings, which every search and
+ *  valuation starts from, leaves it out.
  */
 const FightingSnapshot = (() => {
   const inNode = typeof module !== 'undefined' && module.exports;
@@ -261,7 +265,7 @@ const FightingSnapshot = (() => {
     const fetchTimes = [raw.profile, raw.gameConfig, raw.countries, raw.companies, raw.managerWageStats, raw.gamePrices,
       ...Object.values(raw.orderBooks || {}), ...Object.values(raw.productTrades || {}), ...Object.values(raw.equipmentTrades || {})]
       .map(r => r?.fetchedAt).filter(Boolean).map(iso).sort();
-    return deepFreeze({
+    const inputs = deepFreeze({
       // The clock prices are judged fresh or stale against.
       asOf: iso(raw.asOf) ?? fetchTimes[fetchTimes.length - 1] ?? null,
       fetchedAt: {
@@ -282,6 +286,7 @@ const FightingSnapshot = (() => {
       unitLeague: unitLeagueOf(raw.unitLeague, raw.profile.data?.mu, raw.profile.data?._id),
       settings: mergeSettings(DEFAULT_SETTINGS, settings),
     });
+    return Object.freeze({ ...inputs, planning: economy.planning });
   }
 
   const mergeSettings = (base, patch) => ({
@@ -290,14 +295,14 @@ const FightingSnapshot = (() => {
   });
 
   // The same frozen inputs under changed settings (toggles, locks…).
-  function withSettings(snapshot, patch) {
+  function withSettings({ planning, ...snapshot }, patch) {
     return Object.freeze({ ...snapshot, settings: deepFreeze(mergeSettings(snapshot.settings, patch)) });
   }
 
   // Fold re-fetched order books, game prices and equipment sales into a
   // snapshot at time asOf. A code that didn't come back keeps its old price,
   // flagged with the failed refresh so it reads as stale.
-  function applyRefresh(snapshot, raw, asOf) {
+  function applyRefresh({ planning, ...snapshot }, raw, asOf) {
     const at = iso(asOf);
     const prices = {};
     for (const [code, old] of Object.entries(snapshot.prices)) {
@@ -321,12 +326,12 @@ const FightingSnapshot = (() => {
       const kept = old.filter(t => !fresh.some(f => key(f) === key(t))).map(t => ({ ...t, refreshFailedAt: at }));
       equipment[code] = [...fresh, ...kept].sort((a, b) => a.price - b.price);
     }
-    return deepFreeze({ ...snapshot, asOf: at, prices, equipment });
+    return Object.freeze({ ...deepFreeze({ ...snapshot, asOf: at, prices, equipment }), planning });
   }
 
   // Fetch everything a run needs for a resolved player (resolveUsername's
-  // result), then freeze it. `step` is FightingInputs.load's.
-  const load = async (player, { step = () => {} } = {}) => buildSnapshot(await Inputs.load(player, { step, sample: Economy.priceSample }));
+  // result), then freeze it. `step` and `tools` are FightingInputs.load's.
+  const load = async (player, { step = () => {}, tools } = {}) => buildSnapshot(await Inputs.load(player, { step, tools, sample: Economy.priceSample }));
 
   // Re-fetch the market prices of a loaded snapshot: the order books behind
   // its untaxed prices and averages, the game's prices for empty books, and

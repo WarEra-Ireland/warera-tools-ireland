@@ -1,9 +1,9 @@
 /* Runs EmployeePlanner.recommend, its longer search, card pricing, the keep
- * step and career simulations off the UI thread, all in the employee model: recommend's
- * search, cardSession's and keepSession's module sessions, and
- * careerOptions' `career` handle driven a few
- * transitions at a time by EmployeeCareer.run. The other scripts hold no
- * model logic, only what hands inputs to the module and the text of its
+ * step, what trainings are worth and career simulations off the UI thread,
+ * all in the employee model: recommend's search, cardSession's and
+ * keepSession's module sessions, and careerOptions' `career` handle driven
+ * a few transitions at a time by EmployeeCareer.run. The other scripts hold
+ * no model logic, only what hands inputs to the module and the text of its
  * results. The Training page runs a career over several of these workers,
  * a share of the careers each, and merges their results.
  * The page passes the cache tags of its own employee-traits.js, employee-core.js,
@@ -163,11 +163,18 @@ function lookLonger({ n, snapshot, plan, wanted }) {
     self.postMessage({ type: 'longer', n, result });
   } catch (error) { self.postMessage({ type: 'longer', n, error: error.message || String(error) }); }
 }
+// What the next training is worth to everyone, over each of `snapshots`
+// (EmployeePlanner.trainingOutlooks).
+function outlooks({ runId, snapshots }) {
+  try { self.postMessage({ type: 'outlooks', runId, outlooks: snapshots.map(s => EmployeePlanner.trainingOutlooks(s)) }); }
+  catch (error) { self.postMessage({ type: 'outlooks', runId, error: error.message || String(error) }); }
+}
 function handle(data) {
   if (data.kind === 'model:version') { self.postMessage({ type: 'model:version', version: EmployeeModel.version, tag: EmployeeModel.tag }); return; }
   if (data.kind === 'compare') { compareAlongside(data); return; }
   if (data.kind === 'compare:lost') { compareLost?.(); return; }
   if (data.kind === 'longer') { lookLonger(data); return; }
+  if (data.kind === 'outlooks') { outlooks(data); return; }
   if (data.kind === 'career:cancel') { careerController?.abort(); return; }
   if (data.kind === 'career') { forecast(data); return; }
   if (data.kind === 'cards:begin') {
@@ -194,6 +201,7 @@ function failed(data, error) {
   const message = `Couldn't load the employee model: ${error.message || error}`;
   if (data.kind === 'model:version') self.postMessage({ type: 'model:version', error: message });
   else if (data.kind === 'longer') self.postMessage({ type: 'longer', n: data.n, error: message });
+  else if (data.kind === 'outlooks') self.postMessage({ type: 'outlooks', runId: data.runId, error: message });
   else if (data.kind === 'career') self.postMessage({ type: 'career:error', id: data.id, error: message });
   else if (data.kind === 'cards' || data.kind === 'keep') self.postMessage({ generation: data.generation, id: data.id, index: data.index, result: { valid: false, reason: message } });
   else if (data.kind === 'compare') data.port.postMessage({ failed: message });

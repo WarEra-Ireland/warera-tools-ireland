@@ -26,6 +26,10 @@
  *                        makes the next rerolls dearer (0 if left out)
  *    onPriced()          card prices landed
  *    onKept()            the keep verdicts landed
+ *    onHands()           new hands of a hand dealt on the bench were judged
+ *                        (benchVerdict; optional)
+ *    benchKept           where those new hands' values are kept from one
+ *                        load to the next (benchShelf's; optional)
  *
  *  It also prices what is dealt: a paid hand of candidates (handVerdict,
  *  the Hire tab's) and a dealt hand of training cards (pendingHand,
@@ -199,6 +203,173 @@ const EmployeeSummary = (() => {
       potential: n(x?.potentialMax), trait: trait?.code || '', traitArg: trait?.code && trait.arg != null ? String(trait.arg) : '',
     };
   }
+  // --- A hand dealt on the bench ---
+  // A candidate (the Hire form's) as the employee record they'd start with
+  // in `entry` once hired: `id` names them, nothing the game reports of
+  // them yet. Potential left out is their rarity's middle. A trait whose
+  // stat or linked employee isn't known counts for nothing, as for any new
+  // hand: with it the planner would leave their whole company as it is.
+  function newcomerRecord(c, entry, id, ppValue, now = Date.now()) {
+    const production = +c.production, luck = +c.luck, responsibility = candResponsibility(+c.happiness);
+    const pct = numOrNull(c.expect), expectation = pct == null ? 1 : 1 + pct / 100;
+    const tier = tierOf(c), rule = EC.TRAITS.find(t => t.code === c.trait);
+    const known = c.trait && (c.traitArg || !rule?.partner && !rule?.arg);
+    const potential = numOrNull(c.potential) ?? (tier ? Math.round((tier.potential.min + tier.potential.max) / 2) : 0);
+    return { _id: id, name: c.name || 'Candidate', company: entry.company._id, age: +c.age, gender: c.gender, nationality: c.nat,
+      base: { production, luck, responsibility }, trained: { production: 0, luck: 0, responsibility: 0 }, potential: 0, potentialMax: potential,
+      wage: hourlyWage(c) ?? expectation * production / EC.CFG.outputDivisor * ppValue, wageExpectation: expectation,
+      traits: known ? [{ code: c.trait, ...(c.traitArg ? { arg: c.traitArg } : {}) }] : [],
+      createdAt: new Date(now).toISOString(), trainingsToday: 0, trainingsPerDay: 1, companyDisabled: companyOff(entry) };
+  }
+  // A dealt candidate (EmployeeCore.dealCandidates') as the Hire form has
+  // them, of a nationality `nat`; a Specialist's good is the company's.
+  const formOfDealt = (d, entry, nat) => ({ rarity: d.rarity, age: d.age, gender: d.gender, nat, wage: '', expect: (d.expectation - 1) * 100,
+    production: d.production, luck: d.luck, happiness: NEW_HIRE_HAPPINESS + respHappiness(d.responsibility), potential: d.potential,
+    trait: d.trait, traitArg: d.arg ?? (d.trait === 'specialist' ? entry.company.itemCode : '') });
+  // How many candidates of each rarity new hands on the bench are judged on.
+  const BENCH_DEALT = 12;
+  // Candidates' nationalities, as the model deals them: those hired so far,
+  // by how many hold them (a citizen of the company's country when nobody is
+  // hired yet). `n` of them spread over that mix.
+  function nationalities(team, entry, n) {
+    const count = new Map();
+    for (const x of team.companies) for (const e of x.employees) if (!e.leftAt && e.nationality) count.set(e.nationality, (count.get(e.nationality) || 0) + 1);
+    const mix = count.size ? [...count] : [[entry.region?.country, 1]];
+    const total = mix.reduce((a, [, k]) => a + k, 0);
+    return Array.from({ length: n }, (_, i) => {
+      let at = (i + 0.5) / n * total;
+      for (const [nat, k] of mix) if ((at -= k) < 0) return nat;
+      return mix.at(-1)[0];
+    });
+  }
+  /* A paid hand dealt in a company nobody works in once the plan is
+   * carried out (a disabled one: the bench) is judged by the plan, not by
+   * working there: a hire waits on the bench, paid nothing, until a plan
+   * swaps them into a working company. So a candidate is worth what the
+   * plan makes of the team with them on the bench there, moved or swapped
+   * for anyone, working or benched (EmployeePlanner.newcomerGain), over a
+   * horizon long enough for any candidate's career. New hands are judged
+   * the same way, from BENCH_DEALT candidates of each rarity dealt as the
+   * game deals them (EmployeeCore.dealCandidates).
+   * benchPlan: the plan they are weighed against, the quick search's on
+   * the team as it is: { plan, days, home (each employee's company now) },
+   * null when the team can't be planned. */
+  function benchPlan(team, market, settings, now = Date.now()) {
+    const base = EA.snapshotOf(team, market, settings, now);
+    if (!base.snapshot) return null;
+    const days = settings.horizon === 'career' ? Math.max(base.snapshot.days, EA.careerDays([{ age: 18 }])) : base.snapshot.days;
+    const plan = EP.recommend({ ...base.snapshot, days });
+    return plan.valid ? { plan, days, home: new Map(base.snapshot.employees.map(e => [e.id, e.company])), now } : null;
+  }
+  // A newcomer record (newcomerRecord's) on the bench in `entry`, weighed
+  // against `bench` (benchPlan's): { value (in PP over bench.days, 0 or more),
+  // to (where the plan puts them), swap (whom it moves onto the bench for
+  // them, by id), days (their working days) }, null when they can't be:
+  // why is said once a plan, since what stops one stops them all.
+  function judgeNewcomer(bench, team, market, settings, entry, rec) {
+    const company = entry.company._id;
+    const { snapshot } = EA.snapshotOf(team, market, settings, bench.now, null, { newcomers: [rec], days: bench.days });
+    let gain = null;
+    try { gain = snapshot && EP.newcomerGain(snapshot, bench.plan, rec._id, company); } catch (error) {
+      if (!bench.failed) console.warn('[hire] a candidate could not be judged by the plan', error);
+      bench.failed = true;
+    }
+    if (!gain) return null;
+    const at = gain.plan?.arrangement || [];
+    const to = at.find(a => a.employee === rec._id)?.company ?? company;
+    // Only someone who leaves the company they go to is swapped with them: the plan may move others in as well.
+    const swap = to === company ? null : at.find(a => a.company === company && a.employee !== rec._id && bench.home.get(a.employee) === to)?.employee ?? null;
+    return { value: gain.value / market.ppValue, to, swap, days: EC.workingDays(rec) };
+  }
+  // New hands' candidates as newcomer records on the bench in `entry`:
+  // [{ rec, i (their place in dealCandidates' list) }].
+  function dealtNewcomers(team, entry, ppValue, { perRarity = BENCH_DEALT, seed = 1, now = Date.now() } = {}) {
+    const dealt = EC.dealCandidates({ perRarity, seed });
+    const nats = new Map();
+    for (const r of RARITIES) {
+      const of = dealt.filter(d => d.rarity === r), list = nationalities(team, entry, of.length);
+      of.forEach((d, i) => nats.set(d, list[i]));
+    }
+    return dealt.map((d, i) => ({ i, rec: newcomerRecord(formOfDealt(d, entry, nats.get(d)), entry, `dealt:${i}`, ppValue, now) }));
+  }
+  // New hands of judged candidates (`values`: judgeNewcomer's or null, by
+  // their place in dealCandidates' list), weighed at the owner's Management
+  // and `management` more: EmployeeCore.freshSetOfValues'.
+  function benchHands(values, { management = 0, perRarity = BENCH_DEALT, seed = 1 } = {}) {
+    const weights = EC.dealCandidates({ management, perRarity, seed }).map(d => d.weight);
+    return EC.freshSetOfValues(values.flatMap((v, i) => v ? [{ value: v.value, days: v.days, weight: weights[i] }] : []));
+  }
+  // --- New hands on the bench, kept ---
+  // Judging new hands takes seconds (a planner run a candidate), so their
+  // values are kept for the day by the host (create's benchKept), from one
+  // load to the next, while nothing they hang on changes in the game: who
+  // works where, with what stats, traits, wage and tool, what each company
+  // makes, where it is and whether it runs, the company dealt in and the
+  // planner inputs (benchSign). Prices are left out: they move a little
+  // within a day, the values are PP, and the hand's own candidates are
+  // judged at today's.
+  // BENCH_FORM changes whenever the values would come out otherwise; the
+  // model's build tag, where the page or worker was given one, goes in too.
+  const BENCH_FORM = 2, BENCH_KEPT_MOST = 8;
+  const modelTag = () => typeof EmployeeModel !== 'undefined' ? EmployeeModel.tag || '' : '';
+  function hashText(text) {
+    let a = 0x811c9dc5, b = 0x9e3779b9;
+    for (let i = 0; i < text.length; i++) {
+      a = Math.imul(a ^ text.charCodeAt(i), 0x01000193);
+      b = Math.imul(b ^ text.charCodeAt(i), 0x85ebca6b) ^ b >>> 13;
+    }
+    return `${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}`;
+  }
+  function benchSign(team, entry, settings, now = Date.now()) {
+    const emp = e => [e._id, e.company, e.base, e.trained, e.potential, e.potentialMax, e.age, e.retireInDays ?? null, e.nationality,
+      (e.traits || []).map(t => [t.code, t.arg ?? null, t.revealed ?? null]), e.wage, e.wageExpectation, e.toolItem?._id ?? e.tool ?? null,
+      e.specializations ?? null, e.leftAt ?? null, !!e.companyDisabled];
+    const company = x => [x.company._id, x.company.itemCode, x.company.region, x.company.activeUpgradeLevels ?? null, companyOff(x), !!x.rosterMissing,
+      x.region?.country ?? null, x.employees.map(emp)];
+    return hashText(JSON.stringify([BENCH_FORM, modelTag(), BENCH_DEALT, new Date(now).toISOString().slice(0, 10), team.userId ?? null, team.management ?? null,
+      entry.company._id, settings, team.companies.map(company)]));
+  }
+  // What a judged new candidate (judgeNewcomer's) keeps: benchHands reads no more.
+  const benchValueOf = v => v && { value: Math.round(v.value * 100) / 100, days: v.days };
+  const keptValues = (list, n) => Array.isArray(list) && list.length === n
+    && list.every(v => v && Number.isFinite(v.value) && Number.isFinite(v.days)) ? list : null;
+  /** One player's kept new hands, today's only and BENCH_KEPT_MOST of them:
+   * `store` is { read() (what write was last given, or null), write(o) }.
+   * get(sign, n) gives the n values kept under benchSign's `sign`, or null. */
+  function benchShelf(store) {
+    const read = () => {
+      let o = null;
+      try { o = store.read(); } catch { /* unreadable: nothing kept */ }
+      return o && o.day === todayUtc() && o.list && typeof o.list === 'object' ? o : { day: todayUtc(), list: {} };
+    };
+    return {
+      get: (sign, n) => keptValues(read().list[sign], n),
+      set(sign, values) {
+        const o = read();
+        delete o.list[sign];
+        o.list[sign] = values;
+        for (const old of Object.keys(o.list).slice(0, -BENCH_KEPT_MOST)) delete o.list[old];
+        try { store.write(o); } catch { /* storage blocked */ }
+      },
+    };
+  }
+
+  // Where a value sits among new hands' best (`set`, benchHands'), 0 to 1,
+  // a tie counted half: many hands' best is worth nothing to the plan.
+  const benchRank = (set, s) => 1 - (set.beat(s) + set.beat(s - 1e-9)) / 2;
+  /* A hand on the bench judged at once, for Node: `cands` the Hire form's,
+   * { cands: [judgeNewcomer's or null], set (benchHands'), days }; null when
+   * the team can't be planned. The page and the tools' worker judge new
+   * hands a candidate at a time instead (create's benchVerdict). */
+  function benchHand(team, market, settings, entry, cands, { management = 0, seed = 1, perRarity = BENCH_DEALT, now = Date.now() } = {}) {
+    const bench = benchPlan(team, market, settings, now);
+    if (!bench) return null;
+    const judge = rec => judgeNewcomer(bench, team, market, settings, entry, rec);
+    const values = dealtNewcomers(team, entry, market.ppValue, { perRarity, seed, now }).map(x => judge(x.rec));
+    const set = benchHands(values, { management: (team.management || 0) + management, perRarity, seed });
+    return { cands: cands.map((c, i) => candMissing(c).length ? null : judge(newcomerRecord(c, entry, `hand:${i}`, market.ppValue, now))), set, days: bench.days, judged: values.filter(Boolean).length };
+  }
+
   // No swaps into full companies worked out: placements' and handVerdict's default.
   const NO_SIDES = { map: new Map() };
   const cardKey = c => JSON.stringify(Object.fromEntries(Object.entries(c).filter(([k]) => k !== 'value')));
@@ -746,12 +917,13 @@ const EmployeeSummary = (() => {
     // from where everyone is.
     const countedPlan = () => { const plan = planNow(); return turns(plan) ? plan : null; };
     const planKeys = new WeakMap();
-    function planKey() {
-      const plan = countedPlan();
+    // A plan's companies and moves as text; null without one.
+    function planText(plan) {
       if (!plan) return null;
-      if (!planKeys.has(plan)) planKeys.set(plan, JSON.stringify([plan.companies.enabled, plan.companies.disabled, plan.moves]));
+      if (!planKeys.has(plan)) planKeys.set(plan, JSON.stringify([plan.companies?.enabled || [], plan.companies?.disabled || [], plan.moves || []]));
       return planKeys.get(plan);
     }
+    const planKey = () => planText(countedPlan());
     // While the planner searches for an owner whose companies it may turn on
     // or off, nothing new is valued: it would be by the wrong companies.
     const awaitingPlan = () => !!host.plan?.running && !!host.team && !!EA.picksRunning(host.team, plannerSettings());
@@ -784,6 +956,50 @@ const EmployeeSummary = (() => {
       }
       return movedMemo.session;
     }
+    // --- Where a hire goes ---
+    // A hire stays for years and the plan's moves are free, so new hands and
+    // candidates are valued beside the coworkers any plan leaves in a
+    // company, in the slots it leaves free. Where it changes nobody, and for
+    // a company nobody works in then, that is the team as it is today.
+    const hireSession = entry => !isOff(entry.company._id) && (countedPlan() || changesStaff(entry)) ? movedSession() : keepSession();
+    // Who holds a slot of `entry` once the plan is carried out.
+    let staffMemo = { team: null, plan: null, by: null };
+    function plannedStaff(entry) {
+      const { team } = host, plan = planNow();
+      if (staffMemo.team !== team || staffMemo.plan !== plan) {
+        const to = new Map((plan?.moves || []).map(m => [m.employee, m.to])), by = new Map(team.companies.map(x => [x.company._id, []]));
+        for (const x of team.companies) for (const emp of x.employees) by.get(to.get(emp._id) ?? x.company._id)?.push(emp);
+        staffMemo = { team, plan, by };
+      }
+      return staffMemo.by.get(entry.company._id) || entry.employees;
+    }
+    const changesStaff = entry => {
+      const staff = plannedStaff(entry);
+      return staff.length !== entry.employees.length || staff.some(emp => !entry.employees.includes(emp));
+    };
+    const hasRoom = entry => entry.employees.length < headcountCap(entry.company);
+    // Whether a hire has a slot to work in there once the plan is carried out.
+    const roomPlanned = entry => !entry.rosterMissing && !isOff(entry.company._id) && plannedStaff(entry).length < headcountCap(entry.company);
+    // Whom the plan moves into the free slots of `entry`, leaving none.
+    const takersOf = entry => isOff(entry.company._id) || !hasRoom(entry) || roomPlanned(entry) ? []
+      : plannedStaff(entry).filter(emp => !entry.employees.includes(emp));
+    // What has to happen before a hire can work in `entry`: the plan enables
+    // it (`opens`), or moves people out of it while it is full (`leaves`,
+    // [{ emp, to }]). Null when nothing does.
+    function onceOf(entry) {
+      const on = opens(entry.company._id), staff = plannedStaff(entry);
+      const leaves = hasRoom(entry) ? [] : entry.employees.filter(emp => !staff.includes(emp)).map(emp => ({ emp, to: moveBy(emp._id).to }));
+      return on || leaves.length ? { opens: on, leaves } : null;
+    }
+    // onceOf's in words, to follow "worth most in …"; empty for null.
+    function onceText(once) {
+      if (!once) return '';
+      if (once.opens) return 'once the plan has enabled it';
+      const [{ emp, to }] = once.leaves;
+      return once.leaves.length > 1 ? "once the plan's moves are made"
+        : `once ${emp.name} has moved to ${companyName(host.team.companies.find(x => x.company._id === to)?.company || {})}`;
+    }
+
     // What a toolbox counts as in the values, in money.
     const toolboxValue = () => !host.team || !host.market?.ppValue ? 0
       : countedPlan() ? plannedSnapshot().snapshot?.toolboxValue || 0 : keepSessionOf(host.team, host.market, plannerSettings()).toolboxValue;
@@ -1044,12 +1260,14 @@ const EmployeeSummary = (() => {
     // (rerollPrices): Recruit, then Reroll all until a hand clears the bar,
     // over as many days as that takes. With
     // `scouted`, a Recruiter scouts the Recruit: the run's hire gains
-    // `run.scout`, and the energy is the same.
-    function handRun(company, alt = energyValue().value, scouted = false) {
-      const fresh = keepSession().freshSet(company, { alt, rate: 'reroll' });
+    // `run.scout`, and the energy is the same. In the team as the plan leaves
+    // it (hireSession), with everyone there but `without` (an employee).
+    function handRun(company, alt = energyValue().value, scouted = false, without = null) {
+      const session = hireSession(host.team.companies.find(x => x.company._id === company));
+      const fresh = session.freshSet(company, { alt, rate: 'reroll', without: without?._id });
       const prices = rerollPrices(rerollsDone()), run = fresh.run(prices);
       if (!scouted || !Number.isFinite(run.hands)) return { fresh, run };
-      const scout = keepSession().scout(company, { alt, costs: prices });
+      const scout = session.scout(company, { alt, costs: prices, without: without?._id });
       return { fresh, run: { ...run, value: run.value + scout, gross: run.gross + scout, scout } };
     }
 
@@ -1057,38 +1275,36 @@ const EmployeeSummary = (() => {
     // working life (`total`), and takes about 10 energy a hand, today's hands
     // counted against today's energy (`energy`); it ranks by what each 10 of
     // the run's energy earns. `net` is the hire less what the energy would
-    // earn otherwise.
+    // earn otherwise. `staff`: how many of its slots are taken once the plan
+    // is carried out; `once`: what it has to do first (onceOf).
     function hireRow(entry, alt, scouted = false) {
       const { fresh, run } = handRun(entry.company._id, alt, scouted);
       return { kind: 'hire', value: run.gross / run.hands, total: run.gross, net: run.gross - run.energy, energy: 10 * run.today,
-        entry, fresh, run, cap: headcountCap(entry.company), ready: true };
+        entry, fresh, run, cap: headcountCap(entry.company), staff: plannedStaff(entry).length, once: onceOf(entry), ready: true };
     }
-    // The feed's hire rows at today's reroll prices, the best first taking
+    // The feed's hire rows, one for each company with a slot free once the
+    // plan is carried out, at today's reroll prices, the best first taking
     // today's scouts (one Recruit each), with the rows re-sorted.
     function withHireRows(rows, alt) {
-      const hires = rows.filter(r => r.kind === 'hire').map(r => hireRow(r.entry, alt)).sort((a, b) => b.value - a.value);
+      const hires = host.team.companies.filter(roomPlanned).map(entry => hireRow(entry, alt)).sort((a, b) => b.value - a.value);
       const scouts = scoutsLeft().left;
       const scouted = hires.map((r, i) => i < scouts ? hireRow(r.entry, alt, true) : r);
       return [...rows.filter(r => r.kind !== 'hire'), ...scouted].sort((a, b) => (b.ready - a.ready) || b.value - a.value);
     }
 
+    // The trainings; hire rows join them once the plan has landed and the
+    // trainings are priced (feedRows).
     function energyFeed() {
       if (!host.team || !host.market?.ppValue || host.taken.size) return [];
       const rows = host.team.companies.filter(entry => !entry.rosterMissing).flatMap(entry => entry.employees
         .filter(emp => canAct(emp, entry) && (emp.potentialMax || 0) - (emp.potential || 0) > 0).map(emp => trainRow(emp, entry)));
-      rows.sort((a, b) => (b.ready - a.ready) || (b.value - a.value));
-      // A hire's trainings count above what the energy earns otherwise.
-      const alt = energyValue().value;
-      for (const entry of host.team.companies) {
-        if (!entry.company.disabledAt && !entry.rosterMissing && entry.employees.length < headcountCap(entry.company)) rows.push({ kind: 'hire', entry });
-      }
-      return withHireRows(rows, alt);
+      return rows.sort((a, b) => (b.ready - a.ready) || (b.value - a.value));
     }
 
     // The team's feed, worked out once per loaded team and price set.
     let feedMemo = { revision: null, batch: null, rows: [] };
     // What the feed's hire rows are priced with (withHireRows).
-    const hirePrices = () => JSON.stringify([rerollPrices(rerollsDone()), scoutsLeft().left]);
+    const hirePrices = () => JSON.stringify([rerollPrices(rerollsDone()), scoutsLeft().left, planText(planNow())]);
     function feedRows() {
       if (!host.team || !host.market?.ppValue || host.taken.size) return [];
       const waits = awaitingPlan(), pricer = waits ? cardPricer : prepareCardPricing(), load = loadKey();
@@ -1120,7 +1336,7 @@ const EmployeeSummary = (() => {
         if (feedMemo.key) pricer?.cancel(feedMemo.key);
         const key = jobs.length ? JSON.stringify(['feed', jobs]) : null;
         const batch = planning ? { status: 'pending' } : key ? pricer.request(key, jobs, host.rank('feed')) : { status: 'fallback', reason: 'No trainings available.' };
-        feedMemo = { revision, base: load, batch, rows, jobs, key, published: false, carried, prices: hirePrices() };
+        feedMemo = { revision, base: load, batch, rows, jobs, key, published: false, carried, prices: null };
       }
       const { batch, jobs } = feedMemo;
       if (batch.status === 'done' && !feedMemo.published) {
@@ -1138,13 +1354,15 @@ const EmployeeSummary = (() => {
           const failed = r.kind === 'train' && batch.result.groups[jobs.findIndex(j => j.subjectId === r.emp._id)];
           return { ...r, basis: failed ? `Values assume nobody moves. ${failed.reason}` : 'current-company hire estimate' };
         });
-        feedMemo.rows = withHireRows(feedMemo.rows, energyValue().value);
         feedMemo.published = true;
       }
       // Hire rows follow today's reroll prices, which rerolls done today
-      // raise, and today's scouts, with or without trainings to price.
-      const prices = hirePrices();
-      if (feedMemo.prices !== prices) {
+      // raise, today's scouts and the plan's moves, with or without trainings
+      // to price. Valuing them takes about a second, so they wait for the
+      // plan and the trainings rather than being worked out twice.
+      const prices = batch.status === 'pending' ? null : hirePrices();
+      if (prices !== null && feedMemo.prices !== prices) {
+        // A hire's trainings count above what the energy earns otherwise.
         feedMemo.rows = withHireRows(feedMemo.rows, energyValue().value);
         feedMemo.prices = prices;
       }
@@ -1370,14 +1588,17 @@ const EmployeeSummary = (() => {
     // and the like; Production moves Rival and Mentor; a higher wage makes an
     // Envious coworker unhappier. { value, notes, parts }: the notes as text,
     // parts each trait moved, { key, text, value }.
-    function newcomerImpact(entry, newcomer, without = null) {
-      const { value, notes } = keepSession().impact(entry.company._id, newcomer, without?._id);
+    // `session`: the team it is about, today's unless given.
+    function newcomerImpact(entry, newcomer, without = null, session = keepSession()) {
+      const { value, notes } = session.impact(entry.company._id, newcomer, without?._id);
       const parts = notes.map(n => ({ key: `${n.id}|${n.trait}`, text: `${n.name}'s ${traitName(n.trait)}`, value: n.value }));
       return { value, notes: parts.map(x => x.text), parts };
     }
+    // The same for a hire into a slot of `entry`, beside the coworkers the plan leaves there.
+    const hireImpact = (entry, newcomer) => newcomerImpact(entry, newcomer, takersOf(entry).at(-1), hireSession(entry));
 
-    // Candidate `c` hired into `entry`, with all its employees but `without`
-    // (a swap's), if given: candidateValue's, with what they do to their
+    // Candidate `c` hired into `entry`, with all the employees the plan
+    // leaves there but `without` (a swap's), if given: candidateValue's, with what they do to their
     // coworkers (`coworkers`) and `total`, the two together. Null while they
     // can't be priced.
     function priceCandidate(c, entry, alt, without = null) {
@@ -1392,33 +1613,45 @@ const EmployeeSummary = (() => {
       // candidateValue in the company as they'd see it (with `place`).
       // Potential and trait left out count as the rarity's average; Specialist
       // without its good takes the company's, Diamond without its stat each one.
-      const v = keepSession().candidate(entry.company._id, newcomer, { age, gender: c.gender, wagePP: wage == null ? undefined : wage / host.market.ppValue, expectation,
+      const session = hireSession(entry);
+      const v = session.candidate(entry.company._id, newcomer, { age, gender: c.gender, wagePP: wage == null ? undefined : wage / host.market.ppValue, expectation,
         production, responsibility, luck, potential: numOrNull(c.potential) ?? undefined, trait: c.trait || undefined,
         traitArg: c.trait && c.traitArg ? c.traitArg : undefined, rarity: c.rarity }, alt, without?._id);
-      const cw = newcomerImpact(entry, newcomer, without);
+      const cw = newcomerImpact(entry, newcomer, without, session);
       return { ...v, coworkers: cw, total: v.value + cw.value };
     }
 
-    // Every company with a free Break Room slot: { entry, value, rate, fresh,
-    // run }, value what filling it is worth, Recruit and rerolls until a hand
-    // clears the bar, after their energy (null for a disabled company, and
-    // one the plan disables, where nobody works), rate what a slot there earns a day rerolling to the bar
-    // (handRun's). While a scout is left today, the next Recruit is scouted
+    // Every company with a free Break Room slot, now or once the plan is
+    // carried out: { entry, value, rate, fresh, run, room (whether one is
+    // free then) }, value what filling it is worth, Recruit and rerolls until a hand
+    // clears the bar, after their energy (null where nobody works once the
+    // plan is carried out, and where it fills the slot itself), rate what a slot there earns a day rerolling to the bar
+    // (handRun's). `takers`: whom the plan moves into its last free slots;
+    // the figures are then those of a hire instead of the last of them
+    // (`without`), worked out only when no other slot is left. `once`: what the plan does first (onceOf). While a scout is left today, the next Recruit is scouted
     // wherever it is made: value counts it, and `scout` is what it adds.
-    // Best first; once per team, prices, day, value of energy, reroll prices
+    // Best first; once per team, prices, day, plan, value of energy, reroll prices
     // and scouts left.
     let placesMemo = { key: null, list: [] };
+    // Whether the plan takes away the free slot a place (hirePlaces') has now.
+    const noRoomLater = p => !!p.takers?.length || closes(p.entry.company._id);
     function hirePlaces() {
       if (!host.team || !keepSession()) return [];
       const alt = energyValue().value, scouted = scoutsLeft().left > 0;
-      const key = JSON.stringify([keepSessionMemo.key, alt, rerollPrices(rerollsDone()), scouted, planCompanies().disabled]);
+      const key = JSON.stringify([keepSessionMemo.key, alt, rerollPrices(rerollsDone()), scouted, planText(planNow())]);
       if (placesMemo.key === key) return placesMemo.list;
-      const list = host.team.companies.filter(x => !x.rosterMissing && x.employees.length < headcountCap(x.company)).map(entry => {
-        let fresh = null, run = null;
-        const off = !!entry.company.disabledAt || closes(entry.company._id);
-        try { ({ fresh, run } = handRun(entry.company._id, alt, scouted && !off)); } catch { /* left unvalued */ }
-        return { entry, fresh, run, scout: run?.scout ?? null, rate: fresh?.rate ?? 0, value: run && !off ? run.gross - run.energy : null };
-      }).sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity));
+      const list = host.team.companies.filter(x => !x.rosterMissing && (hasRoom(x) || roomPlanned(x))).map(entry => {
+        const room = roomPlanned(entry), takers = takersOf(entry);
+        return { entry, fresh: null, run: null, scout: null, rate: 0, value: null, takers, without: takers.at(-1) ?? null, once: room ? onceOf(entry) : null, room };
+      });
+      const work = p => {
+        try { Object.assign(p, handRun(p.entry.company._id, alt, scouted && p.room, p.without)); } catch { return; /* left unvalued */ }
+        Object.assign(p, { scout: p.run.scout ?? null, rate: p.fresh.rate, value: p.room ? p.run.gross - p.run.energy : null });
+      };
+      for (const p of list) if (!p.takers.length) work(p);
+      // A slot the plan fills is only judged when it leaves no other.
+      if (list.every(p => p.value == null)) for (const p of list) if (p.takers.length) work(p);
+      list.sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity));
       placesMemo = { key, list };
       return list;
     }
@@ -1435,21 +1668,26 @@ const EmployeeSummary = (() => {
     // 'move' or 'swap'), entry, emp (a swap's), v (priceCandidate's), swap
     // (a swap's loss, PP, 0 or less), s }], best first.
     // `keep`: the keep rows, whose fresh sets give a full company's slot
-    // rate; read only when there are swaps. Someone whose row counts them in
-    // another company, by a plan, is not swapped: it has no rate for theirs.
+    // rate; read only when there are swaps. Someone the plan moves, or whose
+    // row counts them in another company, is not swapped, nor anyone into a
+    // slot the plan leaves nobody to fill.
+    // `once`: what the plan does first at that place (onceOf), and
+    // `trade`: whom it moves from there into `entry`, so that the hire and
+    // they swap places.
     function placements(c, entry, alt, places, sides = NO_SIDES, keep = null) {
       const days = EC.workingDays({ age: numOrNull(c.age) });
       const home = places.find(p => p.entry === entry);
       const out = [];
       for (const p of places) {
-        if (p.value == null && (p.entry !== entry || closes(entry.company._id) && places.some(q => q.value != null))) continue;
-        const v = priceCandidate(c, p.entry, alt);
-        if (v) out.push({ kind: p.entry === entry ? 'here' : 'move', entry: p.entry, v, swap: 0, s: v.total - p.rate * days });
+        if (p.value == null && (p.entry !== entry || noRoomLater(p) && places.some(q => q.value != null))) continue;
+        const v = priceCandidate(c, p.entry, alt, p.without);
+        if (v) out.push({ kind: p.entry === entry ? 'here' : 'move', entry: p.entry, v, swap: 0, s: v.total - p.rate * days,
+          once: p.once ?? null, trade: p.once?.leaves.find(x => x.to === entry.company._id)?.emp ?? null });
       }
-      if (home && sides.map.size) {
+      if (home && !noRoomLater(home) && sides.map.size) {
         for (const r of keep ?? keepRows()) {
           const side = sides.map.get(r.emp._id);
-          if (!side || r.place !== r.entry.company._id || r.once) continue;
+          if (!side || r.place !== r.entry.company._id || r.once || moveBy(r.emp._id)) continue;
           const v = priceCandidate(c, r.entry, alt, r.emp);
           if (!v) continue;
           const rate = r.fresh.rate;
@@ -1474,21 +1712,94 @@ const EmployeeSummary = (() => {
     //           (fresh.bar's) and the reroll prices; reachable: a bar exists
     //   rank(s) where a surplus sits among new hands' best candidates, 0 to 1
     //   take    'reroll' (n rerolls to the bar, about), 'empty' (nobody
-    //           earns their keep) or 'hire' (best)
+    //           earns their keep), 'hire' (best) or 'noslot' (the plan
+    //           leaves no slot to hire into: `ready` are judged as if hired
+    //           in `entry` all the same)
     // `fresh` is null while nothing can be judged.
     function handVerdict(cands, entry, { alt = energyValue().value, places = hirePlaces(), sides = NO_SIDES, options = null, management = 0 } = {}) {
+      if (!entry.rosterMissing && isOff(entry.company._id)) return benchVerdict(cands, entry, { management });
       const opts = options || cands.map(c => candMissing(c).length ? [] : placements(c, entry, alt, places, sides));
       const ready = opts.map((list, i) => list.length && { p: list[0], here: list.find(x => x.kind === 'here'), i, s: list[0].s }).filter(Boolean);
       const ref = places.find(p => p.value != null) || places.find(p => p.entry === entry);
       if (!ready.length || !ref) return { ready, best: null, fresh: null, run: null, prices: null, reachable: false, take: null };
       const company = ref.entry.company._id;
-      const fresh = management > 0 ? keepSession().freshSet(company, { alt, rate: 'reroll', management })
-        : ref.fresh || keepSession().freshSet(company, { alt, rate: 'reroll' });
+      const without = ref.without?._id;
+      const fresh = management > 0 ? hireSession(ref.entry).freshSet(company, { alt, rate: 'reroll', management, without })
+        : ref.fresh || hireSession(ref.entry).freshSet(company, { alt, rate: 'reroll', without });
       const prices = rerollPrices(rerollsDone()), run = fresh.bar(prices);
       const reachable = Number.isFinite(run.rerolls);
       const best = ready.reduce((a, x) => x.s > a.s ? x : a);
-      const take = best.s < run.bar && reachable ? 'reroll' : best.p.v.total < 0 ? 'empty' : 'hire';
+      const take = ref.value == null && noRoomLater(ref) ? 'noslot' : best.s < run.bar && reachable ? 'reroll' : best.p.v.total < 0 ? 'empty' : 'hire';
       return { ready, best, fresh, run, prices, reachable, take, n: Math.max(1, Math.round(run.rerolls)), rank: s => 1 - fresh.beat(s) };
+    }
+
+    // --- A hand dealt on the bench ---
+    // New hands of one company at a time (benchPlan, dealtNewcomers), once
+    // per team, prices, day and planner inputs: a candidate at a time, each
+    // in its own task, so the page or worker goes on meanwhile. They don't
+    // depend on the hand dealt, so every hand there is judged against them.
+    // host.onHands() hears when they are in.
+    let benchMemo = { key: null };
+    function benchJob(entry) {
+      const key = JSON.stringify([loadKey(), entry.company._id]);
+      if (benchMemo.key === key) return benchMemo;
+      benchMemo.stop?.();
+      const { team, market } = host, settings = plannerSettings();
+      const job = { key, bench: benchPlan(team, market, settings), cands: new Map(), values: [], done: false, waiters: [], stop: null };
+      benchMemo = job;
+      const finish = () => { job.done = true; for (const w of job.waiters.splice(0)) w(); host.onHands?.(); };
+      if (!job.bench) { job.done = true; return job; }
+      const dealt = dealtNewcomers(team, entry, market.ppValue, { now: job.bench.now });
+      // Kept from an earlier load today: done at once, before anyone waits.
+      const shelf = host.benchKept || null, sign = shelf && benchSign(team, entry, settings, job.bench.now);
+      const saved = sign && shelf.get(sign, dealt.length);
+      if (saved) { job.values = saved; job.done = true; return job; }
+      let timer = null;
+      const step = () => {
+        job.values.push(benchValueOf(judgeNewcomer(job.bench, team, market, settings, entry, dealt[job.values.length].rec)));
+        if (job.values.length < dealt.length) timer = setTimeout(step, 0);
+        // Some that could not be judged are not kept: the next load tries again.
+        else { if (shelf && job.values.every(Boolean)) shelf.set(sign, job.values); finish(); }
+      };
+      job.stop = () => clearTimeout(timer);
+      timer = setTimeout(step, 0);
+      return job;
+    }
+    // Resolves once the new hands of a hand on the bench in `entry` are judged.
+    const benchReady = entry => { const job = benchJob(entry); return job.done ? Promise.resolve() : new Promise(resolve => job.waiters.push(resolve)); };
+    // handVerdict's for a hand in a company nobody works in once the plan
+    // is carried out: each candidate by what the plan makes of them
+    // (judgeNewcomer), against new hands judged the same way (benchHands,
+    // at `management` levels more). Each ready candidate's place `p` is
+    // { kind: 'bench', entry (the company the plan puts them in), emp
+    // (whom it moves onto the bench for them, or null), full (that company has
+    // no slot today: others must move first), v: { total } }.
+    // `pending` while the new hands are still being judged: the candidates
+    // are in, the bar and the take aren't. `days`: the plan's horizon.
+    function benchVerdict(cands, entry, { management = 0 } = {}) {
+      const job = benchJob(entry);
+      const none = { ready: [], best: null, fresh: null, run: null, prices: null, reachable: false, take: null, bench: true, pending: false };
+      if (!job.bench) return none;
+      const { team, market } = host;
+      const ready = cands.flatMap((c, i) => {
+        if (candMissing(c).length) return [];
+        const k = cardKey(c);
+        if (!job.cands.has(k)) job.cands.set(k, judgeNewcomer(job.bench, team, market, plannerSettings(), entry, newcomerRecord(c, entry, `hand:${i}`, market.ppValue, job.bench.now)));
+        const v = job.cands.get(k);
+        if (!v) return [];
+        const to = team.companies.find(x => x.company._id === v.to) || entry;
+        const p = { kind: 'bench', entry: to, emp: v.swap ? findEmployee(v.swap)?.emp ?? null : null, v: { total: v.value }, swap: 0, s: v.value, once: null, trade: null,
+          full: to !== entry && !v.swap && to.employees.filter(e => !e.leftAt).length >= headcountCap(to.company) };
+        return [{ i, s: v.value, here: null, p }];
+      });
+      if (!ready.length) return { ...none, pending: !job.done };
+      const best = ready.reduce((a, x) => x.s > a.s ? x : a);
+      if (!job.done) return { ...none, ready, best, pending: true, days: job.bench.days };
+      const fresh = benchHands(job.values, { management: (team.management || 0) + management });
+      const prices = rerollPrices(rerollsDone()), run = fresh.bar(prices), reachable = Number.isFinite(run.rerolls);
+      const short = reachable && best.s < run.bar;
+      const take = short ? 'reroll' : best.s > 0 ? 'hire' : 'empty';
+      return { ready, best, fresh, run, prices, reachable, take, n: Math.max(1, Math.round(run.rerolls)), rank: x => benchRank(fresh, x), bench: true, pending: false, days: job.bench.days };
     }
 
     // --- What Next actions lists ---
@@ -1553,7 +1864,7 @@ const EmployeeSummary = (() => {
     // Nor is replacing someone marked Fire when their replacement would lose
     // money too: firing them (fire) costs no energy, and the slot stays empty.
     // Nor is training someone the plan leaves in a disabled company, or
-    // hiring in one it disables, or firing or replacing anyone it leaves in
+    // hiring in one it disables or into a slot it fills, or firing or replacing anyone it leaves in
     // one: the energy goes to people who will work. Someone who works only
     // once the plan is carried out can't be acted on before.
     function energyActions() {
@@ -1565,7 +1876,7 @@ const EmployeeSummary = (() => {
         .map(r => ({ kind: 'replace', value: (r.gain + r.run.energy) / r.run.hands, total: r.gain + r.run.energy, energy: 10 * r.run.today,
           emp: r.emp, entry: r.entry, keep: r, ready: true }));
       const seen = new Set();
-      const feed = feedRows().filter(r => r.kind !== 'hire' || !closes(r.entry.company._id));
+      const feed = feedRows().filter(r => r.kind !== 'hire' || roomPlanned(r.entry));
       const losing = feed.filter(r => r.kind === 'hire' && !(r.net > 0));
       const ready = [...feed.filter(r => r.ready && !(r.kind === 'train' && (handRarity(r.emp) || benched(r.emp._id))) && !losing.includes(r)), ...replace]
         .sort((a, b) => b.value - a.value)
@@ -1650,7 +1961,7 @@ const EmployeeSummary = (() => {
       };
       const detail = r => r.kind === 'train' ? `${plural(r.left, 'training')} left`
         : r.kind === 'replace' ? keepWhy(r.keep)
-        : `${r.entry.employees.length} of ${r.cap} slots used · ${runText(r.run)}`;
+        : `${r.staff} of ${r.cap} slots used${r.once ? ` ${onceText(r.once)}` : ''} · ${runText(r.run)}`;
       const at = entry => ({ companyId: entry.company._id, company: companyName(entry.company), itemCode: entry.company.itemCode });
       const who = emp => {
         const away = EC.awayOf(emp);
@@ -1727,7 +2038,7 @@ const EmployeeSummary = (() => {
       productFor, companyNumber, companyName, actionEmployees, allEmployees, findEmployee,
       keepSessionOf, plannerSettings, keepSession, modelOf, prepareCardPricing, pricingJob, plannedTool, plannedTools, plannedMove, benched, benchedWhy, isOff, opens, closes, planTeam, countedAt, countedNames, awaitingPlan, sessionFor, toolboxValue, loadKey, actsHere, waitingHands,
       handRows, withQuotes, careerArrangement, careerInputs, handCareer, feedRows, energyValue, dailyActions, energyCurve, selfWorkValue, overflowWork, keepRows,
-      scoutsLeft, handRun, rerollPrices, rerollsDone, newcomerImpact, priceCandidate, hirePlaces, placements, handVerdict,
+      scoutsLeft, handRun, rerollPrices, rerollsDone, newcomerImpact, hireImpact, plannedStaff, roomPlanned, onceOf, onceText, priceCandidate, hirePlaces, placements, handVerdict, benchVerdict, benchReady,
       mismatchOf, fitFor, energyNow, energyFull, minutesTo10, energyActions, trainTagged, idleCompanies, refining, teamTotals, summary,
       // The card pricer and the revision it prices, once something has asked for values.
       get pricer() { return cardPricer; },
@@ -1739,6 +2050,8 @@ const EmployeeSummary = (() => {
       get keepSessionKey() { return keepSessionMemo.key; },
       // The plan the values count as done, as text; null when none.
       get planKey() { return planKey(); },
+      // Any finished plan's companies and moves, as text, which a hire's values go by; null without one.
+      get hireKey() { return planText(planNow()); },
       get keepKey() { return keepMemo.key; },
       get placesKey() { return placesMemo.key; },
       // Why an employee has no keep verdict, by id.
@@ -1763,8 +2076,8 @@ const EmployeeSummary = (() => {
     };
   }
 
-  return { create, marketOf, handRarity, handKinds, heldOf, slotCard, pendingHand, liveHand, cardTitle, handPick, handFigures, careerPlans, careerArms: armsOf, stayingFigures, contractMove, decisive, CAREER_SEED, CAREER_AUTO, RARITY_NAME, words, traitName, todayUtc, objectId, companyIdle, employeeProfit, canAct, trainedToday, headcountCap, doneToday,
-    untilReset, plural, fmtPP, signedPP, gainLabel, NEW_HIRE_HAPPINESS, respHappiness, candResponsibility, numOrNull, hourlyWage, RARITIES, tierOf, maxStat, candMissing, candFormOf, NO_SIDES, countedText, keepVerdict, harmText, fireWhy, fireOnly, odds, rankText, keepWhy, overDays, runText, affordable, nextPrice, feedCosts, withTool, cardKey };
+  return { create, companyOff, marketOf, handRarity, handKinds, heldOf, slotCard, pendingHand, liveHand, cardTitle, handPick, handFigures, careerPlans, careerArms: armsOf, stayingFigures, contractMove, decisive, CAREER_SEED, CAREER_AUTO, RARITY_NAME, words, traitName, todayUtc, objectId, companyIdle, employeeProfit, canAct, trainedToday, headcountCap, doneToday,
+    untilReset, plural, fmtPP, signedPP, gainLabel, NEW_HIRE_HAPPINESS, respHappiness, candResponsibility, numOrNull, hourlyWage, RARITIES, tierOf, maxStat, candMissing, candFormOf, newcomerRecord, benchPlan, judgeNewcomer, dealtNewcomers, benchHands, benchRank, benchHand, benchSign, benchShelf, BENCH_DEALT, NO_SIDES, countedText, keepVerdict, harmText, fireWhy, fireOnly, odds, rankText, keepWhy, overDays, runText, affordable, nextPrice, feedCosts, withTool, cardKey };
 })();
 
 if (typeof module !== 'undefined') module.exports = EmployeeSummary;
