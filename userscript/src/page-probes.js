@@ -88,8 +88,16 @@ const PageProbes = (() => {
   // the player's bars showing what they have now.
   function barOf(fill) {
     try {
+      // React may leave the DOM pointer on the previous render. Choose
+      // the committed tree before reading the bar's value and refill.
+      let start = fiberOf(fill);
+      if (start?.alternate) {
+        let root = start;
+        while (root.return) root = root.return;
+        if (root.stateNode?.current === root.alternate) start = start.alternate;
+      }
       let bar = null;
-      for (let fiber = fiberOf(fill), up = 0; fiber && up < BAR_CLIMB; up++, fiber = fiber.return) {
+      for (let fiber = start, up = 0; fiber && up < BAR_CLIMB; up++, fiber = fiber.return) {
         const props = fiber.memoizedProps;
         if (!props || typeof props !== 'object') continue;
         if (!bar) {
@@ -97,7 +105,15 @@ const PageProbes = (() => {
         } else if (typeof props.skill === 'string') {
           // The same component can show a skill's size instead of what is left of it.
           if (props.displayKey && props.displayKey !== 'currentBarValue') return null;
-          return { skill: String(props.skill), value: Number(bar.value ?? 0), max: Number(bar.max), regen: Number(bar.regenCount), reverse: bar.reverse === true };
+          const max = Number(bar.max);
+          let value = Number(bar.value ?? 0);
+          // The inline transform is the game's latest target, unaffected
+          // by CSS transitions. Ignore the tiny rounding of its fraction.
+          const scale = /^scaleX\(([0-9.e+-]+)\)$/.exec(fill.style.transform);
+          if (scale && Math.abs(Number(scale[1]) * max - value) > 0.001)
+            value = Math.round(Number(scale[1]) * max * 1000) / 1000;
+          return { skill: String(props.skill), value, max, regen: Number(bar.regenCount),
+            minimum: num(bar.minimumUsabilityValue), reverse: bar.reverse === true };
         }
       }
     } catch { /* not readable: no bar */ }
@@ -194,6 +210,33 @@ const PageProbes = (() => {
         if (item) tiles.push({ at, ...item });
       });
       return tiles;
+    },
+
+    // A ranking row has one avatar and one name for the same fighter.
+    fighters(els) {
+      const out = [];
+      els.forEach((el, at) => {
+        const fighter = above(el, UP, p => Number.isFinite(p.rank) && typeof p.userId === 'string'
+          ? { id: p.userId, rank: p.rank } : null);
+        if (fighter) out.push({ at, ...fighter });
+      });
+      return out;
+    },
+
+    // Battle cards can have disabled links. The score bar and flags still
+    // sit beneath the component that received the two sides.
+    battleSides(els) {
+      const out = [];
+      els.forEach((el, at) => {
+        const row = above(el, UP, p => {
+          const b = p.battle;
+          if (typeof b?._id !== 'string' || typeof b.attacker?.country !== 'string' ||
+              typeof b.defender?.country !== 'string') return null;
+          return { at, id: b._id, attacker: b.attacker.country, defender: b.defender.country };
+        });
+        if (row) out.push(row);
+      });
+      return out;
     },
 
     /** The player's bars among bar fills: [{ at, skill, value, max, regen, reverse }]. */

@@ -55,6 +55,22 @@ const FightingView = (() => {
     .fv-chip:hover { color: var(--text); }
     .fv-chip[aria-pressed="true"] { ${GameLook.key} color: var(--text); }
     .fv-from { margin-top: 6px; font-size: .75rem; color: var(--faint); }
+    .fv-plan, .fv-line { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; }
+    .fv-plan { justify-content:space-between; font-size:.8rem; }
+    .fv-plan input { font-size:16px; user-select:text; width:64px; padding:5px; background:var(--field); color:var(--text); border:1px solid var(--line); }
+    .fv-line { border-top:1px solid var(--line); padding-top:7px; font-size:.84rem; }
+    .fv-line > span:first-of-type { flex:1; min-width:110px; overflow-wrap:anywhere; }
+    .fv-line small { display:block; color:var(--muted); line-height:1.45; }
+    .fv-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(46px,1fr)); gap:9px 6px; margin:10px 0 6px; }
+    .fv-tile { position:relative; aspect-ratio:.86; padding:0; border:0; border-radius:6px; background:linear-gradient(145deg,#172127,var(--tone)); box-shadow:0 1px 3px #000; }
+    .fv-tile[aria-expanded=true] { outline:2px solid currentColor; }
+    .fv-tile img { position:absolute; inset:1% 4% auto; width:92%; height:76%; object-fit:contain; filter:drop-shadow(0 2px 1px #0009); }
+    .fv-tile b { position:absolute; bottom:0; left:0; width:100%; background:var(--tone); border-radius:0 0 6px 6px; font-size:11px; line-height:15px; text-align:center; ${GameLook.stroke} }
+    .fv-tile i { position:absolute; top:-3px; right:-2px; padding:0 3px; border-radius:5px; font:700 11px/15px system-ui; color:white; background:var(--page); border:1px solid var(--muted); }
+    .fv-progress,.fv-folds { display:flex; align-items:center; justify-content:space-between; gap:4px; font-size:12px; margin-top:5px; flex-wrap:wrap; }
+    .fv-progress span { color:var(--go); }
+    .fv-fold { padding:5px 0; color:var(--text); border:none; background:none; }
+    [data-reference] .sec-head { justify-content:space-between; flex-wrap:wrap; font-size:13px; }
     .fv-picks { margin-top: 4px; }
     .fv-pick { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; align-items: center; width: 100%; padding: 8px 0 7px; border: 0;
       border-top: 1px solid var(--line); background: none; text-align: left; font-variant-numeric: tabular-nums; }
@@ -190,6 +206,15 @@ const FightingView = (() => {
 
   // --- Drawing ---
 
+  function dailyFigures(f) {
+    const cost = f.dailyFightingCost, net = f.dailyBalance;
+    return [
+      cost != null && net != null ? tag('Income ' + coins(cost + net) + '/day') : '',
+      cost != null ? tag('Fighting ' + coins(cost) + '/day') : '',
+      net != null ? tag('Net ' + signed(net) + '/day', net >= 0 ? 'up' : 'down') : '',
+    ].join('');
+  }
+
   // The player's own build: its damage a day, what fighting costs and
   // leaves, and the food and pill it is valued with, each to change.
   function mineSection({ mine, options }) {
@@ -203,9 +228,8 @@ const FightingView = (() => {
         <span class="fv-slot">Pill</span>${chips('pill', options.pills, mine.pill, 'No pill')}</div>
       ${own?.set ? '' : '<div class="fv-from">Food from your inventory, pill if one is running now. Tap to change.</div>'}
       <div class="tags">${!mine.priced ? tag('Some prices unavailable', 'warn') : mine.estimated ? tag('Similar roll pricing') : ''}
-        ${f.dailyFightingCost == null ? '' : tag(`${coins(f.dailyFightingCost)} a day to fight`)}
-        ${f.costPer1000Damage == null ? '' : tag(`${coins(f.costPer1000Damage)} per 1,000 damage`)}
-        ${f.dailyBalance == null ? '' : tag(`${signed(f.dailyBalance)} a day after income`, f.dailyBalance >= 0 ? 'up' : 'down')}</div>
+        ${dailyFigures(f)}
+        ${f.costPer1000Damage == null ? '' : tag(`${coins(f.costPer1000Damage)} per 1,000 damage`)}</div>
       ${mine.issues.map(text => `<p class="note warn">${esc(text)}</p>`).join('')}
     </section>`;
   }
@@ -245,10 +269,10 @@ const FightingView = (() => {
         <span class="fv-name"><i>${open ? '▾' : '▸'}</i>${esc(p.label)}</span>
         <span class="fv-dmg">${count(f.dailyDamage)}</span>
         <span class="fv-track"><b style="width:${(f.dailyDamage / most * 100).toFixed(1)}%"></b>${mark}</span>
-        <span class="fv-sub">${tag(`${signed(left)} a day`, left >= 0 ? 'up' : 'down')}${b.buy == null ? tag('Gear to buy: a price missing', 'warn') : b.buy > 0 ? tag(`${coins(b.buy, 0)} of gear to buy`) : tag('Gear all worn')}${
+        <span class="fv-sub">${open ? dailyFigures(f) : tag(`Net ${signed(left)}/day`, left >= 0 ? 'up' : 'down')}${b.buy == null ? tag('Gear to buy: a price missing', 'warn') : b.buy > 0 ? tag(`${coins(b.buy, 0)} gear upfront`) : tag('Gear all worn')}${
           b.pilled ? tag('With pills') : ''}</span>
         ${open ? `<span class="fv-why">${esc(RULE[p.role](brief.settings))}</span>` : ''}
-      </button>${open ? wearList(b) : ''}`;
+      </button>${open ? startForm(p.role) + wearList(b) : ''}`;
     }).join('');
     return `<section class="sec">
       <div class="sec-head"><h3>Builds to fight with</h3><span class="grow"></span>${brief.searched ? tag(`${count(brief.searched.builds)} tried`) : ''}</div>
@@ -259,14 +283,175 @@ const FightingView = (() => {
     </section>`;
   }
 
+  const listKey = () => 'fighting-list:' + Player.me()?._id;
+  let days = '7', checking = null, failed = false;
+
+  function startForm(role) {
+    return `<form data-plan="${esc(role)}" class="fv-plan">
+      <label>Fight for <input type="text" inputmode="numeric" pattern="0*[1-9][0-9]*" title="Enter a whole number of days greater than zero" autocomplete="off" required value="${esc(days)}"> days</label>
+      <button class="key" type="submit">Save &amp; track</button><button type="button" class="key" data-save="${esc(role)}">Save build only</button></form>`;
+  }
+
+  const inventories = ['inventory.getById', 'inventory.getMyInventory'];
+  function withStock(plan) {
+    if (!plan) return null;
+    const source = inventories.filter(name => GameData.get(name)?.items)
+      .sort((a,b) => GameData.at(b) - GameData.at(a))[0];
+    return source ? FightingList.stock(plan, GameData.get(source).items, GameData.at(source), Player.equipped()) : plan;
+  }
+
+  // Keep the original gear and supplies independently of purchase progress.
+  // Older lists already recorded the phases for each roll.
+  const buildKey = () => 'fighting-saved:' + Player.me()._id;
+  function saveBuild(plan) {
+    const rows = plan.rows.map(({ code, role, slot, rarity, stats, phases }) =>
+      ({ code, role, slot, rarity, stats, phases }));
+    Bridge.set(buildKey(), { label: plan.label, started: plan.started, days: plan.days, rows });
+  }
+
+  let expanded = false;
+  function savedBuild(plan) {
+    let saved = Bridge.get(buildKey(), null);
+    if (!saved) {
+      if (!plan) return '';
+      saveBuild(plan);
+      saved = plan;
+    }
+    const { rows } = withStock(saved);
+    const pill = rows.find(r => r.role === 'pill');
+    const phases = pill ? ['buff', 'debuff'] : ['unpilled'];
+    const line = r => {
+      const name = r.slot ? gearName(r.slot, r) : plainName(r.code);
+      const stats = Object.entries(r.stats || {}).map(([key,v]) =>
+        esc(cap(key.replace(/([A-Z])/g, ' $1').toLowerCase())) + ' ' + esc(String(v))).join(' · ');
+      const status = r.held == null ? '' : r.equipped ? tag('Worn', 'up') :
+        r.held ? tag(count(r.held) + ' held') : tag('Missing', 'down');
+      return `<div class="fv-line"><span>${name}<small>${stats}</small></span>${status}</div>`;
+    };
+    const active = plan || saved;
+    const title = p => esc(p.label) + ' · ' + p.days + (p.days === 1 ? ' day' : ' days');
+    return `${plan ? '' : '<section class="sec" data-reference>'}
+      <div class="sec-head"><b>${title(active)}</b>
+        <button type="button" class="key" data-expand aria-expanded="${expanded}">${expanded ? 'Hide' : 'Build ▾'}</button></div>
+      ${plan && saved.started !== plan.started ? '<small>Saved separately · ' + title(saved) + '</small>' : ''}
+      ${expanded ? (pill ? line(pill) : '') + phases.map(phase =>
+        (pill ? `<h4>${PHASE[phase]}</h4>` : '') +
+        rows.filter(r => r.role !== 'pill' && r.phases?.includes(phase)).map(line).join('')
+      ).join('') + '<p class="note">Saved target rolls and supplies. Matching gear may exceed the target. Inventory labels update as the game loads your items.</p>' : ''}
+    ${plan ? '' : '</section>'}`;
+  }
+
+  let selected = -1;
+  const groups = new Set();
+  const statText = r => Object.entries(r.stats || {}).map(([key,v]) =>
+    esc(cap(key.replace(/([A-Z])/g, ' $1').toLowerCase())) + ' ' + esc(String(v))).join(' · ');
+
+  function gearGrid(plan, indices) {
+    if (!indices.length) return '';
+    return `<div class="fv-grid">${indices.map(i => {
+      const r = plan.rows[i], n = FightingList.remaining(r);
+      const name = esc([r.rarity, r.slot === 'weapon' ? r.code : r.slot].join(' '));
+      const roll = Object.values(r.stats || {}).join('·');
+      return `<button type="button" class="fv-tile" data-item="${i}" aria-expanded="${selected === i}"
+        aria-label="${name}, ${statText(r)}, ${n ? 'Buy ' + count(n) : 'Ready'}"
+        style="--tone:${GameLook.ground(r.rarity)};color:${rarityColour(r.rarity)}">
+        <img src="${esc(GameLook.gearPicture(r.slot, r.code))}" alt="">
+        <b>${esc(roll)}</b><i>${n ? '×' + count(n) : '✓'}</i></button>`;
+    }).join('')}</div>${indices.includes(selected) ? itemDetail(plan.rows[selected], selected) : ''}`;
+  }
+
+  function itemDetail(r, i) {
+    const n = FightingList.remaining(r);
+    const phases = (r.phases || []).map(p => PHASE[p]).filter(Boolean).join(' · ');
+    const held = r.held == null ? (r.worn ? '1 worn' : 'Inventory unknown') :
+      count(r.held) + ' held' + (r.equipped ? ' incl. worn' : '') + (r.afterStock ? ' + ' + count(r.afterStock) + ' new' : '');
+    return `<label class="fv-line"><input type="checkbox" data-row="${i}" ${n ? '' : 'checked'} ${!n && !r.manual ? 'disabled' : ''}>
+      <span>${r.slot ? gearName(r.slot,r) : plainName(r.code)}
+      <small>${r.slot ? 'Minimum · ' + statText(r) + '<br>' : ''}${phases ? phases + '<br>' : ''}${held} · ${count(r.target)} needed<br>
+      ${count(r.bought)} bought since start${r.perDay == null ? ' · wear unknown' : ''}</small></span>
+      ${n ? tag('Buy ' + count(n)) : tag(r.manual ? 'Covered' : 'Ready', 'up')}</label>`;
+  }
+
+  function checklist() {
+    const plan = withStock(Bridge.get(listKey(), null));
+    const saved = savedBuild(plan);
+    if (!plan) return saved;
+    const pending = [], ready = [], supplies = [];
+    let cost = 0, missing = 0;
+    plan.rows.forEach((r,i) => {
+      const n = FightingList.remaining(r);
+      if (n) {
+        missing++;
+        if (r.unitCost == null) cost = null;
+        else if (cost != null) cost += n * r.unitCost;
+      }
+      (!r.slot ? supplies : n ? pending : ready).push(i);
+    });
+    const fold = (id, text) => `<button type="button" class="fv-fold" data-fold="${id}" aria-expanded="${groups.has(id)}">${groups.has(id) ? '▾' : '▸'} ${text}</button>`;
+    const stocked = supplies.filter(i => !FightingList.remaining(plan.rows[i])).length;
+    return `<section class="sec" data-reference>
+      ${saved}
+      <div class="fv-progress">${tag((plan.rows.length - missing) + '/' + plan.rows.length + ' ready')}
+        <span>${missing ? '≈ ' + coins(cost) + ' left' : 'All covered'}</span>
+        <button class="key" data-sync aria-label="Check purchases now" ${checking ? 'disabled' : ''}>${checking ? '…' : '↻'}</button></div>
+      ${failed ? '<small class="warn">Check failed · progress saved</small>' : ''}
+      ${gearGrid(plan,pending)}
+      <div class="fv-folds">${ready.length ? fold('ready','Ready gear ' + ready.length) : ''}
+        ${supplies.length ? fold('supplies','Supplies ' + stocked + '/' + supplies.length) : ''}</div>
+      ${groups.has('ready') ? gearGrid(plan,ready) : ''}
+      ${groups.has('supplies') ? supplies.map(i => itemDetail(plan.rows[i],i)).join('') : ''}
+      ${expanded ? `<div class="fv-plan"><small>Started ${new Date(plan.started).toLocaleDateString()}${plan.checked ? ' · Checked ' + clock(plan.checked) : ''}</small><button class="key" data-stop>Stop tracking</button></div>` : ''}
+    </section>`;
+  }
+
+  let marketTimer, queuedPurchase = false;
+  function purchaseCompleted() {
+    clearTimeout(marketTimer);
+    marketTimer = setTimeout(() => sync(true), 250);
+  }
+
+  async function sync(purchase = false) {
+    if ((!visible && !purchase) || !Player.gate().ok) return;
+    if (checking) {
+      if (purchase) queuedPurchase = true;
+      return;
+    }
+    if (document.hidden && !purchase) return;
+    const key = listKey(), plan = withStock(Bridge.get(key, null));
+    if (!plan || (plan.minimumRolls && !purchase && !plan.rows.some(FightingList.remaining) && plan.checked >= plan.stockAt)) return;
+    checking = key;
+    failed = false;
+    try {
+      const updated = await FightingList.check(plan, Player.me()._id, input =>
+        trpc('transaction.getPaginatedTransactions', input, { fresh: true, retry: false }), Date.now());
+      const current = Bridge.get(key, null);
+      if (current?.started !== plan.started) return;
+      updated.rows.forEach((r,i) => { r.manual = current.rows[i].manual; });
+      Bridge.set(key, withStock(updated));
+    } catch { failed = true; }
+    finally {
+      checking = null;
+      if (queuedPurchase) {
+        queuedPurchase = false;
+        purchaseCompleted();
+      }
+      render();
+    }
+  }
+
   const href = () => `#fighting-build${Player.me()?.username ? `?u=${encodeURIComponent(Player.me().username)}` : ''}`;
 
+  let deferred = false;
   function render() {
     if (!el || !visible) return;
     const who = Player.gate();
     if (who.wait) { el.innerHTML = `<p class="note">${esc(who.wait)}</p>`; return; }
     if (!who.ok) { el.innerHTML = `<p class="note">${esc(who.message)}</p>`; return; }
     if (asked !== Player.me().username || (!whole && !busy && !error)) { load(); return; }
+    // Replacing a focused input disconnects the Android keyboard even if
+    // we immediately focus its replacement. Let the edit finish first.
+    if (el.getRootNode().activeElement?.matches('[data-plan] input')) { deferred = true; return; }
+    deferred = false;
     // The last whole brief stays until the newer search has ended; with none yet, the one being searched shows as it grows.
     const shown = whole || coming;
     const stage = busy ? STAGES.indexOf(busy.stage) : -1;
@@ -275,12 +460,20 @@ const FightingView = (() => {
     const status = busy ? `${STAGE_TEXT[busy.stage]}${busy.note ? ` · ${esc(busy.note)}` : ''}…` : error ? `<span class="warn">${esc(error)}</span>` : `Read at ${clock(whole.at)}`;
     el.innerHTML = `<div class="fv-bar"><span role="status">${status}</span>
         <button type="button" class="key" data-refresh ${busy ? 'disabled' : ''} title="Read your build and the market again">${error && !shown ? 'Try again' : '↻'}</button></div>
-      ${steps}${shown ? mineSection(shown.brief) + pickSection(shown.brief) : ''}`;
+      ${steps}${checklist()}${shown ? mineSection(shown.brief) + pickSection(shown.brief) : ''}`;
   }
 
   // The view waits for the game to load the player and the alliance to answer, and follows who they are.
-  GameData.onChange(names => { if (names.includes('user.getMe')) render(); });
+  GameData.onChange(names => { if (names.some(n => inventories.includes(n) || n === 'inventory.equippedItems' || n === 'user.getMe')) render(); });
   Player.onGate(render);
+  if (typeof PerformanceObserver !== 'undefined') {
+    const market = new PerformanceObserver(entries => {
+      if (entries.getEntries().some(entry => FightingList.marketEvent(entry.name))) purchaseCompleted();
+    });
+    market.observe({ entryTypes: ['resource'] });
+  }
+  setInterval(sync, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
 
   return {
     name: 'fighting', title: 'Fighting Build', css: CSS,
@@ -288,7 +481,80 @@ const FightingView = (() => {
     get href() { return href(); },
     mount(node) {
       el = node;
+      el.addEventListener('focusout', e => {
+        if (e.target.matches('[data-plan] input') && deferred)
+          setTimeout(() => { if (deferred) render(); }, 250);
+      });
+      for (const event of ['keydown', 'keypress', 'keyup']) el.addEventListener(event, e => {
+        if (e.target.matches('[data-plan] input') && e.key !== 'Escape') e.stopPropagation();
+      });
+      el.addEventListener('input', e => {
+        if (e.target.closest('[data-plan]')) days = e.target.value;
+      });
+      el.addEventListener('submit', e => {
+        e.preventDefault();
+        const field = e.target.querySelector('input');
+        days = field.value;
+        field.blur();
+        const pick = (whole || coming)?.brief.picks.find(p => p.role === e.target.dataset.plan);
+        if (!pick?.build || !Player.gate().ok || !Number.isSafeInteger(Number(days)) || Number(days) < 1) return;
+        if ((Bridge.get(listKey(), null) || Bridge.get(buildKey(), null)) &&
+            !confirm('Replace your saved build and start a new shopping list? Existing purchase progress will be removed.')) return;
+        const plan = FightingList.create(pick, Number(days), Date.now());
+        saveBuild(plan);
+        Bridge.set(listKey(), withStock(plan));
+        selected = -1; groups.clear();
+        expanded = false;
+        failed = false;
+        render();
+        el.querySelector('[data-reference]').scrollIntoView({ block: 'nearest' });
+      });
       el.addEventListener('click', e => {
+        const tile = e.target.closest('[data-item]');
+        const fold = e.target.closest('[data-fold]');
+        if (tile || fold) {
+          if (tile) selected = selected === +tile.dataset.item ? -1 : +tile.dataset.item;
+          else {
+            const id = fold.dataset.fold;
+            if (groups.has(id)) groups.delete(id); else groups.add(id);
+            selected = -1;
+          }
+          render();
+          return;
+        }
+        if (e.target.closest('[data-expand]')) {
+          expanded = !expanded;
+          render();
+          return;
+        }
+        const save = e.target.closest('[data-save]');
+        if (save) {
+          const field = save.form.querySelector('input');
+          if (!field.reportValidity() || !Number.isSafeInteger(Number(field.value))) return;
+          const pick = (whole || coming)?.brief.picks.find(p => p.role === save.dataset.save);
+          if (!pick?.build || !Player.gate().ok) return;
+          if (Bridge.get(buildKey(), null) && !confirm('Replace your saved build? Your shopping list will stay unchanged.')) return;
+          field.blur();
+          saveBuild(FightingList.create(pick, Number(field.value), Date.now()));
+          expanded = true;
+          render();
+          el.querySelector('[data-reference]')?.scrollIntoView({ block: 'start' });
+          return;
+        }
+        if (e.target.closest('[data-sync]')) { sync(); render(); return; }
+        if (e.target.closest('[data-stop]')) {
+          if (confirm('Remove this shopping list? Your saved build will stay available.')) { Bridge.set(listKey(), null); render(); }
+          return;
+        }
+        if (e.target.matches('[data-row]')) {
+          const plan = Bridge.get(listKey(), null);
+          if (!plan) return;
+          selected = -1;
+          plan.rows[e.target.dataset.row].manual = e.target.checked;
+          Bridge.set(listKey(), plan);
+          render();
+          return;
+        }
         if (e.target.closest('[data-refresh]')) { if (!busy) load(); return; }
         const pick = e.target.closest('[data-pick]');
         if (pick) { opened = opened === pick.dataset.pick ? null : pick.dataset.pick; render(); return; }
@@ -298,6 +564,7 @@ const FightingView = (() => {
     },
     shown() {
       visible = true;
+      sync();
       if (whole && !busy && Player.gate().ok && Date.now() - whole.at > STALE_MS) load();
       else render();
     },

@@ -52,5 +52,16 @@ const GameLook = (() => {
 
   const bar = (scheme) => SCHEMES[scheme].bar;
 
-  return { vars, titleFont, stroke, badge, key, keyLit, bar };
+  // What the game stands a piece of gear on, by its rarity.
+  const GROUNDS = { common: '#44555a', uncommon: '#276144', rare: '#254e92', epic: '#583582', legendary: '#89622a', mythic: '#943437' };
+  const ground = (rarity) => GROUNDS[rarity] || GROUNDS.common;
+  const WEAPONS = ['knife', 'gun', 'rifle', 'sniper', 'tank', 'jet'];
+  /** The address of a piece of gear's picture, among the extension's own files. */
+  function gearPicture(slot, code) {
+    const file = `gear/${slot !== 'weapon' ? slot : WEAPONS.includes(code) ? code : 'gun'}.png`;
+    return (globalThis.browser || globalThis.chrome)?.runtime?.getURL(file) ?? file;
+  }
+
+  return { vars, titleFont, stroke, badge, key, keyLit, bar, ground, gearPicture };
 })();
+if (typeof module !== 'undefined' && module.exports) module.exports = GameLook;

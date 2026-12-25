@@ -12,8 +12,6 @@
  */
 const LootView = (() => {
   const LM = LootMarket;
-  const STAT_LABEL = { attack: 'Attack', criticalChance: 'Critical chance', criticalDamages: 'Critical damage',
-                       armor: 'Armor', dodge: 'Dodge', precision: 'Precision' };
   const CSS = `
     .lt-bar { display: flex; align-items: center; gap: 8px; padding: 0 4px; font-size: .75rem; color: var(--muted); }
     .lt-bar button { margin-left: auto; padding: 0 8px; }
@@ -47,13 +45,15 @@ const LootView = (() => {
     .rar-pace b { display: block; height: 100%; border-radius: 99px; background: ${GameLook.bar('gray')}; }
     .rar-pct { text-align: right; color: var(--muted); }
     .rar-row.win .rar-pct { color: var(--go); }
-    .items { margin: 9px 0 0; padding: 0; list-style: none; }
-    .items li { display: grid; grid-template-columns: 1fr auto 78px 72px; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--line);
-      font-variant-numeric: tabular-nums; }
-    .it-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; ${GameLook.stroke} }
-    .it-roll { font-size: .75rem; color: var(--muted); white-space: nowrap; }
-    .it-val { text-align: right; white-space: nowrap; }
-    .it-val small { color: var(--muted); font-size: .75rem; }
+    .view:has(.lt-bar) { container: loot / inline-size; }
+    @container loot (max-width: 340px) {
+      .sec-head { flex-wrap: wrap; gap: 4px 7px; }
+      .sec-head .grow:has(+ .verb + .what) { flex-basis: 100%; height: 0; }
+      .rar { grid-template-columns: auto minmax(20px, 1fr) 44px auto; column-gap: 5px; }
+      .rar-head span { white-space: normal; }
+      .rar-pct { font-size: .75rem; }
+      .tags .tag { max-width: 100%; white-space: normal; }
+    }
     .load { padding: 10px 4px; font-size: .75rem; color: var(--muted); }
     .load i { display: block; height: 6px; margin-bottom: 8px; border-radius: 99px; background: rgb(0 0 0 / .5); overflow: hidden; }
     .load b { display: block; width: 35%; height: 100%; border-radius: 99px; background: ${GameLook.bar('green')}; animation: lt-slide 1.1s ease-in-out infinite alternate; }
@@ -196,30 +196,18 @@ const LootView = (() => {
     </section>`;
   }
 
-  // The items held and not worn: each one to sell or to dismantle, the ones
-  // to sell first.
+  // Individual recommendations stay on the inventory tiles.
   function gearSection(f, own) {
     if (!own) return '<p class="note">Your scraps, cases and items show here once the game has loaded your inventory.</p>';
     const rows = own.gear.map(record => LM.held(market, f, record)).filter(Boolean);
     if (!rows.length) return '';
-    const rank = (r) => r.sell ? 0 : r.worn ? 2 : 1, tier = (r) => market.gear.indexOf(r.gear);
-    rows.sort((a, b) => rank(a) - rank(b) || (a.sell ? b.price - a.price : tier(b) - tier(a)));
     const sells = rows.filter(r => r.sell), scrapped = rows.filter(r => !r.sell && !r.worn);
-    const line = (r) => {
-      const roll = r.roll.join(' / '), stats = r.roll.map((v, i) => `${STAT_LABEL[r.item.stats[i].key] || cap(r.item.stats[i].key)} ${v}`).join(', ');
-      const title = r.worn ? `${stats}: worn, so no price (sales are read at full condition)`
-        : r.price == null ? `${stats}: no recent sales`
-        : `${stats}: sells for ${money(r.price)}, worth selling from ${money(r.line)}`;
-      return `<li title="${escapeHtml(title)}"><span class="it-name" style="color:${rarityColour(r.gear.rarity)}">${cap(r.gear.rarity)} ${itemName(r.item)}</span><span class="it-roll">${roll}</span>
-        ${r.worn ? '<span class="tag">worn</span><span class="it-val"><small>no price</small></span>'
-          : r.sell ? `${verb('Sell', true)}<span class="it-val">${money(r.price)}</span>`
-          : `${verb('Dismantle', false)}<span class="it-val">${count(r.gear.scraps)} <small>scraps</small></span>`}</li>`;
-    };
+    const worn = rows.length - sells.length - scrapped.length;
     return `<section class="sec">
       <div class="sec-head"><h3>Items</h3><span class="held">${count(rows.length)}</span></div>
       <div class="tags">${sells.length ? `<span class="tag up">Sell ${count(sells.length)} · ${sum(sells.reduce((s, r) => s + r.price, 0))}</span>` : ''}
-        ${scrapped.length ? `<span class="tag">Dismantle ${count(scrapped.length)} · ${count(scrapped.reduce((s, r) => s + r.gear.scraps, 0))} scraps</span>` : ''}</div>
-      <ul class="items">${rows.map(line).join('')}</ul>
+        ${scrapped.length ? `<span class="tag">Dismantle ${count(scrapped.length)} · ${count(scrapped.reduce((s, r) => s + r.gear.scraps, 0))} scraps</span>` : ''}
+        ${worn ? `<span class="tag">Worn ${count(worn)} · no price</span>` : ''}</div>
     </section>`;
   }
 

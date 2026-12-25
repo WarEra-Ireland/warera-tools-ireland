@@ -38,7 +38,8 @@ const BarRules = (() => {
 
   /**
    * What to do with a bar: { why, ticks, target, use }, or null for a bar
-   * that does not refill. `why` is 'debuff' while a debuff holds the bar
+   * that does not refill. A fixed returnAt deadline ('return') overrides
+   * the pill schedule for fighting bars. 'debuff' holds the bar
    * back and 'tick' otherwise; `ticks` the refills counted; `target` the
    * level to bring the bar down to; `use` how much that is, 0 when the bar
    * is low enough already. Before a tick the amount is rounded up, so that
@@ -50,19 +51,45 @@ const BarRules = (() => {
    * and `debuffEnd` (when the player's buff and debuff end, when they have
    * one).
    */
-  function plan({ skill, value, max, regen, now, tick, buffEnd, debuffEnd }) {
+  function plan({ skill, value, max, regen, now, tick, buffEnd, debuffEnd, returnAt }) {
     if (!(max > 0) || !(regen > 0) || !Number.isFinite(value)) return null;
-    const held = FIGHTING.has(skill) && debuffEnd > now && !(buffEnd > now);
-    const ticks = held ? ticksUntil(debuffEnd, nextTick(now, tick)) : 1;
+    const manual = FIGHTING.has(skill) && returnAt > now;
+    const held = manual || (FIGHTING.has(skill) && debuffEnd > now && !(buffEnd > now));
+    const ticks = held ? ticksUntil(manual ? returnAt : debuffEnd, nextTick(now, tick)) : 1;
     const target = Math.max(0, max - ticks * regen), over = Math.min(value, max) - target;
     const step = WHOLE.has(skill) ? 1 : 0.1;
     const use = over <= NOISE ? 0 : (held ? Math.floor((over + NOISE) / step) : Math.ceil((over - NOISE) / step)) * step;
-    return { why: held ? 'debuff' : 'tick', ticks, target, use: Math.round(use * 10) / 10 };
+    return { why: manual ? 'return' : held ? 'debuff' : 'tick', ticks, target, use: Math.round(use * 10) / 10 };
+  }
+
+  // Count non-dodged attacks. During a debuff the refill budget is a
+  // ceiling. Before a normal tick it is the minimum to avoid overflow.
+  function attacks(plan, value, cost) {
+    if (!plan?.use || !(cost > 0) || !Number.isFinite(cost)) return 0;
+    const available = Math.floor((value + NOISE) / cost);
+    const budget = value - plan.target;
+    const count = plan.why !== 'tick' ? Math.floor((budget + NOISE) / cost)
+      : Math.ceil((budget - NOISE) / cost);
+    return Math.max(0, Math.min(available, count));
+  }
+
+  // Hunger is a separate reminder. Only HP already on the bar funds hits.
+  function fight(plan, value, cost, meals) {
+    const hits = attacks(plan, value, cost);
+    return { ...plan, hits, meals, use: hits * cost, target: Math.max(0, value - hits * cost) };
   }
 
   /** An amount as a bar shows one: whole, or to a tenth. */
   const amount = (x) => String(Math.round(x * 10) / 10);
 
-  return { nextTick, ticksUntil, plan, amount, HOUR };
+  function nextReturn(now, clock) {
+    const [hour, minute] = clock.split(':').map(Number);
+    const date = new Date(now);
+    date.setHours(hour, minute, 0, 0);
+    if (+date <= now) date.setDate(date.getDate() + 1);
+    return +date;
+  }
+
+  return { nextReturn, nextTick, ticksUntil, plan, attacks, fight, amount, HOUR };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = BarRules;

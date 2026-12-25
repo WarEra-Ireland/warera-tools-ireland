@@ -45,6 +45,14 @@ userscript/src/hire-marks.js
 userscript/src/train-rules.js
 userscript/src/train-window.js
 userscript/src/train-marks.js
+userscript/src/fighting-list.js
 userscript/src/fighting-view.js
 userscript/src/diagnostics.js
+userscript/src/damage-rules.js
+js/battle-loot-core.js
+userscript/src/damage-outlook.js
+userscript/src/damage-view.js
+userscript/src/damage-ranges.js
+userscript/src/battle-bonus.js
+userscript/src/battle-intel.js
 userscript/src/main.js

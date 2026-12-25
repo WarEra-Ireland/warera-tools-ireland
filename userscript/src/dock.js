@@ -96,6 +96,20 @@ const Dock = (() => {
     .foot button { padding: 2px 8px; background: none; border: 1px solid transparent; border-bottom-width: 2px; border-radius: 6px; white-space: nowrap; }
     .foot button[aria-pressed="true"] { ${GameLook.key} }
     .foot span { margin-left: auto; }
+    [data-tools] { display:none; }
+    @media (max-width: ${NARROW - 1}px), (pointer: coarse) {
+      .head h2 > .flag, .foot { display:none; }
+      [data-tools] { display:flex; align-items:center; justify-content:center; gap:5px; padding:0 6px; min-height:32px; }
+      [data-tools]::after { content:'▾'; }
+      [data-tools][aria-expanded=true]::after { content:'▴'; }
+      .foot[data-open] { display:flex; flex-flow:column nowrap; align-items:stretch; position:absolute;
+        top:var(--menu-top); left:8px; width:min(216px, calc(100% - 16px)); z-index:3; padding:6px;
+        max-height:calc(100% - var(--menu-top) - 6px); overflow-y:auto; overscroll-behavior:contain;
+        border:1px solid var(--line); border-radius:8px; box-shadow:0 6px 16px #0009; }
+      .foot button { flex:none; text-align:left; font-size:.875rem; min-height:40px; }
+      .foot button[aria-pressed=true]::after { content:'✓'; float:right; color:var(--go); }
+      .foot span { margin:2px 8px; color:var(--muted); }
+    }
     .note { margin: 0; padding: 4px; font-size: .75rem; color: var(--muted); }
     .warn { color: var(--warn); }
     .sec { padding: 10px 12px; background: var(--page); border-radius: 6px; box-shadow: 0 0 0 1px var(--edge); }
@@ -132,19 +146,29 @@ const Dock = (() => {
     root.innerHTML = `<style>${CSS}${[...views.values()].map(v => v.css || '').join('')}</style>
       <button type="button" class="tab key" aria-expanded="false">${FLAG}</button>
       <aside class="drawer" aria-label="Irish tools" hidden>
-        <div class="head" title="Drag to move"><h2>${FLAG}<span></span></h2><a class="full key" target="_blank" rel="noopener">Full tool ↗</a>
+        <div class="head" title="Drag to move"><button type="button" class="key" data-tools aria-label="Switch tools" title="Switch tools" aria-expanded="false" aria-controls="tool-list">${FLAG}</button><h2>${FLAG}<span></span></h2><a class="full key" target="_blank" rel="noopener">Full tool ↗</a>
           <button type="button" class="icon key" data-back aria-label="Put back in place" title="Put back in place" hidden>↺</button>
           <button type="button" class="icon key" data-close aria-label="Close" title="Close">✕</button></div>
         <p class="note" hidden></p>
         <div class="body"></div>
-        <div class="foot">${[...views.values()].map(v => `<button type="button" data-view="${v.name}" aria-pressed="false">${v.title}</button>`).join('')}
+        <div class="foot" id="tool-list">${[...views.values()].map(v => `<button type="button" data-view="${v.name}" aria-pressed="false">${v.title}</button>`).join('')}
           <span>${SCRIPT_VERSION}</span></div>
         ${GRIPS.map(edge => `<div class="grip" data-edge="${edge}" aria-hidden="true"></div>`).join('')}
       </aside>`;
     $ = (sel) => root.querySelector(sel);
     $('[data-close]').addEventListener('click', close);
     $('.foot').addEventListener('click', e => { const name = e.target.closest('[data-view]')?.dataset.view; if (name) open(name); });
-    root.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    $('[data-tools]').addEventListener('click', () => flyout(!$('.foot').hasAttribute('data-open')));
+    document.addEventListener('pointerdown', e => {
+      if (!$('.foot').hasAttribute('data-open')) return;
+      const path = e.composedPath();
+      if (!path.includes($('.foot')) && !path.includes($('[data-tools]'))) flyout(false);
+    }, true);
+    root.addEventListener('keydown', e => {
+      if (e.key !== 'Escape') return;
+      if ($('.foot').hasAttribute('data-open')) flyout(false);
+      else close();
+    });
     keep();
     label();
     const kept = Bridge.get('tab', null);
@@ -154,7 +178,7 @@ const Dock = (() => {
     put();
     holdTab();
     holdDrawer();
-    window.addEventListener('resize', () => { put(); lay(); });
+    window.addEventListener('resize', () => { flyout(false); put(); lay(); });
     // The game draws its page after the script has started: look for a free place once it has.
     setTimeout(settle, 1500);
     setTimeout(settle, 5000);
@@ -322,7 +346,18 @@ const Dock = (() => {
 
   // --- The drawer ---
 
+  function flyout(show) {
+    const menu = $('.foot'), button = $('[data-tools]');
+    if (show === menu.hasAttribute('data-open')) return;
+    if (show) menu.style.setProperty('--menu-top', $('.head').offsetHeight + 'px');
+    menu.toggleAttribute('data-open', show);
+    button.setAttribute('aria-expanded', String(show));
+    if (show) menu.querySelector('[aria-pressed=true]')?.focus({ preventScroll: true });
+    else button.focus({ preventScroll: true });
+  }
+
   function open(name) {
+    flyout(false);
     const view = views.get(name) || views.values().next().value;
     if (current && current !== view.name) { mounted.get(current).hidden = true; views.get(current).hidden?.(); }
     if (!mounted.has(view.name)) {
@@ -352,6 +387,7 @@ const Dock = (() => {
   }
 
   function close() {
+    flyout(false);
     if ($('.drawer').hidden) return;
     $('.drawer').hidden = true;
     $('.tab').hidden = false;

@@ -74,16 +74,18 @@ const GameData = (() => {
     let body;
     try { body = JSON.parse(text); } catch { return []; }
     const entries = Array.isArray(body) ? body : [body], inputs = inputsOf(url, sent, names.length);
-    const kept = [];
+    const kept = [], answers = [];
     names.forEach((name, i) => {
       const when = wanted.get(name);
       if (when === undefined || (when && !when(inputs[i]))) return;
       const data = plain(entries[i]?.result?.data);
       if (data === undefined) return;
-      latest.set(name, { data, at: Date.now(), input: inputs[i] });
+      const answer = { data, at: Date.now(), input: inputs[i] };
+      latest.set(name, answer);
+      answers.push(answer);
       kept.push(name);
     });
-    if (kept.length) for (const fn of [...listeners]) { try { fn(kept); } catch (e) { console.error('[irish-tools]', e); } }
+    if (kept.length) for (const fn of [...listeners]) { try { fn(kept, answers); } catch (e) { console.error('[irish-tools]', e); } }
     return kept;
   }
 
@@ -146,7 +148,7 @@ const GameData = (() => {
   const at = (name) => latest.get(name)?.at ?? null;
   // The input the latest kept answer was asked with, where it could be read.
   const inputOf = (name) => latest.get(name)?.input;
-  /** Calls fn(procedures) when a wanted answer arrives; returns the way to stop. */
+  /** Calls fn(procedures, answers) in batch order, including repeated procedures; returns the way to stop. */
   function onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 
   /** Takes the answers held since listening began (listen's hold), now that the tools have said what they want. */

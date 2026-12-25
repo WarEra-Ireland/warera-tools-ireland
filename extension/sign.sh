@@ -92,7 +92,7 @@ fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
 JS
 sed -e "s#extension/dist/firefox#$build#g" -e "s#extension/build.sh firefox#extension/build.sh $target#g" extension/amo/README.md > "$work/README.md"
 source=$out/$name-source.tar.gz
-git archive --format=tar.gz --prefix="$name/" --add-file="$work/README.md" --add-file="$work/package.json" -o "$source" "$commit" wasm js userscript extension
+git archive --format=tar.gz --prefix="$name/" --add-file="$work/README.md" --add-file="$work/package.json" -o "$source" "$commit" wasm js userscript extension images
 
 # --- Built again from the package ---
 mkdir "$work/again"

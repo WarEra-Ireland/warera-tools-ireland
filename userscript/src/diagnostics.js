@@ -120,6 +120,7 @@ const DiagnosticsView = (() => {
       `Employee Training: ${TrainingView.timing()}`,
       `Fighting Build: ${FightingView.timing()}`,
       `Bars of the player's on this page: ${BarMarks.report()}`,
+      `Battle Intel: ${BattleIntel.report()}`,
       `Craft window: ${CraftWindow.report()}`,
       `Recruit window: ${CandidateCards.report()} · ${HireMarks.report()}`,
       `Train window: ${TrainWindow.report()} · ${TrainMarks.report()}`,

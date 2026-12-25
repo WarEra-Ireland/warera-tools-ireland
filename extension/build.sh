@@ -174,6 +174,9 @@ for target in "${targets[@]}"; do
   cp -- extension/src/{sites.js,background.js,frame.html,frame.js,options.html,options.js,icon.svg,icon-16.png,icon-32.png,icon-48.png,icon-128.png} "$out/"
   for f in "$out"/{sites,background,frame,options,release}.js; do node --check "$f"; done
 
+  mkdir -p "$out/gear"
+  cp images/{helmet,chest,gloves,pants,boots,knife,gun,rifle,sniper,tank,jet}.png "$out/gear/"
+
   # The manifest.
   node - "$out/manifest.json" "$target" "$version" "$worker" "$chrome_key" <<'JS'
 const fs = require('node:fs'), [file, target, version, worker, key] = process.argv.slice(2);
@@ -202,7 +205,7 @@ const manifest = target !== 'chrome' ? {
   background: { scripts: ['sites.js', 'background.js'] },
   host_permissions: [`${worker}/*`],
   content_scripts: [{ matches: game, js: ['content.js'], run_at: 'document_start' }],
-  web_accessible_resources: [{ resources: ['frame.html', 'options.html'], matches: game }],
+  web_accessible_resources: [{ resources: ['frame.html', 'options.html', 'gear/*.png'], matches: game }],
   content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'" },
   action: { default_title: 'Irish tools', default_icon: 'icon.svg', default_popup: 'options.html' },
   options_ui: { page: 'options.html' },
@@ -221,7 +224,7 @@ const manifest = target !== 'chrome' ? {
     { matches: game, js: ['page.js'], run_at: 'document_start', world: 'MAIN' },
     { matches: game, js: ['content.js'], run_at: 'document_start' },
   ],
-  web_accessible_resources: [{ resources: ['frame.html', 'options.html'], matches: game }],
+  web_accessible_resources: [{ resources: ['frame.html', 'options.html', 'gear/*.png'], matches: game }],
   content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
   action: { default_title: 'Irish tools', default_icon: { 16: 'icon-16.png', 32: 'icon-32.png' }, default_popup: 'options.html' },
   options_ui: { page: 'options.html' },

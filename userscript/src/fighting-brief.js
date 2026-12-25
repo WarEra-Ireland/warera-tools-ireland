@@ -83,7 +83,7 @@ const FightingBrief = (() => {
         .map(g => [`${g.slot}|${g.item.code}|${JSON.stringify(g.item.stats)}`, g.item.price]));
       return { role: p.role, label: p.label, explanation: null, build: {
         figures: figuresOf(result), pilled: !!result.pilled, surplus: p.surplus ?? null,
-        loadout: worn,
+        loadout: worn, usage: result.usage,
         buy: [...toBuy.values()].some(v => v == null) ? null : [...toBuy.values()].reduce((s, v) => s + v, 0),
       } };
     });

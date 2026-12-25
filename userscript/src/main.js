@@ -55,6 +55,7 @@
       BarMarks.keep();
       HireMarks.keep();
       TrainMarks.keep();
+      BattleIntel.keep();
       if (now === followed) return;
       followed = now;
       Dock.route(view);
