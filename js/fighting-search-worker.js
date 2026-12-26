@@ -9,37 +9,38 @@
  *                                    merge worker failed) and repost the last
  *       { restore: true, snapshot, seed, runId }  read this seed's saved
  *                                    checkpoint and report it, without searching
- *       { until, depth?, snapshot?, seed?, checkpoint?, runId? }  search until the Date.now() time `until`,
- *                                    or until `depth` rounds are complete (a snapshot
- *                                    starts over; without a runId nothing is saved)
+ *       { ms, depth?, snapshot?, seed?, runId? }  search for `ms` milliseconds, counted once this
+ *                                    worker is loaded and its first round done, or until `depth` rounds are
+ *                                    complete (a snapshot starts over; without a runId nothing is saved)
  *       { stop: true }               end the current search early
- *  Out: { seq, meta, result?, running, savedAt, saveError, restored? }
- *                                    meta: metadata, infeasible and the
- *                                    frontier's size; result (search()'s
+ *  Out: { seq, meta, result?, running, saveError, restored? }
+ *                                    meta: metadata; result (search()'s
  *                                    slim frontier, infeasible and metadata)
  *                                    only without a port; running: false
  *                                    once ended
  *       { restoreError }             the saved checkpoint can't be used
+ *       { error }                    the search broke: it has ended, and what
+ *                                    it reported before stands
  *  Port out: { seed, seq, result }   the same result, numbered like the
  *                                    page's message so the merge can wait for it
  */
 // Loads its dependencies with the query it was loaded with: a ?w= one, so
 // these URLs never meet the page's own ?v= ones with different contents.
-importScripts(...['skill-rules.js', 'economy-core.js', 'fighting-core.js', 'fighting-search.js', 'fighting-progress.js']
+importScripts(...['figures.js', 'skill-rules.js', 'economy-core.js', 'fighting-core.js', 'fighting-numbers.js', 'fighting-search.js', 'fighting-progress.js']
   .map(f => f + self.location.search));
 
 const SLICE_MS = 100;  // work between checks for a stop message
 const POST_MS = 500;   // progress updates to the page
 
 let snapshot = null, seed = 1, checkpoint = null, latest = null, current = 0, stopping = false, searching = false;
-let runId = null, lastSave = 0, savedAt = null, saveError = false, port = null, seq = 0;
+let runId = null, lastSave = 0, saveError = false, port = null, seq = 0;
 
 async function saveProgress(generation) {
   if (!runId || !checkpoint) return;
   lastSave = Date.now();
   try {
     const saved = await FightingProgress.save(runId, checkpoint);
-    if (generation === current) { savedAt = saved; saveError = !saved; }
+    if (generation === current) saveError = !saved;
   } catch (error) {
     console.warn('Could not save fighting search progress:', error);
     if (generation === current) saveError = true;
@@ -62,8 +63,8 @@ const post = (running, extra = {}) => {
   const result = { frontier, infeasible, metadata };
   seq += 1;
   port?.postMessage({ seed, seq, result });
-  self.postMessage({ seq, meta: { metadata, infeasible, count: frontier.length }, result: port ? undefined : result,
-    running, savedAt, saveError, ...extra });
+  self.postMessage({ seq, meta: { metadata }, result: port ? undefined : result,
+    running, saveError, ...extra });
 };
 
 self.onmessage = async ({ data, ports }) => {
@@ -76,7 +77,7 @@ self.onmessage = async ({ data, ports }) => {
       const stored = await FightingProgress.loadCheckpoint(seed);
       if (!stored) throw new Error('No saved checkpoint.');
       latest = FightingSearch.fromCheckpoint(snapshot, stored.checkpoint);
-      checkpoint = stored.checkpoint; savedAt = stored.savedAt; saveError = false; lastSave = Date.now();
+      checkpoint = stored.checkpoint; saveError = false; lastSave = Date.now();
     } catch (error) {
       self.postMessage({ restoreError: error.message || String(error) });
       return;
@@ -87,22 +88,32 @@ self.onmessage = async ({ data, ports }) => {
   const my = ++current;
   stopping = false; searching = true;
   if (data.snapshot) {
-    snapshot = data.snapshot; seed = data.seed; checkpoint = data.checkpoint || null;
-    runId = data.runId; lastSave = Date.now(); savedAt = null; saveError = false;
+    snapshot = data.snapshot; seed = data.seed; checkpoint = null;
+    runId = data.runId; lastSave = Date.now(); saveError = false;
   }
   const target = data.depth ?? Infinity;
-  let rounds = 1, lastPost = -Infinity;
-  while ((checkpoint?.depth || 0) < target) {
-    const t = performance.now(), at = checkpoint?.depth || 0;
-    latest = FightingSearch.search(snapshot, { seed, depth: at + Math.min(rounds, target - at), checkpoint });
-    checkpoint = latest.checkpoint;
-    rounds = Math.max(1, Math.round(rounds * SLICE_MS / Math.max(1, performance.now() - t)));
-    if (latest.infeasible.length) break;
-    if (performance.now() - lastPost > POST_MS) { lastPost = performance.now(); post(true); }
-    if (Date.now() - lastSave >= 5000) await saveProgress(my);
-    if (my !== current) return;
-    await yieldToMessages();
-    if (my !== current || stopping || Date.now() >= data.until) break;
+  let rounds = 1, lastPost = -Infinity, until = null;
+  // Thrown out of here it would only be a rejected promise, which the page
+  // never hears of.
+  try {
+    while ((checkpoint?.depth || 0) < target) {
+      const t = performance.now(), at = checkpoint?.depth || 0;
+      latest = FightingSearch.search(snapshot, { seed, depth: at + Math.min(rounds, target - at), checkpoint });
+      checkpoint = latest.checkpoint;
+      rounds = Math.max(1, Math.round(rounds * SLICE_MS / Math.max(1, performance.now() - t)));
+      if (latest.infeasible.length) break;
+      if (performance.now() - lastPost > POST_MS) { lastPost = performance.now(); post(true); }
+      if (Date.now() - lastSave >= 5000) await saveProgress(my);
+      if (my !== current) return;
+      await yieldToMessages();
+      until ??= Date.now() + data.ms;
+      if (my !== current || stopping || Date.now() >= until) break;
+    }
+  } catch (error) {
+    console.error('[fighting search]', error);
+    searching = false;
+    self.postMessage({ error: error.message || String(error) });
+    return;
   }
   if (my !== current) return;
   await saveProgress(my);

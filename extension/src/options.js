@@ -12,7 +12,7 @@
   const list = document.getElementById('sites'), allow = document.getElementById('allow'), done = document.getElementById('done');
 
   async function show() {
-    const states = await Promise.all(SITES.map(s => ext.permissions.contains({ origins: s.origins }).catch(() => false)));
+    const { game, server } = await Sites.granted(), states = [game, server];
     list.replaceChildren(...SITES.map((s, i) => {
       const li = document.createElement('li'), name = document.createElement('b'), state = document.createElement('span');
       name.textContent = s.name;

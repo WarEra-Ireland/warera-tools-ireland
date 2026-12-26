@@ -73,7 +73,7 @@ export function loadMeter() {
    *  request's context, since nothing else would keep the write alive.
    */
   function save(env, ctx) {
-    if (!env.DB || !ctx || saving) return;
+    if (!env.DB || saving) return;
     const now = Date.now();
     if (now < saveAfter) return;
     const current = minuteNow();

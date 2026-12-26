@@ -21,19 +21,15 @@
  *  (module.exports).
  */
 const DamageOutlook = (() => {
-  const { SLOTS, HOUR, BEST_AMMO, FOOD } = DamageRules;
+  const { SLOTS, HOUR, BEST_AMMO, FOOD, time, pillOf, refills } = DamageRules;
   // Coins put into gear at its best for a fight do about what three times
   // the value does of the gear players own, a lot of it being cheap or dear
   // for what it does. Over 100 fighters whose pieces were known this came
   // within 5% of their total for a few hours' fight; one alone is off by
   // a third or so.
   const AS_GOOD = 0.35;
-  const time = (v) => typeof v === 'number' ? v : Date.parse(v);
 
   const healOf = (f, config) => (config.items[FOOD]?.flatStats?.healthRegenPercent || 0) / 100 * f.maxHp;
-  const pillOf = (config) => Object.values(config.items).find(item => item?.flatStats?.buffDurationHours)?.flatStats || null;
-  // The hours on the clock, when the bars refill, after `from` and up to `to`.
-  const refills = (from, to) => Math.max(0, Math.floor(to / HOUR) - Math.floor(from / HOUR));
 
   /**
    * What a fighter's attack is worth from `from` to `to`, the next pill taken
@@ -148,7 +144,7 @@ const DamageOutlook = (() => {
     const choices = SLOTS.map(slot => [null, ...Object.values(goods).filter(g => g.slot === slot).sort((a, b) => a.tier - b.tier)]);
     const value = (at) => {
       const on = at.map((n, i) => choices[i][n]);
-      const h = DamageRules.hit(config, DamageRules.plus(f.own, on), { ammo: on[0] ? DamageRules.percentOf(config, BEST_AMMO) : 0, pill: 0, rank: f.rank });
+      const h = DamageRules.hit(config, DamageRules.plus(f.own, on), { ammo: DamageRules.shoots(on[0]) ? DamageRules.percentOf(config, BEST_AMMO) : 0, pill: 0, rank: f.rank });
       const price = on.reduce((t, p, i) => t + (p ? p.price / p.uses * (i ? 1 - h.dodge : 1) : 0), 0);
       return { at, on, rate: h.average / h.cost, price: price / h.cost };
     };
@@ -259,6 +255,6 @@ const DamageOutlook = (() => {
     return [...out].sort((a, b) => a - b);
   }
 
-  return { kit, at, effort, phases, recovers, refills, periods, times };
+  return { kit, at, effort, phases, recovers, periods, times };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = DamageOutlook;

@@ -7,8 +7,10 @@ The extension runs a game's companion tools inside the game's own pages. This pa
 - `extension/dist/firefox/` is the extension.
 - `content.js` puts the files that `userscript/parts.list` names together into one file, in that order. No file is minified or changed on the way.
 - `model/` holds the employee model's worker:
-  - the site's modules from `js/`, copied unchanged;
+  - the site's modules from `js/`, and the tools' own from `userscript/src/` that `userscript/model-worker.list` names, copied unchanged;
+  - `model/worker.js`, which loads them in order: `extension/build.sh` writes it;
   - `model/wasm/employee_model_bg.wasm` and its glue `employee_model.js`. These are built from the Rust crate in `wasm/` by `wasm/build.sh`: cargo, then wasm-bindgen, then wasm-opt.
+- `gear/` holds pictures copied from `images/`.
 - The other files are copied from `extension/src/`, except `release.js`, which `extension/build.sh` writes.
 - The manifest is written by `extension/build.sh`. Its version comes from `SOURCE_DATE_EPOCH`, which `package.json` sets.
 

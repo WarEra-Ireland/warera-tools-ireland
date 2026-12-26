@@ -1,14 +1,15 @@
 //! The rules' inputs: an employee, a context with its situation, and a card.
 //!
 //! The facade (js/employee-core.js) hands over the plain objects, and they
-//! are decoded here once into typed records with the defaults
-//! (`DEFAULT_EMPLOYEE`, `DEFAULT_CONTEXT`, `DEFAULT_SITUATION`) applied, so
-//! the rules read named fields and never see NaN. The decode rules:
+//! are decoded here once into typed records with the defaults (each
+//! record's `Default`) applied, so the rules read named fields and never
+//! see NaN. The decode rules:
 //! - A number that is missing, undefined, null, NaN or infinite is unknown:
 //!   it takes the default where the field has one, and is `None` otherwise.
 //! - A value of the wrong kind (a string or a list where a number goes, a
 //!   number where a list goes) is an input error.
-//! - Strings count only when non-empty; flags are read by truthiness.
+//! - Strings count only when non-empty. A situation's and a peer's flags are
+//!   read by truthiness; the others must be booleans.
 //! - Each struct's doc says what else its decode checks or clamps.
 
 use crate::cards::Stat;
@@ -101,7 +102,7 @@ pub struct ProductionEvent {
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ToolStretch(pub f64, pub f64, pub f64);
 
-/// An employee as the rules read it. Decoded with `DEFAULT_EMPLOYEE` for
+/// An employee as the rules read it. Decoded with the defaults for
 /// what is unknown (see the module doc); an event without a known delta and
 /// hours is left out. A working life needn't be whole days: trait values
 /// count the whole days in it. It serializes to the object it decodes from.
@@ -137,9 +138,8 @@ pub struct RulesEmployee {
     pub wage: Option<f64>,
     /// The base wage expectation Negotiation applies to.
     pub negotiation_expectation: Option<f64>,
-    /// Climber's next raise as the game reports it; None when unknown or
-    /// not reported (the game shows 0), and then worked out from the
-    /// Production.
+    /// Climber's next raise in money, as the caller works it out; None (or
+    /// 0) where it doesn't, and then worked out here from the Production.
     pub climber_raise: Option<f64>,
     #[serde(rename = "productionEvents")]
     pub events: Rc<[ProductionEvent]>,
@@ -196,7 +196,6 @@ fn is_empty_list<T>(x: &Rc<[T]>) -> bool {
 }
 
 impl Default for RulesEmployee {
-    /// `DEFAULT_EMPLOYEE`.
     fn default() -> RulesEmployee {
         RulesEmployee {
             age: 30.0,
@@ -267,16 +266,23 @@ struct EmployeeInput {
     training_luck: Option<f64>,
 }
 
+/// A timed event as handed over: `delta`, for `hours` more.
 #[derive(Deserialize)]
-struct EventInput {
-    delta: Option<f64>,
-    hours: Option<f64>,
+pub struct EventInput {
+    pub delta: Option<f64>,
+    pub hours: Option<f64>,
 }
 
 impl From<EmployeeInput> for RulesEmployee {
     fn from(input: EmployeeInput) -> RulesEmployee {
         let d = RulesEmployee::default();
         let or = |value: Option<f64>, default: f64| known(value).unwrap_or(default);
+        let events = |list: Option<Vec<EventInput>>| {
+            let event = |x: EventInput| {
+                Some(ProductionEvent { delta: known(x.delta)?, hours_left: known(x.hours)? })
+            };
+            list.unwrap_or_default().into_iter().filter_map(event).collect()
+        };
         let away_hours = or(input.away_hours, 0.0).max(0.0);
         RulesEmployee {
             age: or(input.age, d.age),
@@ -299,28 +305,8 @@ impl From<EmployeeInput> for RulesEmployee {
             wage: known(input.wage),
             negotiation_expectation: known(input.negotiation_expectation),
             climber_raise: known(input.climber_raise).filter(|&raise| raise != 0.0),
-            events: input
-                .production_events
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|event| {
-                    Some(ProductionEvent {
-                        delta: known(event.delta)?,
-                        hours_left: known(event.hours)?,
-                    })
-                })
-                .collect(),
-            tool_events: input
-                .tool_events
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|event| {
-                    Some(ProductionEvent {
-                        delta: known(event.delta)?,
-                        hours_left: known(event.hours)?,
-                    })
-                })
-                .collect(),
+            events: events(input.production_events),
+            tool_events: events(input.tool_events),
             traits: input.traits.map(Into::into),
             nationality: text(input.nationality),
             health_kick_years: known(input.health_kick_years).unwrap_or(0.0).max(0.0),
@@ -397,9 +383,6 @@ impl<'de> Deserialize<'de> for Energy {
             fn visit_i64<E: de::Error>(self, v: i64) -> Result<Energy, E> {
                 self.visit_f64(v as f64)
             }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Energy, E> {
-                self.visit_f64(v as f64)
-            }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Energy, A::Error> {
                 let mut list = Vec::new();
                 while let Some(v) = seq.next_element::<Option<f64>>()? {
@@ -413,7 +396,7 @@ impl<'de> Deserialize<'de> for Energy {
 }
 
 /// A context as the rules read it: the company's and the market's numbers
-/// and the employee's situation. Decoded with `DEFAULT_CONTEXT` for what is
+/// and the employee's situation. Decoded with the defaults for what is
 /// unknown; `futureTraining` is a flag that only `false` turns off. It
 /// serializes to the object it decodes from.
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
@@ -458,7 +441,6 @@ pub struct Context {
 }
 
 impl Default for Context {
-    /// `DEFAULT_CONTEXT`, in `DEFAULT_SITUATION`.
     fn default() -> Context {
         Context {
             sell_ratio: 1.0,
@@ -541,27 +523,8 @@ impl WorkingLife {
     }
 }
 
-/// What `paidProduction` reads of an employee: `{ production,
-/// traitProduction }`, their hired and trained Production and their own
-/// traits' (unknown is 0).
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OwnProduction {
-    production: Option<f64>,
-    trait_production: Option<f64>,
-}
-
-impl OwnProduction {
-    /// The Production the wage is paid on; None when `production` is unknown.
-    pub fn paid(&self) -> Option<f64> {
-        known(self.production).map(|production| {
-            crate::project::paid_production(production, known(self.trait_production).unwrap_or(0.0))
-        })
-    }
-}
-
-/// Where the employee works and among whom. Decoded with
-/// `DEFAULT_SITUATION` for what is unknown (an empty string is no value, so
+/// Where the employee works and among whom. Decoded with the
+/// defaults for what is unknown (an empty string is no value, so
 /// `gender: ''` is an unknown gender, where a missing one is the default's).
 /// It serializes to the object it decodes from: no text is `''`.
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
@@ -570,7 +533,6 @@ pub struct Situation {
     #[serde(serialize_with = "text_or_empty")]
     pub gender: Option<Rc<str>>,
     pub engine_daily_prod: f64,
-    pub engine_bonus: f64,
     pub coworkers: f64,
     pub female_coworkers: f64,
     /// Whether a coworker shares the nationality; unknown is worked out
@@ -635,12 +597,10 @@ fn text_or_empty<S: Serializer>(value: &Option<Rc<str>>, s: S) -> Result<S::Ok, 
 }
 
 impl Default for Situation {
-    /// `DEFAULT_SITUATION`.
     fn default() -> Situation {
         Situation {
             gender: Some("male".into()),
             engine_daily_prod: 0.0,
-            engine_bonus: 0.0,
             coworkers: 2.0,
             female_coworkers: 1.0,
             same_nationality_coworkers: None,
@@ -676,7 +636,6 @@ impl Default for Situation {
 struct SituationInput {
     gender: Option<String>,
     engine_daily_prod: Option<f64>,
-    engine_bonus: Option<f64>,
     coworkers: Option<f64>,
     female_coworkers: Option<f64>,
     same_nationality_coworkers: Option<Truthy>,
@@ -716,7 +675,6 @@ impl From<SituationInput> for Situation {
         Situation {
             gender: string(input.gender, d.gender),
             engine_daily_prod: number(input.engine_daily_prod, d.engine_daily_prod),
-            engine_bonus: number(input.engine_bonus, d.engine_bonus),
             coworkers: number(input.coworkers, d.coworkers),
             female_coworkers: number(input.female_coworkers, d.female_coworkers),
             same_nationality_coworkers: input.same_nationality_coworkers.map(|t| t.0),
@@ -758,63 +716,6 @@ impl From<SituationInput> for Situation {
         }
     }
 }
-
-/// `DEFAULT_SITUATION` as the facade gets it (`Situation::default` is the same,
-/// as the rules read it).
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DefaultSituation {
-    gender: &'static str,
-    engine_daily_prod: f64,
-    engine_bonus: f64,
-    coworkers: f64,
-    female_coworkers: f64,
-    same_nationality_coworkers: Option<f64>,
-    home_core: Option<bool>,
-    other_nationalities: f64,
-    stronger_coworker: bool,
-    weaker_coworker: bool,
-    peers: Option<()>,
-    coworker_models: Option<()>,
-    coworker_ids: [(); 0],
-    better_paid: f64,
-    coworker_happiness: Option<f64>,
-    place: &'static str,
-    item_type: &'static str,
-    product: Option<&'static str>,
-    income_tax: f64,
-    tenure_days: f64,
-    employed_days: f64,
-    has_tool: bool,
-    small_storage: bool,
-    storage_full: bool,
-}
-pub const DEFAULT_SITUATION: DefaultSituation = DefaultSituation {
-    gender: "male",
-    engine_daily_prod: 0.0,
-    engine_bonus: 0.0,
-    coworkers: 2.0,
-    female_coworkers: 1.0,
-    same_nationality_coworkers: None,
-    home_core: None,
-    other_nationalities: 0.0,
-    stronger_coworker: true,
-    weaker_coworker: true,
-    peers: None,
-    coworker_models: None,
-    coworker_ids: [],
-    better_paid: 0.0,
-    coworker_happiness: None,
-    place: "homeCore",
-    item_type: "product",
-    product: None,
-    income_tax: 0.0,
-    tenure_days: 0.0,
-    employed_days: 0.0,
-    has_tool: false,
-    small_storage: false,
-    storage_full: false,
-};
 
 /// A known coworker: `{ production, wagePP, model?, situation?, self? }`.
 /// One without a model needs a known Production (an input error otherwise);
@@ -1134,11 +1035,11 @@ impl Card {
     pub fn entries<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
         map.serialize_entry("card", self.kind.name())?;
         match self.kind {
-            Kind::Drill => {
+            Kind::Drill | Kind::Cram | Kind::LongShot => {
                 map.serialize_entry("stat", &self.stat)?;
                 map.serialize_entry("delta", &self.delta)?;
             }
-            Kind::Negotiation => map.serialize_entry("drop", &self.drop)?,
+            Kind::Negotiation | Kind::LongContract => map.serialize_entry("drop", &self.drop)?,
             Kind::SecondWind => map.serialize_entry("gain", &self.gain)?,
             Kind::Habit | Kind::Rehab | Kind::RemoveTrait => {
                 map.serialize_entry("code", &self.code)?
@@ -1147,10 +1048,6 @@ impl Card {
             Kind::Mentoring => {
                 map.serialize_entry("code", &self.code)?;
                 map.serialize_entry("to", &self.to)?;
-            }
-            Kind::Cram | Kind::LongShot => {
-                map.serialize_entry("stat", &self.stat)?;
-                map.serialize_entry("delta", &self.delta)?;
             }
             Kind::CutCorners => {
                 map.serialize_entry("stat", &self.stat)?;
@@ -1168,7 +1065,6 @@ impl Card {
                 map.serialize_entry("delta", &self.delta)?;
             }
             Kind::HealthKick => map.serialize_entry("delta", &self.delta)?,
-            Kind::LongContract => map.serialize_entry("drop", &self.drop)?,
             _ => {}
         }
         Ok(())

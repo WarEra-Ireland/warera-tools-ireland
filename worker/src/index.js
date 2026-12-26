@@ -10,7 +10,6 @@
  *    /pool/tokens        -> a player lends a token to the key pool, which
  *                           /trpc then picks from beside the secret's keys
  *    /pool               -> who lends, and the pool's busiest minute today
- *    /notify-discord     -> Discord webhook
  *
  *  Once a day a Cron Trigger has every lent token checked with the game.
  */
@@ -128,9 +127,8 @@ async function poolKeys(env, ctx) {
   if (!env.DB) return own;
   if (Date.now() >= lent.readAfter && !lent.reading) readLent(env);
   if (lent.reading) {
-    ctx?.waitUntil(lent.reading);
-    // Without a context nothing would keep a background read alive.
-    if (lent.cold || !ctx) await within(lent.reading, LENT_WAIT_MS);
+    ctx.waitUntil(lent.reading);
+    if (lent.cold) await within(lent.reading, LENT_WAIT_MS);
     lent.cold = false;
   }
   return [...new Set([...own, ...lent.tokens])];
@@ -226,43 +224,24 @@ async function revoked(env, ctx, token) {
   vouched.delete(token);
   // If the delete fails the next read brings the token back, and the next
   // refusal ends up here again.
-  const gone = forgetToken(env, token).catch(() => {});
-  if (ctx) ctx.waitUntil(gone); else await gone;
+  ctx.waitUntil(forgetToken(env, token).then(() => { board.until = 0; }, () => {}));
   return true;
 }
 
-function isCooling(key, now) {
-  const until = cooling.get(key);
-  if (until === undefined) return false;
-  if (until <= now) {
-    cooling.delete(key);
-    return false;
-  }
-  return true;
-}
+const isCooling = (key, now) => cooling.get(key) > now;
+const isBasic = (key, now) => basicKeys.get(key) > now;
 
 /*
  *  Prefers a key that is neither cooling nor already tried on this request.
  *  Falls back to any untried key, then to anything at all: a request against
  *  a rate-limited key still has a chance of succeeding (the window may have
  *  rolled over), which beats returning an error we invented ourselves.
- */
-function isBasic(key, now) {
-  const until = basicKeys.get(key);
-  if (until === undefined) return false;
-  if (until <= now) {
-    basicKeys.delete(key);
-    return false;
-  }
-  return true;
-}
-
-/*
+ *
  *  For a request that needs Premium, keys known to lack it are dropped first,
  *  unless that leaves none: then the request goes out anyway and the client
  *  sees the game's own "Premium required" error.
  */
-function pickKey(keys, tried, needsPremium = false) {
+function pickKey(keys, tried, needsPremium) {
   const now = Date.now();
   if (needsPremium) {
     const premium = keys.filter(k => !isBasic(k, now));
@@ -286,30 +265,12 @@ function coolFor(header) {
   return Math.min(ms, COOL_MAX_MS);
 }
 
-function markCooling(key, retryAfter) {
-  cooling.set(key, Date.now() + coolFor(retryAfter));
-}
-
-/*
- *  Seconds until the first key in the pool frees up, for the Retry-After we
- *  hand back on a pool-wide 429. Falls back to the default cooldown if
- *  nothing is parked (the limit was hit without us recording it).
- */
+// Seconds until the first parked key frees up, for the Retry-After we hand
+// back on a pool-wide 429.
 function soonestCooldownSecs(keys) {
   const now = Date.now();
-  const waits = keys.map(k => cooling.get(k)).filter(u => u !== undefined && u > now);
-  const ms = waits.length ? Math.min(...waits) - now : COOL_DEFAULT_MS;
-  return Math.max(1, Math.ceil(ms / 1000));
-}
-
-function coolingCount(keys) {
-  const now = Date.now();
-  return keys.filter(k => isCooling(k, now)).length;
-}
-
-function basicCount(keys) {
-  const now = Date.now();
-  return keys.filter(k => isBasic(k, now)).length;
+  const waits = keys.map(k => cooling.get(k)).filter(until => until > now);
+  return Math.ceil((Math.min(...waits) - now) / 1000);
 }
 
 /*
@@ -317,8 +278,7 @@ function basicCount(keys) {
  *  this proxy that's a random key from the pool, so they'd hand the pool
  *  owners' employees, events and jobs to anyone who asked, and a different
  *  account each time. Mutations would act on those accounts. Neither is
- *  forwarded. Tools that need a player's own data call the game API from the
- *  browser with that player's key instead.
+ *  forwarded.
  *
  *  Matches getMe, getMine and getMy* in any namespace, every
  *  employeeEvent procedure (getHistory only answers for the key's own
@@ -363,7 +323,7 @@ function premiumFailures(text) {
  *  requests are sent from their extension's own frame, whose origin
  *  differs by browser and, in Firefox, by install, so it can't be listed.
  */
-const EXTENSION_ORIGIN = /^(?:chrome|moz|safari-web)-extension:\/\//;
+const EXTENSION_ORIGIN = /^(?:chrome|moz)-extension:\/\//;
 function allowedOrigin(request, env) {
   const origin = request.headers.get('Origin');
   if (!origin) return null;
@@ -400,14 +360,11 @@ function json(body, status, origin, extra = {}) {
   return new Response(JSON.stringify(body), { status, headers: h });
 }
 
-/*
- *  Upstream proxy. `keys` is the API key pool for token-gated upstreams; pass
- *  null for the ones that need no auth.
- */
-async function proxy(request, env, ctx, origin, base, prefix, keys = null) {
+// Sends the query to the game. `keys` is the key pool, never empty.
+async function proxy(request, env, ctx, origin, keys) {
   const url = new URL(request.url);
-  const path = url.pathname.slice(prefix.length); // keeps the leading '/'
-  const target = `${base}${path}${url.search}`;
+  const path = url.pathname.slice('/trpc'.length); // keeps the leading '/'
+  const target = `${GAME_API}${path}${url.search}`;
 
   const headers = new Headers();
   for (const [name, value] of request.headers) {
@@ -415,18 +372,11 @@ async function proxy(request, env, ctx, origin, base, prefix, keys = null) {
   }
   headers.set('User-Agent', UPSTREAM_UA);
 
-  // Buffer the body rather than streaming it through. These are small tRPC
-  // JSON payloads, and a streamed ReadableStream body needs the `duplex`
-  // option, which is not portable across the Workers and Node fetch stacks.
-  // Buffering also makes the key-failover retry below possible at all.
-  const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
-  const body = hasBody ? await request.arrayBuffer() : undefined;
-
   // One retry on 429 or "Premium required", on a different key. More than
   // that would just queue up behind a limit that is ours in aggregate, and
   // the client retries too. A revoked token does not use the retry up.
   // Every attempt is counted: a retry spends the limit like any request.
-  let maxAttempts = keys ? Math.min(2, keys.length) : 1;
+  let maxAttempts = Math.min(2, keys.length);
   const procs = procedures(path);
   const tried = [];
   let dropped = 0;
@@ -434,24 +384,20 @@ async function proxy(request, env, ctx, origin, base, prefix, keys = null) {
   let bufferedBody = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    let key = null;
-    if (keys) {
-      const needsPremium = procs.some(p => premiumProcedures.has(p));
-      key = pickKey(keys, tried, needsPremium);
-      tried.push(key);
-      headers.set('x-api-key', key);
-    }
+    const needsPremium = procs.some(p => premiumProcedures.has(p));
+    const key = pickKey(keys, tried, needsPremium);
+    tried.push(key);
+    headers.set('x-api-key', key);
 
-    if (key) load.sent(env);
+    load.sent(env);
     try {
-      upstream = await fetch(target, { method: request.method, headers, body });
+      upstream = await fetch(target, { method: request.method, headers });
     } catch (err) {
       // Network-level failure. 502 so shared.js isTransientError retries it.
       return json({ error: { message: `upstream unreachable: ${err.message}` } }, 502, origin);
     }
 
     bufferedBody = null;
-    if (!key) break;
     load.limitSeen(upstream.headers.get('ratelimit-limit'));
 
     const { status } = upstream;
@@ -483,7 +429,7 @@ async function proxy(request, env, ctx, origin, base, prefix, keys = null) {
 
     if (status !== 429) break;
 
-    markCooling(key, upstream.headers.get('Retry-After'));
+    cooling.set(key, Date.now() + coolFor(upstream.headers.get('Retry-After')));
     // Last attempt: pass the 429 through, so shared.js sees the real status.
     if (attempt === maxAttempts) break;
     upstream.body?.cancel();
@@ -504,28 +450,12 @@ async function proxy(request, env, ctx, origin, base, prefix, keys = null) {
   // Pool-wide 429: tell the client how long the whole pool is parked for, so
   // it can say something better than "HTTP 429". Upstream's own Retry-After
   // wins if it sent one.
-  if (upstream.status === 429 && keys && !out.has('Retry-After')) {
+  if (upstream.status === 429 && !out.has('Retry-After')) {
     out.set('Retry-After', String(soonestCooldownSecs(keys)));
   }
   return new Response(bufferedBody ?? upstream.body, { status: upstream.status, headers: out });
 }
 
-// Discord dispatch
-async function notifyDiscord(request, env, origin) {
-  if (request.method !== 'POST') return json({ error: 'POST required' }, 405, origin);
-  if (!env.DISCORD_WEBHOOK_URL) return json({ error: 'discord not configured' }, 503, origin);
-
-  const body = await request.text();
-  const res = await fetch(env.DISCORD_WEBHOOK_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'User-Agent': UPSTREAM_UA },
-    body,
-  });
-  if (!res.ok) return json({ error: `discord failed (${res.status})` }, 502, origin);
-  return json({ ok: true }, 202, origin);
-}
-
-// Router
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -540,15 +470,16 @@ export default {
 
     if (url.pathname === '/healthz') {
       const keys = await poolKeys(env, ctx);
+      const now = Date.now();
       return json({
         ok: true,
         token: keys.length > 0,
         keys: keys.length,
         // How many of them players lent. Reported when there is a database.
         ...(env.DB ? { lent: keys.filter(k => lent.tokens.has(k)).length } : {}),
-        cooling: coolingCount(keys),
+        cooling: keys.filter(k => isCooling(k, now)).length,
         // Keys seen answering "Premium required" in this isolate.
-        basic: basicCount(keys),
+        basic: keys.filter(k => isBasic(k, now)).length,
         premiumProcedures: [...premiumProcedures],
       }, 200, origin);
     }
@@ -557,7 +488,7 @@ export default {
       return json(out.body, out.status, origin, out.headers);
     }
     if (url.pathname.startsWith('/pool/')) {
-      // `origin` is a string only for a request from one of the site's origins.
+      // `origin` is a string only for a request from the site or a browser extension.
       const out = await handlePool(request, env, url, Boolean(origin));
       if (request.method === 'POST' && out.status === 200) lentChanged();
       return json(out.body, out.status, origin, out.headers);
@@ -572,12 +503,9 @@ export default {
       }
       const keys = await poolKeys(env, ctx);
       if (!keys.length) return json({ error: 'game API token not configured' }, 503, origin);
-      const answer = await proxy(request, env, ctx, origin, GAME_API, '/trpc', keys);
+      const answer = await proxy(request, env, ctx, origin, keys);
       load.save(env, ctx);
       return answer;
-    }
-    if (url.pathname === '/notify-discord') {
-      return notifyDiscord(request, env, origin);
     }
 
     return json({ error: 'not found' }, 404, origin);

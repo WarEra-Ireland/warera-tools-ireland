@@ -26,7 +26,19 @@ const SkillRules = (() => {
     return values[last] + (level - last) * step;
   }
 
-  return { costToReachLevel, effectiveLevel, masteryOf, skillValueAtLevel };
+  // The game config's skill tables, { skill: { values, unlockAtLevel,
+  // softCap } }: the first two by ordinary level, softCap where it has one.
+  function tablesOf(gameConfig) {
+    const out = {};
+    for (const [name, s] of Object.entries(gameConfig?.skills || {})) {
+      const levels = Object.entries(s.levels || {}).sort((a, b) => +a[0] - +b[0]).map(([, l]) => l);
+      out[name] = { values: levels.map(l => l.value), unlockAtLevel: levels.map(l => l.unlockAtLevel ?? 1) };
+      if (typeof s.softCap === 'number') out[name].softCap = s.softCap;
+    }
+    return out;
+  }
+
+  return { costToReachLevel, effectiveLevel, masteryOf, skillValueAtLevel, tablesOf };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = SkillRules;

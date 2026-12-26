@@ -19,6 +19,9 @@
  *    selected()    the selected employee's id
  *    busy()        whether an account is loading; shown(): whether the page
  *                  is in view. No sync starts then, or while it isn't
+ *    ready(team)   optional: a changed team is about to be the loaded one.
+ *                  Resolves, once what it needs is worked out, to a function
+ *                  called right after `team` is set
  *    onWaiting(id) a taken card isn't recorded yet: a check ended without it
  *    onConfirmed(id)   one is, with others still to confirm
  *    onChange()    the team changed and no card waits to be confirmed
@@ -42,7 +45,7 @@ const EmployeeLiveSync = (() => {
   }
 
   function create(host) {
-    // Cards marked as taken since the last load: employee id → { text, rolled, … }.
+    // Cards marked as taken since the last load: employee id → { text, … }.
     // A recorded choice invalidates advice until the next server snapshot.
     const taken = new Map();
     // What the last read confirmed: { emp, pick (a training history entry) }
@@ -55,6 +58,11 @@ const EmployeeLiveSync = (() => {
     // Bumped when an account loads: a read started before it is dropped.
     let loadId = 0;
     let lastSync = 0, syncing = false;
+    // While the page gets a changed team ready no other check starts: one
+    // asked for then follows.
+    let preparing = false, missed = false;
+    // The cards marked since loading(), or null: { id, pending, text, card }.
+    let marks = null;
 
     function find(id) {
       for (const entry of host.team?.companies || []) {
@@ -64,7 +72,12 @@ const EmployeeLiveSync = (() => {
       return null;
     }
 
-    /** A new account's team is loaded: nothing read or marked before it counts. */
+    /** An account has been read, and its team is the loaded one after loaded():
+     *  cards marked in between are marked on that team too. */
+    function loading() { marks = []; }
+
+    /** A new account's team is loaded: nothing read or marked before it counts,
+     *  but for a card marked since loading() whose hand still waits there. */
     function loaded() {
       loadId++;
       rescan = false;
@@ -72,12 +85,21 @@ const EmployeeLiveSync = (() => {
       taken.clear();
       confirmed = null;
       lastSync = Date.now();
+      const since = marks || [];
+      marks = null;
+      for (const { id, pending, text, card } of since) {
+        const emp = find(id)?.emp;
+        if (emp && JSON.stringify(emp.pendingTraining) === pending) take(emp, { text, card });
+      }
+      for (const id of taken.keys()) confirm(id);
     }
 
     /** Marks a card as taken; `text` names it, `card` is its kind. */
     function take(emp, { text, card }) {
       // The last pick the game had recorded, to tell this one from it.
-      taken.set(emp._id, { text, rolled: [], lastPick: lastPickAt(emp), card, pending: JSON.stringify(emp.pendingTraining) });
+      const pending = JSON.stringify(emp.pendingTraining);
+      taken.set(emp._id, { text, lastPick: lastPickAt(emp), card, pending });
+      marks?.push({ id: emp._id, pending, text, card });
     }
 
     // A recorded choice confirmed from the game: the company's roster is read
@@ -104,32 +126,58 @@ const EmployeeLiveSync = (() => {
         pick = (fresh && newestPick(fresh, t.lastPick)) || (rerolled ? { card: 'reroll' } : null);
         if (pick) rosters = await rostersAfter(entry, roster, estimate);
       } catch (err) { console.warn('[training] pick check failed', err); }
-      t.checking = false;
-      if (load !== loadId || taken.get(empId) !== t || !find(empId)) return;   // reloaded meanwhile
+      const still = () => load === loadId && taken.get(empId) === t && !!find(empId);
+      if (!still()) { t.checking = false; return; }   // reloaded meanwhile
       // The pick is in, but the other companies' rosters didn't settle: it
       // counts once they do, so the team it leaves lists everyone once.
       if (pick && !rosters) { rescan = true; pick = null; }
       if (!pick) {
+        t.checking = false;
         if (tries > 1) t.timer = setTimeout(() => confirm(empId, tries - 1), CONFIRM_EVERY_MS);
         else t.gaveUp = true;
         host.onWaiting(empId);
         return;
       }
+      // Others still to confirm pause the advice, so nothing is needed yet.
       if (rosters.size === host.team.companies.length) rescan = leftEvery(rosters);
-      applyRosters(rosters);
+      const applied = await applyRosters(rosters, still, taken.size === 1);
+      t.checking = false;
+      if (!applied) return;
       taken.delete(empId);
       confirmed = { emp: empId, pick };
       if (taken.size) host.onConfirmed(empId); else host.onChange();
+      follow();
+    }
+    // The check asked for while the change just taken in was got ready.
+    function follow() {
+      if (!missed) return;
+      missed = false;
+      lastSync = 0;
+      sync();
     }
 
     // Fresh rosters and estimates in place of the loaded ones: `fresh` maps a
     // loaded company to { roster, estimate }. Anyone a fresh roster lists has
     // left every company that wasn't read again, so nobody is listed twice.
-    function applyRosters(fresh) {
+    // Resolves to whether it did: not once `still` no longer holds.
+    async function applyRosters(fresh, still, ahead = true) {
+      const from = host.team, next = withRosters(from, fresh);
+      let take = null;
+      if (ahead && host.ready) {
+        preparing = true; missed = false;
+        try { take = await host.ready(next); } finally { preparing = false; }
+      }
+      if (!still()) return false;
+      // Another change came in meanwhile: this one goes on top of it.
+      if (host.team !== from) host.team = withRosters(host.team, fresh);
+      else { host.team = next; take?.(); }
+      return true;
+    }
+    function withRosters(team, fresh) {
       const read = [...fresh].filter(([, f]) => Array.isArray(f.roster));
       const listed = new Set(read.flatMap(([, f]) => f.roster.filter(e => !e.leftAt).map(e => e._id)));
       const now = new Map(read.map(([x, f]) => [x.company._id, f]));
-      host.team = { ...host.team, companies: host.team.companies.map(x => {
+      return { ...team, companies: team.companies.map(x => {
         const f = now.get(x.company._id);
         if (!f) return { ...x, employees: x.employees.filter(e => !listed.has(e._id)) };
         return { ...x, estimate: f.estimate ?? x.estimate ?? null, rosterMissing: false,
@@ -148,14 +196,13 @@ const EmployeeLiveSync = (() => {
       const companies = host.team.companies, load = loadId;
       if (!companies.includes(entry)) return null;
       const by = companies.map(x => ({ companyId: x.company._id }));
-      const none = err => { console.warn('[training] company rosters failed', err); return by.map(() => null); };
       const [rosters, estimates] = await Promise.all([
-        trpcManyValues('employee.getCompanyEmployees', by, { fresh: true }).catch(none),
-        trpcManyValues('employee.getCompanyEstimate', by, { fresh: true }).catch(none),
+        trpcManyValues('employee.getCompanyEmployees', by, { fresh: true }),
+        trpcManyValues('employee.getCompanyEstimate', by, { fresh: true }),
       ]);
       if (load !== loadId || host.team.companies !== companies) return null;
-      const read = companies.map((x, i) => x === entry && !Array.isArray(rosters?.[i]) ? { roster, estimate }
-        : { roster: rosters?.[i], estimate: estimates?.[i] ?? null });
+      const read = companies.map((x, i) => x === entry && !Array.isArray(rosters[i]) ? { roster, estimate }
+        : { roster: rosters[i], estimate: estimates[i] ?? null });
       const seen = new Set();
       const settled = read.every(f => Array.isArray(f.roster)
         && f.roster.filter(e => !e.leftAt).every(e => !seen.has(e._id) && seen.add(e._id)));
@@ -171,6 +218,7 @@ const EmployeeLiveSync = (() => {
 
     /** Reads the selected employee's company again, unless it was just read. */
     async function sync() {
+      if (preparing) { missed ||= host.shown(); return; }
       if (!host.team || host.busy() || syncing || !host.shown() || Date.now() - lastSync < SYNC_GAP_MS) return;
       const found = find(host.selected());
       if (!found) return;
@@ -189,11 +237,11 @@ const EmployeeLiveSync = (() => {
         rosters = await rostersAfter(entry, roster, estimate);
       } catch (err) { console.warn('[training] sync failed', err); return; }
       finally { syncing = false; }
-      if (load !== loadId || !Array.isArray(roster) || host.busy() || taken.size || !host.team.companies.includes(entry)) return;   // reloaded meanwhile
-      // Every company's rosters didn't settle: keep the team, read them all next time.
+      // Neither reloaded meanwhile nor waiting for a card.
+      const still = () => load === loadId && !host.busy() && !taken.size && host.team.companies.includes(entry);
+      if (!Array.isArray(roster) || !still()) return;
       if (!rosters) { rescan = true; return; }
       if (rosters.size === host.team.companies.length) rescan = leftEvery(rosters);
-      // Only a new hand, a pick, or someone joining or leaving is a change.
       const same = (x, list) => {
         const before = new Map(x.employees.map(e => [e._id, handState(e)])), live = list.filter(e => !e.leftAt);
         return live.length === before.size && live.every(e => before.get(e._id) === handState(e));
@@ -201,15 +249,20 @@ const EmployeeLiveSync = (() => {
       if ([...rosters].every(([x, f]) => same(x, f.roster))) return;
       const fresh = rosters.get(entry).roster.find(e => !e.leftAt && e._id === old._id);
       const pick = fresh && newestPick(fresh, lastPickAt(old));
-      if (pick) confirmed = { emp: old._id, pick };
+      let seen = confirmed;
+      if (pick) seen = { emp: old._id, pick };
       else if (fresh?.pendingTraining?.offers?.length && JSON.stringify(fresh.pendingTraining) !== JSON.stringify(old.pendingTraining ?? null)) {
-        confirmed = { emp: old._id, newHand: old.pendingTraining?.offers?.length ? 'reroll' : 'dealt' };
-      } else if (confirmed?.emp === old._id) confirmed = null;
-      applyRosters(rosters);
+        seen = { emp: old._id, newHand: old.pendingTraining?.offers?.length ? 'reroll' : 'dealt' };
+      } else if (confirmed?.emp === old._id) seen = null;
+      syncing = true;
+      try { if (!await applyRosters(rosters, still)) return; }
+      finally { syncing = false; }
+      confirmed = seen;
       host.onChange();
+      follow();
     }
 
-    return { taken, take, confirm, sync, loaded,
+    return { taken, take, confirm, sync, loading, loaded,
       /** sync(), once a minute has passed since the last one. */
       tick() { if (Date.now() - lastSync >= SYNC_EVERY_MS) sync(); },
       get confirmed() { return confirmed; } };

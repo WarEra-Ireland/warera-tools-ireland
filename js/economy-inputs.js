@@ -10,12 +10,13 @@ const EconomyInputs = (() => {
   const listOf = (data) => Array.isArray(data) ? data : (data?.items || []);
   const request = (ep, input) => trpc(ep, input, { retry: true });
   const stamped = (data) => ({ data, fetchedAt: new Date().toISOString() });
+  // { [key]: stamped value } for a batch's keys and results, skipping failures.
   const stampedBy = (keys, values) => Object.fromEntries(keys
     .map((key, i) => [key, values[i]]).filter(([, v]) => v != null).map(([key, v]) => [key, stamped(v)]));
 
   /*
    *  Fetch what EconomySnapshot.build needs for a resolved player
-   *  (resolveUsername's result). Pass profile, gameConfig and countries
+   *  (findPlayer's result). Pass profile, gameConfig and countries
    *  when they're already loaded ({ data, fetchedAt }); the rest is fetched
    *  here. `sample` is how many of a product's latest trades its price is
    *  read from (EmployeeCore.PRICE_TRADES.sample). `tools(userId)` reads the
@@ -30,7 +31,7 @@ const EconomyInputs = (() => {
       gameConfig || request('gameConfig.getGameConfig', {}).then(stamped),
       countries || request('country.getAllCountries', {}).then(stamped),
     ]);
-    const traded = [...Object.entries(gameConfig.data?.items || {}).filter(([, it]) => it.productionPoints > 0).map(([code]) => code)];
+    const traded = Object.entries(gameConfig.data?.items || {}).filter(([, it]) => it.productionPoints > 0).map(([code]) => code);
     const [companies, ppValue, gameValues, managerWageStats, sales] = await Promise.all([
       loadCompanies(player),
       request('gameStat.getPpMoneyValue', null).then(stamped).catch(() => null),
@@ -64,7 +65,7 @@ const EconomyInputs = (() => {
           region: regionById[company.region] || null }));
   }
 
-  return { load };
+  return { load, request, stamped, stampedBy };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = EconomyInputs;

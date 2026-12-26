@@ -3,9 +3,7 @@
  *
  *  A single-page shell over the site's tools. The user loads
  *  their name once; switching sub-tabs runs each tool for that name with
- *  no bouncing back to a landing screen. This is the Tools tab's view
- *  (#home); it began life as the "staging" prototype, hence the
- *  StagingTool name kept here to avoid churn.
+ *  no bouncing back to a landing screen.
  *
  *  Reuse without rewrite: each tool is a self-contained IIFE whose DOM
  *  refs are captured once. They stay valid when the nodes are reparented,
@@ -13,23 +11,6 @@
  *  and drives it through the tool's existing activate({u}). Nothing in
  *  mu/advisor/clockin.js changes; borrowed views are handed
  *  back the moment the user leaves home.
- *
- *  Features:
- *    1. Background prefetch. On entry we warm the countries, regions and
- *       game config into the shared trpc cache, so by the time a name is
- *       typed that data is already loaded.
- *    2. Personal tools wait for a username; public tools open immediately.
- *       A loaded name with no tool chosen shows the landing cards beside
- *       the nav, as an overview.
- *    3. Recent usernames. Kept by RecentPlayers (shared.js) as quick-pick
- *       chips, handy for long names. Saved only on SUCCESSFUL resolution
- *       (see the name watcher), so failed searches never pollute the list.
- *    4. URLs. Each tool keeps its own (#advisor?u=<name>), so links and
- *       Back work as anywhere else; the overview is #home?u=<name>.
- *    5. A switcher card above each tool names it and opens every tool in
- *       a panel, grouped by category.
- *    6. A tool listed in TOOL_INFO but not in TOOLS (the Donation Draw)
- *       opens on its own page, outside the shell.
  */
 const ToolkitShell = (() => {
   const TOOLS              = ['advisor', 'clockin', 'training', 'products', 'wealth', 'mu', 'softcap', 'sp-advisor', 'loot', 'fighting-build', 'battle-loot', 'roster'];
@@ -59,8 +40,7 @@ const ToolkitShell = (() => {
   // switcher card and on its landing card. Hosted tools have no title or
   // description of their own. The Donation Draw is listed but not hosted:
   // it keeps its own username box, where blank means Ireland's draw. The
-  // shell would hide that box, carry the loaded name in and never load a
-  // blank one.
+  // shell would carry the loaded name in and never load a blank one.
   const TOOL_INFO = {
     roster:         { icon: '🛰️', title: 'Battle Intel', desc: `Live roster of any country's citizens for war planning: build, pills, health, hunger and who's online.` },
     advisor:        { icon: '🏭', title: 'Migration Advisor', desc: `Find your companies outside your country's core regions and what moving them home is worth.` },
@@ -85,7 +65,6 @@ const ToolkitShell = (() => {
   const $username = document.getElementById('stg-username');
   const $load     = document.getElementById('stg-load');
   const $empty    = document.getElementById('stg-empty');
-  const $emptySub = document.getElementById('stg-empty-sub');
   const $preview  = document.getElementById('stg-preview');
   const $recent   = document.getElementById('stg-recent');
 
@@ -96,30 +75,17 @@ const ToolkitShell = (() => {
   const VIEW = {}; // tool -> { el, placeholder, hosted }
   function capture(tool) {
     if (VIEW[tool]) return VIEW[tool];
-    const el = document.querySelector(`.view[data-view="${tool}"]`);
-    if (!el) return null;
-    VIEW[tool] = { el, placeholder: document.createComment(`stg:${tool}`), hosted: false };
+    VIEW[tool] = { el: document.querySelector(`.view[data-view="${tool}"]`), placeholder: document.createComment(`stg:${tool}`), hosted: false };
     return VIEW[tool];
   }
-  function hideTargets(tool) {
-    const v = VIEW[tool]; if (!v) return [];
-    // The shell provides the username field, so the tool's own lookup bar
-    // (input + recent chips) is hidden. The shared name drives it.
-    return [v.el.querySelector('.stg-idbar')].filter(Boolean);
-  }
-  function setHidden(tool, on) {
-    hideTargets(tool).forEach(el => el.classList.toggle('stg-hide', on));
-  }
   function host(tool) {
-    const v = capture(tool); if (!v || v.hosted) return;
+    const v = capture(tool); if (v.hosted) return;
     v.el.parentNode.insertBefore(v.placeholder, v.el);
     $mount.appendChild(v.el);
     v.hosted = true;
-    setHidden(tool, true);
   }
   function restore(tool) {
     const v = VIEW[tool]; if (!v || !v.hosted) return;
-    setHidden(tool, false);
     if (v.placeholder.parentNode) {
       v.placeholder.parentNode.insertBefore(v.el, v.placeholder);
       v.placeholder.remove();
@@ -202,15 +168,15 @@ const ToolkitShell = (() => {
   function openTool(tool) {
     const params = new URLSearchParams();
     if (state.username && USERNAME_DRIVEN.has(tool)) params.set('u', state.username);
-    go(tool, params);
+    // The address names it already when it couldn't be opened: tried again.
+    if (!go(tool, params)) window.dispatchEvent(new Event('hashchange'));
   }
 
   /* ── Name watcher ───────────────────────────────────────
-   *  A hosted tool rewrites its own URL (#advisor?u=…) only after it has
-   *  resolved the name, and it writes the canonical (correct-case) one. So
-   *  that rewrite is the one reliable signal to commit the name to the
-   *  recent list and adopt its casing. Failed searches never reach a
-   *  rewrite, so they never get saved. */
+   *  A name is committed to the recent list when a hosted tool rewrites its
+   *  URL with it. A tool writes the name as typed before looking it up, but
+   *  that hash is already in the address, so nothing is written; what gets
+   *  here is the game's spelling, once found. A typo never is. */
   let nativeReplace = null;
   function watchNames() {
     if (nativeReplace) return;
@@ -235,49 +201,10 @@ const ToolkitShell = (() => {
     nativeReplace = null;
   }
 
-  /* ── Background prefetch ─────────────────────────────────
-   *  Warm the username-independent bulk data into the shared trpc cache
-   *  so the tools find it hot. Fire-and-forget; failures are swallowed
-   *  (the tools refetch on demand). Runs once per entry. */
-  let prefetchStarted = false;
-
-  /*
-   *  Warm every country's full record. The resolved cache keeps each
-   *  country on its own, so a tool's own batch or single lookup finds it
-   *  hot.
-   */
-  async function warmCountries(arr) {
-    await trpcMany('country.getCountryById',
-      arr.filter(c => c?._id).map(c => ({ countryId: c._id })));
-  }
-
-  function markReady() {
-    if (!$emptySub) return;
-    $emptySub.textContent = 'Data ready. Enter your username to begin.';
-    $emptySub.classList.add('ready');
-  }
-
-  function prefetch() {
-    if (prefetchStarted) return;
-    prefetchStarted = true;
-
-    // Migration Advisor's heavy block.
-    const countriesP = trpc('country.getAllCountries', {}).catch(() => null);
-    trpc('region.getRegionsObject', {}).catch(() => {});
-    trpc('gameConfig.getGameConfig', {}).catch(() => {});
-    countriesP.then(list => {
-      const arr = Array.isArray(list) ? list : (list?.items || []);
-      // Prefetch errors are surfaced when the selected tool performs its own
-      // load; consume them here so a background warm-up cannot create an
-      // unhandled rejection or leave the shell looking permanently busy.
-      warmCountries(arr).then(markReady, markReady);
-    });
-  }
-
   // --- Stage ---
   // What the shell shows: the landing that asks for a name ('gate'), the
-  // landing cards beside the nav once a name is loaded but no tool is
-  // chosen ('overview'), or a tool ('tool').
+  // landing cards once a name is loaded but no tool is chosen ('overview'),
+  // or a tool ('tool').
   function setStage(stage) {
     $side.classList.toggle('hidden', stage === 'gate');
     if (stage === 'gate') setNavOpen(false);
@@ -295,45 +222,32 @@ const ToolkitShell = (() => {
     });
     const info = TOOL_INFO[tool];
     const cat = CATEGORIES.find(c => c.tools.includes(tool));
-    $side.dataset.cat = cat ? cat.key : '';
+    $side.dataset.cat = cat.key;
     const card = (sel, text) => { $navToggle.querySelector(sel).textContent = text; };
-    card('.stg-sw-icon', info ? info.icon : '');
-    card('.stg-sw-cat', cat ? cat.name : '');
-    card('.stg-sw-title', info ? info.title : '');
-    card('.stg-sw-desc', info ? info.desc : '');
+    card('.stg-sw-icon', info.icon);
+    card('.stg-sw-cat', cat.name);
+    card('.stg-sw-title', info.title);
+    card('.stg-sw-desc', info.desc);
   }
 
-  /* Full reset back to the landing state: clear the loaded username, hand
-   *  the active tool's view back, and re-show the preview. Wired to the
-   *  brand link so clicking the title is a clean "start over". */
-  function resetHome() {
+  // Hand the open tool's view back, leaving none open.
+  function closeTool() {
     if (state.active) restore(state.active);
     state.active = null;
-    state.pendingTool = null;
-    state.username = '';
-    state.params = new URLSearchParams();
-    $username.value = '';
-    markActive(null);
-    setStage('gate');
-    // No hash rewrite here: the brand's href="#home" fires the navigation,
-    // and the router re-activates the shell. Because state.username is now
-    // cleared, that re-activation lands on the gated landing. (A replaceState
-    // here would suppress that hashchange and strand other views on-screen.)
   }
 
   /* ── Driving the active tool ─────────────────────────────
    *  Tools' activate() is idempotent: it re-runs only when the passed ?u=
-   *  differs from their own input, so repeated calls are safe no-ops. */
+   *  differs from the name last asked for, so repeated calls are safe no-ops. */
   // Tools that call the employee model on the main thread wait until it is
-  // ready, as the router's MODEL_VIEWS do: the .wasm loads after the page.
+  // ready: the .wasm loads after the page.
   // Only the latest activation runs, so a quick switch away and back
   // doesn't activate twice.
   const MODEL_TOOLS = new Set(['training', 'products', 'sp-advisor', 'fighting-build']);
   let activation = 0;
   function driveActive(refresh = false) {
     const tool = state.active;
-    const mod = MODULES[tool] && MODULES[tool]();
-    if (!mod || typeof mod.activate !== 'function') return;
+    const mod = MODULES[tool]();
     const params = new URLSearchParams(state.params);
     const name = NAME_OPTIONAL.has(tool) ? state.routeName : state.username;
     if (USERNAME_DRIVEN.has(tool) && name) params.set('u', name);
@@ -348,8 +262,8 @@ const ToolkitShell = (() => {
       () => { if (token === activation) modelFailed(tool); });
   }
   function modelFailed(tool) {
-    const el = VIEW[tool] && VIEW[tool].el;
-    if (!el || el.querySelector('.model-error')) return;
+    const { el } = VIEW[tool];
+    if (el.querySelector('.model-error')) return;
     const note = document.createElement('p');
     note.className = 'status error model-error';
     note.setAttribute('role', 'alert');
@@ -377,9 +291,9 @@ const ToolkitShell = (() => {
   // what's inside before typing a name. Clicking one pre-selects it.
   // Landing cards, grouped into sections (same style as the Community tab).
   function renderPreview() {
-    if (!$preview || $preview.dataset.done) return;
+    if ($preview.dataset.done) return;
     const card = t => {
-      const i = TOOL_INFO[t]; if (!i) return '';
+      const i = TOOL_INFO[t];
       return `<button class="tool-card" data-prev="${t}">
         <div class="tool-card-icon">${i.icon}</div>
         <div class="tool-card-body">
@@ -395,27 +309,22 @@ const ToolkitShell = (() => {
     $preview.dataset.done = '1';
   }
 
-  function selectTool(tool, { run = true } = {}) {
-    if (!TOOLS.includes(tool)) return showOverview();
+  function selectTool(tool) {
     setNavOpen(false);
     setStage('tool');
     state.pendingTool = null;
-    if (state.active === tool) { if (run) driveActive(); return; }
+    if (state.active === tool) { driveActive(); return; }
     if (state.active) restore(state.active);
     state.active = tool;
     host(tool);
     markActive(tool);
-    $mount.dataset.active = tool;
-    if (run) driveActive();
+    driveActive();
   }
 
   function showOverview() {
-    if (state.active) restore(state.active);
-    state.active = null;
+    closeTool();
     state.pendingTool = null;
     state.params = new URLSearchParams();
-    delete $mount.dataset.active;
-    markActive(null);
     setStage('overview');
     // Opened as #home with a remembered name: show the name in the URL.
     const params = new URLSearchParams();
@@ -478,13 +387,6 @@ const ToolkitShell = (() => {
     else { state.pendingTool = card.dataset.prev; $username.focus(); }
   });
 
-  // Clicking the brand/title is a clean "start over": reset to the landing
-  // and clear the loaded username. The href="#home" still handles the view
-  // switch when we're coming from another tab; resetHome() clears the state
-  // first, so the router's re-activation lands on the gated landing.
-  const $brand = document.querySelector('.brand');
-  if ($brand) $brand.addEventListener('click', () => resetHome());
-
   // Hand the borrowed views back when leaving the toolkit.
   window.addEventListener('hashchange', () => {
     setNavOpen(false);
@@ -494,25 +396,24 @@ const ToolkitShell = (() => {
       restoreAll();
       state.mounted = false;
       state.active = null;
-      prefetchStarted = false;
     }
   });
 
   return {
     supports: tool => TOOLS.includes(tool),
+    needsName,
     /**
      * Router entry, for #home and for each hosted tool's own route
      * (#advisor?u=Name), which the router passes on as tool=advisor.
-     * @param {URLSearchParams} [params]
+     * @param {URLSearchParams} params
      */
     activate(params) {
       state.mounted = true;
       watchNames();
-      prefetch();
       renderPreview();
 
-      const tool = (params && TOOLS.includes(params.get('tool'))) ? params.get('tool') : null;
-      state.routeName = (params && params.get('u')) || '';
+      const tool = TOOLS.includes(params.get('tool')) ? params.get('tool') : null;
+      state.routeName = (params.get('u') || '').trim();
       const u = state.routeName || state.username || RecentPlayers.active() || '';
 
       state.params = new URLSearchParams(params);
@@ -526,6 +427,7 @@ const ToolkitShell = (() => {
         state.username = u;
         if (tool) selectTool(tool); else showOverview();
       } else {
+        closeTool();
         setStage('gate');
         state.pendingTool = tool;
       }

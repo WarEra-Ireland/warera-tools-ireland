@@ -2,22 +2,10 @@ name: Site
 
 # Builds the site and, on main, deploys it to GitHub Pages.
 #
-# build: wasm/build.sh builds the employee model (wasm/, Rust) into js/wasm/,
-# which the site loads and which isn't in git: this build is the one that
-# ships. Then cargo test runs the crate's unit tests, so a change that fails
-# them never deploys. The build is cached on the model's sources and pins,
-# so a run that changes none of them restores it and skips the Rust steps.
-# Either way the build is started in Node from js/wasm/
-# (through wasm/node.cjs), and .github/scripts/assemble-site.sh copies what ships
-# into _site/, at the paths the files have here, and stamps every ?v= cache
-# tag in index.html and the fighting workers' ?w= from the files' contents,
-# for the Pages artifact, with the newest extension, a release's assets:
-# Firefox's signed file and Chrome's zip (.github/scripts/extension-release.sh). Nobody bumps a
-# tag by hand: the source's tags stay as they are, so a local preview needs
-# the browser cache off. On main,
-# js/wasm/ also goes up on its own with the list of its sources (the
-# employee-model-wasm artifact, kept 90 days), for wasm/fetch.sh: a checkout
-# gets the model without Rust.
+# build: builds the employee model (wasm/, Rust) into js/wasm/, which isn't in
+# git, and runs its unit tests, both skipped when the build is cached. It
+# starts the model in Node, assembles what ships into _site/ with the newest
+# extension, and on main also uploads the model for wasm/fetch.sh.
 #
 # deploy: main only (a push, a dispatch, or a call from another workflow),
 # never a pull request. It needs Pages set to deploy from GitHub Actions.
@@ -36,7 +24,7 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: The commit to build, when it isn't the commit the caller's run started on (a data bot passes the commit it pushed).
+        description: The commit to build, when it isn't the commit the caller's run started on (the data bot passes the commit it pushed).
         type: string
         default: ""
 
@@ -148,7 +136,7 @@ jobs:
 
       # On main the model also goes up on its own, for wasm/fetch.sh, with
       # sources.txt: the commit and the list of its sources. Every run on
-      # main uploads one, the data bots' included, so the newest is never
+      # main uploads one, the data bot's included, so the newest is never
       # near the end of its 90 days.
       - name: Collect the employee model for wasm/fetch.sh
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

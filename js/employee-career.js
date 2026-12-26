@@ -6,27 +6,19 @@
  * `options` come from EmployeePlanner.careerOptions, whose `career` handle
  * holds the subject's company, the hand and the caches. This file keeps the
  * EmployeeCareer API over it: `batch` runs the module a few transitions per
- * step, so `run` keeps its chunking, progress and cancel; `compare` and
- * `random` are the module's (careerCompare, careerRandom). The page merges
+ * step, so `run` keeps its chunking, progress and cancel. The page merges
  * and compares the workers' results with the module's careerMerge and
- * careerCompare directly. */
+ * careerCompare directly.
+ *
+ * Batches merged from several workers can differ from one worker's in their
+ * last digits. `run` with `apart` gives each career by itself instead, and
+ * `gather` adds them up as the module adds up a batch, to the last digit. */
 const EmployeeCareer = (() => {
-  const node = typeof module !== 'undefined' && typeof require === 'function';
-  const M = typeof EmployeeModel !== 'undefined' ? EmployeeModel : node ? require('./employee-model.js') : null;
-  const api = () => {
-    if (!M?.api) throw Error('The employee model is not ready: wait for EmployeeModel.ready.');
-    return M.api;
-  };
   // Transitions the module runs per step of the generator.
   const STEP = 64;
-  const random = (seed, pair, step, purpose) => api().careerRandom(seed, pair, step, purpose);
 
-  // Arm i against arm j: { mean, standardError } of the difference.
-  const compare = (s, i, j) => api().careerCompare(s, i, j);
-
-  // Yields { completed, decisions, candidates, transitions } as it goes;
-  // returns { version, start, n, mean, m2, curve, decisions, candidates,
-  // transitions, rerolls, projections, pools }.
+  // Yields { completed } as it goes; returns { start, n, mean, m2,
+  // curve, decisions, candidates, transitions, rerolls, projections, pools }.
   function* batch({ career, seed, start = 0, count }) {
     if (!career) throw Error('Career options come from EmployeePlanner.careerOptions.');
     const run = career.batch(seed, start, count);
@@ -39,17 +31,47 @@ const EmployeeCareer = (() => {
     } finally { run.free(); }
   }
 
-  async function run(options, { signal, chunkSteps = 128, chunkMs = 8, yieldTask = () => new Promise(resolve => setTimeout(resolve, 0)), onProgress = () => {} } = {}) {
-    if (!Number.isInteger(chunkSteps) || chunkSteps < 1) throw Error('Invalid chunk size');
-    if (!Number.isFinite(chunkMs) || chunkMs <= 0) throw Error('Invalid chunk duration');
-    const iterator = batch(options);
+  // The same careers one by one: yields { completed } after each, returns
+  // [{ totals, curve }], its profit by arm and cumulative by day.
+  function* singles({ career, seed, start = 0, count }) {
+    if (!career) throw Error('Career options come from EmployeePlanner.careerOptions.');
+    const careers = [];
+    while (careers.length < count) {
+      const run = career.batch(seed, start + careers.length, 1);
+      try {
+        while (!run.step(STEP));
+        const { mean, curve } = run.result();
+        careers.push({ totals: mean, curve });
+      } finally { run.free(); }
+      yield { completed: careers.length };
+    }
+    return careers;
+  }
+
+  // Consecutive careers (singles') as the one batch they make: { n, mean,
+  // m2, curve }, by the module's own running sums in the same order.
+  function gather(careers) {
+    const arms = careers[0].totals.length, days = careers[0].curve[0].length;
+    const mean = new Array(arms).fill(0), m2 = mean.map(() => new Array(arms).fill(0)), curve = mean.map(() => new Array(days).fill(0));
+    careers.forEach(({ totals, curve: paths }, k) => {
+      const before = totals.map((x, i) => x - mean[i]);
+      for (let i = 0; i < arms; i++) mean[i] += before[i] / (k + 1);
+      for (let i = 0; i < arms; i++) {
+        for (let j = 0; j < arms; j++) m2[i][j] += before[i] * (totals[j] - mean[j]);
+        for (let d = 0; d < days; d++) curve[i][d] += paths[i][d];
+      }
+    });
+    return { n: careers.length, mean, m2, curve };
+  }
+
+  async function run(options, { apart = false, signal, chunkSteps = 128, chunkMs = 8, yieldTask = () => new Promise(resolve => setTimeout(resolve, 0)), onProgress = () => {} } = {}) {
+    const iterator = apart ? singles(options) : batch(options);
     let progress;
     try {
       for (;;) {
         if (signal?.aborted) return { cancelled: true };
         const started = performance.now();
         for (let i = 0; i < chunkSteps; i++) {
-          if (signal?.aborted) return { cancelled: true };
           const next = iterator.next();
           if (next.done) return { cancelled: false, result: next.value };
           progress = next.value;
@@ -60,10 +82,6 @@ const EmployeeCareer = (() => {
       }
     } finally { iterator.return(); }
   }
-  const EmployeeCareer = { random, batch, run, compare };
-  // The module's constants, read once it is ready.
-  Object.defineProperty(EmployeeCareer, 'VERSION', { enumerable: true, get: () => api().careerConstants().version });
-  Object.defineProperty(EmployeeCareer, 'MAX_REROLLS', { enumerable: true, get: () => M.MAX_REROLLS });
-  return EmployeeCareer;
+  return { batch, run, gather };
 })();
 if (typeof module !== 'undefined') module.exports = EmployeeCareer;

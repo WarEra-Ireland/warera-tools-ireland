@@ -36,8 +36,7 @@ const HandBar = (() => {
 
   /** The line and its bar, empty: set fills them. */
   function make() {
-    const el = document.createElement('div'), says = document.createElement('div'), bar = document.createElement('div');
-    el.style.cssText = 'margin-top:6px;pointer-events:none;font-size:.75rem;line-height:1.35;color:#7AA1A9;text-align:center;';
+    const el = GameLook.line(), says = document.createElement('div'), bar = document.createElement('div');
     says.style.fontVariantNumeric = 'tabular-nums';
     bar.style.cssText = 'display:flex;gap:3px;margin-top:4px;';
     bar.setAttribute('role', 'progressbar');

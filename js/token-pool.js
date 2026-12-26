@@ -82,7 +82,7 @@ const TokenPoolPage = (() => {
 
   /*
    *  One request to the Worker's pool routes: { ok, data } or { ok: false,
-   *  code, info, retryAfter }. Nothing is logged: a failed request's body is
+   *  code, retryAfter }. Nothing is logged: a failed request's body is
    *  the token.
    */
   async function call(path, body, { fresh = false } = {}) {
@@ -98,7 +98,7 @@ const TokenPoolPage = (() => {
     if (res.ok && data) return { ok: true, data };
     const error = data?.error;
     const code = typeof error === 'string' ? (error === 'origin not allowed' ? 'origin' : 'unknown') : error?.code || 'unknown';
-    return { ok: false, code, info: error, retryAfter: Number(res.headers.get('Retry-After')) || null };
+    return { ok: false, code, retryAfter: Number(res.headers.get('Retry-After')) || null };
   }
 
   // The remembered player's current name and Premium, for finding their row.
@@ -145,17 +145,12 @@ const TokenPoolPage = (() => {
 
   function tag(kind, text) { return el('span', `tp-tag tp-tag-${kind}`, text); }
 
-  function actionButton(act, label, className) {
-    const button = el('button', className, label);
-    button.type = 'button';
-    button.dataset.act = act;
-    return button;
-  }
-
   // What a lender can do with their row: Change opens the seat's form.
   function rowActions() {
     const actions = el('div', 'tp-row-actions');
-    const change = actionButton('change', 'Change', 'tp-quiet');
+    const change = el('button', 'tp-quiet', 'Change');
+    change.type = 'button';
+    change.dataset.act = 'change';
     change.setAttribute('aria-label', 'Change my token or whether I am named');
     actions.append(change);
     actions.hidden = mode !== 'lend' || Boolean(elsewhere);
@@ -284,8 +279,8 @@ const TokenPoolPage = (() => {
   // --- Messages ---
 
   /*
-   *  The answer under the list: a title, a line of text and, where there is
-   *  a choice to make, buttons. Focus moves to it, so a keyboard or screen
+   *  The answer under the list: a title, a line of text and, for a
+   *  token the game refused, a link to its settings. Focus moves to it, so a keyboard or screen
    *  reader user lands on the outcome; not for one found on arriving.
    */
   function say(tone, title, text, actions = [], { focus = true } = {}) {
@@ -309,8 +304,7 @@ const TokenPoolPage = (() => {
   function sayProblem(code, details) {
     const problem = Core.problem(code, details);
     if (problem.field) return fieldNote(problem.text, true);
-    const text = code === 'origin' || code === 'site_only' ? DATA_MESSAGES.originNotAllowed() : problem.text;
-    say(problem.tone, problem.title, text, problem.settings ? [settingsLink()] : []);
+    say(problem.tone, problem.title, problem.text, problem.settings ? [settingsLink()] : []);
   }
 
   function clearResult() { $result.replaceChildren(); }
@@ -420,7 +414,6 @@ const TokenPoolPage = (() => {
 
   // A lender's Change: the seat opens again with the form.
   function openSeat(named) {
-    if (elsewhere) return;
     mode = 'change';
     clearResult();
     emptyForm();
@@ -477,8 +470,7 @@ const TokenPoolPage = (() => {
     activate() {
       if (!started) {
         started = true;
-        const marker = remembered();
-        if (marker) mine = { ...marker };
+        mine = remembered();
         render();
       } else if (!busy) {
         // An answer counts only for the visit it was given on: from now on

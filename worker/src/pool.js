@@ -52,8 +52,8 @@ const PROBLEMS = {
 };
 
 const reply = (status, body, headers) => ({ status, body, headers });
-export const fail = (status, code, message, extra = {}, headers) =>
-  reply(status, { error: { code, message, ...extra } }, headers);
+export const fail = (status, code, message, headers) =>
+  reply(status, { error: { code, message } }, headers);
 const problem = code => fail(PROBLEMS[code][0], code, PROBLEMS[code][1]);
 
 // Seconds the caller has to wait, or 0 when this try is allowed.
@@ -164,21 +164,11 @@ function asPlayer(userId, user) {
   return { userId, username: user.username, premium: Boolean(user.infos?.isPremium) };
 }
 
-// The owner's current name and whether their account has Premium.
-async function playerOf(userId, token) {
-  try {
-    const res = await askGame(`user.getUserLite?input=${encodeURIComponent(JSON.stringify({ userId }))}`, token);
-    if (!res.ok) return null;
-    return asPlayer(userId, (await res.json())?.result?.data);
-  } catch {
-    return null;
-  }
-}
-
 /*
- *  The same for several players in one request, as a Map from user id. A
- *  player the game did not answer for is not in it, and neither is anyone if
- *  the request failed.
+ *  The current names of these players and whether their accounts have
+ *  Premium, asked in one request, as a Map from user id. A player the game
+ *  did not answer for is not in it, and neither is anyone if the request
+ *  failed.
  */
 async function playersNow(userIds, token) {
   const procs = userIds.map(() => 'user.getUserLite').join(',');
@@ -367,11 +357,10 @@ export async function refreshLent(env, own, sent) {
       extras.push({ row, userId: row.userId, keeper: null });
       continue;
     }
-    const username = row.user_id ? player?.username ?? row.username : row.username;
-    const premium = row.user_id && player ? Number(player.premium) : row.premium;
+    const username = player?.username ?? row.username;
+    const premium = player ? Number(player.premium) : row.premium;
     if (username === row.username && premium === row.premium && checkedAt === row.checked_at) continue;
-    // Only while the row has the owner the run read (`IS` also matches no
-    // owner): a run that overlaps this one may have named it meanwhile.
+    // IS, not =: the row may have no owner.
     writes.push(db.prepare(
       'UPDATE pool_tokens SET username = ?, premium = ?, checked_at = ? WHERE token_hash = ? AND user_id IS ?',
     ).bind(username, premium, checkedAt, row.token_hash, row.user_id));
@@ -424,7 +413,7 @@ export async function notSetUp(env) {
   return env.DB && await sealingKey(env) ? null : fail(503, 'not_configured', 'The token pool is not set up.');
 }
 
-const ROW = 'token_hash, user_id, username, premium, listed, added_at, token_tail';
+const ROW = 'user_id, username, premium, listed, added_at, token_tail';
 
 const playerOfRow = row => row.user_id
   ? { userId: row.user_id, username: row.username, premium: Boolean(row.premium) }
@@ -470,7 +459,7 @@ async function lend(env, body) {
   if (owner.problem) return problem(owner.problem);
   let player = null, held = null;
   if (owner.userId) {
-    player = await playerOf(owner.userId, token);
+    player = (await playersNow([owner.userId], token)).get(owner.userId);
     if (!player) return problem('game_unavailable');
     held = await db.prepare(`SELECT ${ROW} FROM pool_tokens WHERE user_id = ?`).bind(player.userId).first();
   }
@@ -520,31 +509,28 @@ async function bodyWithin(request, max) {
     }
     parts.push(value);
   }
-  const whole = new Uint8Array(size);
-  let at = 0;
-  for (const part of parts) {
-    whole.set(part, at);
-    at += part.byteLength;
-  }
-  return new TextDecoder().decode(whole);
+  return new TextDecoder().decode(await new Blob(parts).arrayBuffer());
 }
 
 /*
- *  `fromSite` is true for a request carrying one of the site's origins. The
- *  proxy answers scripts that send no Origin; this route doesn't, since only
- *  the page has a reason to call it. A script can forge the header, so
- *  this is a speed bump beside the per-address cap, not a lock.
+ *  `fromPage` is true for a request carrying one of the site's origins or a
+ *  browser extension's: any extension's, not only ours, since Firefox gives
+ *  each install an origin of its own. The proxy answers scripts that send no
+ *  Origin; this route doesn't, since only a page has a reason to call it. A
+ *  script can forge the header, so this is a speed bump beside the
+ *  per-address cap, not a lock: what counts is that the game accepts the
+ *  token.
  */
-export async function handlePool(request, env, url, fromSite) {
+export async function handlePool(request, env, url, fromPage) {
   if (url.pathname !== '/pool/tokens') return fail(404, 'no_route', 'not found');
   if (request.method !== 'POST') return fail(405, 'bad_request', 'POST required');
-  if (!fromSite) return fail(403, 'site_only', 'Tokens are lent on the site.');
+  if (!fromPage) return fail(403, 'site_only', 'Tokens are lent on the site.');
   const missing = await notSetUp(env);
   if (missing) return missing;
 
   const wait = waitFor(request);
   if (wait) {
-    return fail(429, 'too_many', 'Too many tries. Wait a minute and try again.', {}, { 'Retry-After': String(wait) });
+    return fail(429, 'too_many', 'Too many tries. Wait a minute and try again.', { 'Retry-After': String(wait) });
   }
 
   let text = '';

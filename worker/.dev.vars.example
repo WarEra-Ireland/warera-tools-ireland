@@ -2,5 +2,7 @@
 # One or more game API tokens, comma-separated. WARERA_API_KEY (singular)
 # is still honoured if WARERA_API_KEYS is unset.
 WARERA_API_KEYS=""
-DISCORD_WEBHOOK_URL=""
+# For the tokens players lend: 32 random bytes, base64 (openssl rand -base64 32).
+# Without it the token pool answers "not_configured".
+POOL_TOKEN_KEY=""
 ALLOWED_ORIGINS="http://localhost:8000,http://127.0.0.1:8000"

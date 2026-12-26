@@ -8,8 +8,8 @@
  *
  *  The build gives EXTENSION (FrameLink): { name, request(url, init),
  *  get(name, fallback), set(name, value), note(), report() }. In Chrome it
- *  also gives PAGE_LINK (PageLink): the extension's script in the page's
- *  own world, which reads the game's components and listens to its fetch
+ *  also gives PAGE_LINK: the extension's script in the page's own
+ *  world, which reads the game's components and listens to its fetch
  *  for the script, since a Chrome content script can see neither.
  */
 const Bridge = (() => {
@@ -29,15 +29,14 @@ const Bridge = (() => {
   // apart from the page. Firefox shows it the page's window behind
   // wrappedJSObject, and the page can only call a function handed over with
   // exportFunction: one put there as it is would break the game. Chrome
-  // gives neither, so `handOver` is null there, and the page is read
-  // through PAGE_LINK.
+  // gives neither: there the page is read through PAGE_LINK.
   const page = window.wrappedJSObject || window;
-  const handOver = typeof exportFunction === 'function' ? (fn) => exportFunction(fn, page) : null;
+  const handOver = (fn) => exportFunction(fn, page);
   // Where the page's world is read for the script: by the extension's script there (Chrome), or here.
   const pageLink = typeof PAGE_LINK === 'object' && PAGE_LINK ? PAGE_LINK : null;
-  // How to go under the page's fetch (GameData.listen), or null when there is no way to.
-  const tap = pageLink ? pageLink.tap : handOver ? (hooks) => GameData.tap(page, handOver, hooks) : null;
+  // How to go under the page's fetch (GameData.listen).
+  const tap = pageLink ? pageLink.tap : (hooks) => GameData.tap(page, handOver, hooks);
 
-  return { request, get, set, extension, handOver, pageLink, tap };
+  return { request, get, set, extension, pageLink, tap };
 })();
 const fetch = Bridge.request;

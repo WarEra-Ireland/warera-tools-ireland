@@ -11,7 +11,7 @@
  */
 const HireRules = (() => {
   const pct = p => `${Math.round(p * 100)}%`;
-  const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const coins = n => `₿${Math.abs(n).toFixed(3)}`;
   // How many points under the bar, as the marks show them, still counts as a tie.
   const NEAR = 2;
@@ -51,7 +51,6 @@ const HireRules = (() => {
    * and whether rerolls keep it ('kept', 'dropped' or unknown).
    */
   function legend(hand, { boost = 0, scout = null } = {}) {
-    if (!hand) return 'Irish tools: judging this hand…';
     if (hand.error) return `Irish tools: ${hand.error}`;
     if (!hand.take) {
       const missing = (hand.cands || []).find(c => c.missing?.length)?.missing;
@@ -86,6 +85,6 @@ const HireRules = (() => {
     return `Leave the slot empty: nobody here earns more than they cost, and rerolling is unlikely to find one who does.${scouted}`;
   }
 
-  return { marks, legend, NEAR };
+  return { marks, legend };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = HireRules;

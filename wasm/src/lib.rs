@@ -13,8 +13,7 @@
 //! - The projection (project.rs): what a company's roster earns, hour by
 //!   hour, over the horizon.
 //! - The career simulation (career.rs; `Career`, `CareerRun`).
-//! - Card pricing and retention (pricing.rs; `CardSession`,
-//!   `RetentionSession`).
+//! - Card pricing and retention (pricing.rs; `CardSession`).
 //! - The keep step and recruiting over a snapshot (keep.rs;
 //!   `KeepSession`).
 //! - The planner (planner.rs; `evaluate`, `Recommend`), its input checks
@@ -22,7 +21,7 @@
 //! - What a toolbox is worth to a snapshot's workforce (toolbox.rs;
 //!   `toolboxValue`).
 //! - Shared: the boundary's value type (io.rs), the result shapes (out.rs),
-//!   the caches (cache.rs) and the sorts (sort.rs).
+//!   the caches (cache.rs), the sorts (sort.rs) and the allocator (alloc.rs).
 //!
 //! The boundary:
 //! - every data input and result is `Js<T>` (io.rs): the export names the
@@ -38,6 +37,8 @@
 //!   inside, numbers are plain `f64`;
 //! - no `serde_json`, and no `Debug`/`format!` in shipped code (size).
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod alloc;
 mod cache;
 mod cards;
 mod career;
@@ -70,6 +71,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
+#[cfg(target_arch = "wasm32")]
+#[global_allocator]
+static ALLOCATOR: alloc::SmallBlocks = alloc::SmallBlocks::new();
+
 /// Runs `f` with the JS `price` callback as the given price, or with the
 /// model's own prices if it isn't a function.
 fn with_price<T>(callback: &JsValue, f: impl FnOnce(&Price<JsValue>) -> T) -> T {
@@ -94,26 +99,10 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").into()
 }
 
-/// The game constants (`cfg::CFG`), with `traitProductionPaid` as it is now.
+/// The game constants (`cfg::CFG`).
 #[wasm_bindgen]
 pub fn config() -> Result<Js<cfg::Config>, JsValue> {
-    let mut c = cfg::CFG;
-    c.trait_production_paid = cfg::trait_production_paid();
-    Js::new(&c)
-}
-
-/// `CFG.traitProductionPaid`: whether the wage is paid on own-trait
-/// Production too. Off, as the game has it; tests turn it on to model it.
-#[wasm_bindgen(js_name = traitProductionPaid)]
-pub fn trait_production_paid() -> bool {
-    cfg::trait_production_paid()
-}
-#[wasm_bindgen(js_name = setTraitProductionPaid)]
-pub fn set_trait_production_paid(on: bool) {
-    if on != cfg::trait_production_paid() {
-        fresh::clear_own_tables();
-    }
-    cfg::set_trait_production_paid(on);
+    Js::new(&cfg::CFG)
 }
 
 /// `cfg::tax_happiness_loss`: the happiness an employee tax of `tax` % takes.
@@ -122,27 +111,10 @@ pub fn tax_happiness_loss(tax: f64) -> f64 {
     cfg::tax_happiness_loss(tax)
 }
 
-/// `hourly::engine_share`: how many times the Automated Engine's own output
-/// an employee with these trait codes adds beside `coworkers` coworkers
-/// (1 for Talks to Machines alone). Unknown codes add nothing.
-#[wasm_bindgen(js_name = engineShare)]
-pub fn engine_share(codes: Vec<String>, coworkers: f64) -> f64 {
-    let traits: Vec<traits::Trait> =
-        codes.iter().filter_map(|c| traits::Trait::from_code(c)).collect();
-    hourly::engine_share(&traits, coworkers)
-}
-
 /// `[{ code, polarity, weight, gender?, partner?, arg?, priced }]`, in trait id order.
 #[wasm_bindgen(js_name = traitRules)]
 pub fn trait_rules() -> Result<Js<&'static [traits::Rule]>, JsValue> {
     Js::new(&traits::RULES)
-}
-
-/// The pairs no employee holds both of (`traits::EXCLUSIVE`):
-/// `[[code, code]]`.
-#[wasm_bindgen(js_name = exclusivePairs)]
-pub fn exclusive_pairs() -> Result<Js<Vec<[&'static str; 2]>>, JsValue> {
-    Js::new(&traits::EXCLUSIVE.iter().map(|&(a, b)| [a.code(), b.code()]).collect())
 }
 
 /// The cards priced by number (`cards::numeric_cards`): `{ rarity: [card] }`.
@@ -153,34 +125,10 @@ pub fn numeric_cards() -> Result<Js<OrderedMap<&'static [cards::Card]>>, JsValue
     ))
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Tables {
-    default_employee: out::DefaultEmployee,
-    default_context: OrderedMap<f64>,
-    default_situation: model::DefaultSituation,
-}
-
-/// The model's other tables: `DEFAULT_EMPLOYEE`, `DEFAULT_CONTEXT` and
-/// `DEFAULT_SITUATION`.
-#[wasm_bindgen]
-pub fn tables() -> Result<Js<Tables>, JsValue> {
-    let default_context = Context::default();
-    Js::new(&Tables {
-        default_employee: out::DefaultEmployee,
-        default_context: OrderedMap(vec![
-            ("sellRatio".into(), default_context.sell_ratio),
-            ("toolboxValue".into(), default_context.toolbox_value),
-            ("management".into(), default_context.management),
-            ("energyValue".into(), 0.0),
-        ]),
-        default_situation: model::DEFAULT_SITUATION,
-    })
-}
-
 /// A decoded planner snapshot (snapshot.rs), held in the module: sessions
 /// made from it share it. Free it with `free()` when done (the glue also
-/// frees it on garbage collection); a session keeps what it needs.
+/// frees it on garbage collection); a session keeps what it needs. A plain
+/// snapshot changed in place takes a new handle: nothing is cached for it.
 #[wasm_bindgen]
 pub struct Snapshot(Rc<snapshot::Snapshot>);
 
@@ -210,32 +158,7 @@ impl Snapshot {
     pub fn with_days(&self, days: f64) -> Snapshot {
         let mut s = (*self.0).clone();
         s.days = days;
-        s.days_integer = days.is_finite() && days.trunc() == days;
         Snapshot(Rc::new(s))
-    }
-
-    #[wasm_bindgen(getter, js_name = employeeCount)]
-    pub fn employee_count(&self) -> usize {
-        self.0.employees.len()
-    }
-
-    /// An employee's known traits as ids (`traitRules` order).
-    #[wasm_bindgen(js_name = traitIds)]
-    pub fn trait_ids(&self, employee: usize) -> Vec<u8> {
-        if employee >= self.0.employees.len() {
-            return Vec::new();
-        }
-        self.0.trait_set(employee).iter().map(|t| t.id()).collect()
-    }
-
-    /// The index of an employee's company in `companies`, if it has one.
-    #[wasm_bindgen(js_name = companyIndex)]
-    pub fn company_index(&self, employee: usize) -> Option<u32> {
-        self.0
-            .employees
-            .get(employee)
-            .and_then(|e| self.0.first_company(e.record.company))
-            .map(|i| i as u32)
     }
 }
 
@@ -253,7 +176,7 @@ pub struct Subject {
 #[wasm_bindgen]
 impl Subject {
     /// `e` and `ctx` decoded with the defaults (model.rs); `ctx` undefined
-    /// or null is `DEFAULT_CONTEXT`.
+    /// or null is the default context.
     #[wasm_bindgen(constructor)]
     pub fn new(e: Js<RulesEmployee>, ctx: Js<Option<Context>>) -> Result<Subject, JsValue> {
         Ok(Subject {
@@ -319,36 +242,6 @@ impl Subject {
         rules::Worth { value, apart }.on(&self.employee, at)
     }
 
-    #[wasm_bindgen(js_name = secondWindValue)]
-    pub fn second_wind_value(
-        &self,
-        gain: f64,
-        depth: Option<f64>,
-        price_fn: JsValue,
-    ) -> Result<f64, JsValue> {
-        let depth = depth_or(depth, 1.0);
-        with_price(&price_fn, |price| {
-            rules::second_wind_value(&self.employee, gain, &self.context, depth, price, &self.memo)
-        })
-    }
-
-    #[wasm_bindgen(js_name = futureLuckValue)]
-    pub fn future_luck_value(&self, delta: f64) -> f64 {
-        rules::future_luck_value(&self.employee, delta, &self.context, &self.memo)
-    }
-
-    #[wasm_bindgen(js_name = expectedTrainingValue)]
-    pub fn expected_training_value(
-        &self,
-        depth: Option<f64>,
-        price_fn: JsValue,
-    ) -> Result<f64, JsValue> {
-        let depth = depth_or(depth, 0.0);
-        with_price(&price_fn, |price| {
-            rules::expected_training_value(&self.employee, &self.context, depth, price, &self.memo)
-        })
-    }
-
     #[wasm_bindgen(js_name = potentialValue)]
     pub fn potential_value(&self, potential: f64, alt: f64, training_value: Option<f64>) -> f64 {
         rules::potential_value(
@@ -361,22 +254,9 @@ impl Subject {
         )
     }
 
-    #[wasm_bindgen(js_name = rolledTraitValue)]
-    pub fn rolled_trait_value(&self, genders: Vec<String>) -> f64 {
-        rules::rolled_trait_value(&self.employee, &self.context, &genders)
-    }
-
     #[wasm_bindgen(js_name = hourlyProfit)]
     pub fn hourly_profit(&self) -> f64 {
         rules::hourly_profit(&self.employee, &self.context)
-    }
-    #[wasm_bindgen(js_name = marginPerPoint)]
-    pub fn margin_per_point(&self) -> f64 {
-        rules::margin_per_point(&self.employee, &self.context)
-    }
-    #[wasm_bindgen(js_name = careerBonus)]
-    pub fn career_bonus(&self, rate: f64) -> f64 {
-        rules::career_bonus(&self.employee, rate)
     }
 
     #[wasm_bindgen(js_name = wildCardOutcomes)]
@@ -405,12 +285,6 @@ impl Subject {
     pub fn long_shot_chance(&self) -> f64 {
         rules::long_shot_chance(&self.employee)
     }
-
-    /// On the context's situation.
-    #[wasm_bindgen(js_name = comparisonProduction)]
-    pub fn comparison_production(&self, day: f64) -> f64 {
-        rules::comparison_production(&self.employee, &self.context.situation, day)
-    }
 }
 
 /// `workingDays`: days left to retirement, if known (see `WorkingLife`).
@@ -434,10 +308,10 @@ pub fn card_horizon(working_days: Vec<f64>) -> f64 {
 }
 
 /// `paidProduction`: the Production the wage is paid on, never below 1;
-/// None when the employee's Production is unknown (see `OwnProduction`).
+/// None when `production` is unknown.
 #[wasm_bindgen(js_name = paidProduction)]
-pub fn paid_production(employee: Js<model::OwnProduction>) -> Result<Option<f64>, JsValue> {
-    Ok(employee.decode()?.paid())
+pub fn paid_production(production: Option<f64>) -> Option<f64> {
+    model::known(production).map(project::paid_production)
 }
 
 /// An item as `gameMargins` reads it: `{ productionPoints, productionNeeds:
@@ -533,16 +407,11 @@ fn stat_or_none(value: f64) -> f64 {
     if value.is_finite() { value } else { 0.0 }
 }
 
-/// `toolboxRate`.
-#[wasm_bindgen(js_name = toolboxRate)]
-pub fn toolbox_rate(luck: f64) -> f64 {
-    rules::toolbox_rate(stat_or_none(luck))
-}
-
 /// `toolboxValue(snapshot)`: what one more toolbox is worth to the
 /// snapshot's workforce in the long run, in money: its tool scraps at what
 /// they earn at the seats, and the craft's steel (`steelPrice`) its tool
-/// saves (toolbox.rs).
+/// saves (toolbox.rs). About 0.2 ms for 36 employees, the snapshot's decode
+/// included.
 #[wasm_bindgen(js_name = toolboxValue)]
 pub fn toolbox_value(snapshot: &Snapshot) -> f64 {
     toolbox::value(&snapshot.0)
@@ -580,28 +449,6 @@ pub fn wild_card_risk(held: Vec<String>, gender: Option<String>) -> Option<f64> 
     rules::wild_card_risk(&trait_codes(&held), gender.as_deref())
 }
 
-/// `peerProduction`: each row's Production after peer effects.
-#[wasm_bindgen(js_name = peerProduction)]
-pub fn peer_production(rows: Js<Vec<rules::PeerRow>>) -> Result<Vec<f64>, JsValue> {
-    Ok(rules::peer_production(&rows.decode()?))
-}
-
-/// `energyOn`: what 10 energy earns elsewhere `day` days from now, in the
-/// context's `energyValue`.
-#[wasm_bindgen(js_name = energyOn)]
-pub fn energy_on(context: Js<Context>, day: f64) -> Result<f64, JsValue> {
-    Ok(rules::energy_on(&context.decode()?.energy, day))
-}
-
-/// `candidateValue`: a typed-in candidate over their working life, in PP.
-#[wasm_bindgen(js_name = candidateValue)]
-pub fn candidate_value(
-    candidate: Js<fresh::Candidate>,
-    options: Js<fresh::CandidateOptions>,
-) -> Result<Js<fresh::CandidateValue>, JsValue> {
-    Js::new(&fresh::candidate_value(&candidate.decode()?, &options.decode()?))
-}
-
 /// `freshSetValue`: what a paid hand of candidates is worth, the pick
 /// seeing each candidate's whole card (see fresh.rs).
 #[wasm_bindgen(js_name = freshSetValue)]
@@ -609,7 +456,9 @@ pub fn fresh_set_value(
     groups: Js<Vec<fresh::Group>>,
     options: Js<fresh::FreshSetOptions>,
 ) -> Result<FreshSet, JsValue> {
-    Ok(FreshSet(Rc::new(fresh::fresh_set_value(&groups.decode()?, &options.decode()?)?)))
+    let set = fresh::fresh_set_value(&groups.decode()?, &options.decode()?)
+        .ok_or_else(|| JsValue::from_str("freshSetValue: no groups"))?;
+    Ok(FreshSet(Rc::new(set)))
 }
 
 /// `dealCandidates({ management, perRarity, seed })`: candidates dealt as
@@ -618,32 +467,24 @@ pub fn fresh_set_value(
 #[wasm_bindgen(js_name = dealCandidates)]
 pub fn deal_candidates(options: Js<DealOptions>) -> Result<Js<Vec<fresh::Dealt>>, JsValue> {
     let o = options.decode()?;
-    let per = model::known(o.per_rarity).map_or(4, |n| n.max(0.0) as u32);
-    let seed = model::known(o.seed).map_or(1, |n| n as u32);
-    Js::new(&fresh::deal_candidates(model::known(o.management).unwrap_or(0.0), per, seed))
+    Js::new(&fresh::deal_candidates(o.management, o.per_rarity as u32, o.seed as u32))
 }
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DealOptions {
-    management: Option<f64>,
-    per_rarity: Option<f64>,
-    seed: Option<f64>,
+    management: f64,
+    per_rarity: f64,
+    seed: f64,
 }
 
-/// `freshSetOfValues(candidates, slots)`: a paid hand of `slots` drawn
-/// from candidates whose worth is known ([{ value, days, weight }]), at a
-/// slot rate of 0 (see fresh.rs `fresh_set_of_values`).
+/// `freshSetOfValues(candidates)`: a paid hand drawn from candidates whose
+/// worth is known ([{ value, days, weight }]), at a slot rate of 0 (see
+/// fresh.rs `fresh_set_of_values`).
 #[wasm_bindgen(js_name = freshSetOfValues)]
-pub fn fresh_set_of_values(
-    candidates: Js<Vec<fresh::Weighed>>,
-    slots: Option<f64>,
-) -> Result<FreshSet, JsValue> {
-    let slots = model::known(slots).map_or(fresh_slots(), |n| n.max(1.0) as u32);
+pub fn fresh_set_of_values(candidates: Js<Vec<fresh::Weighed>>) -> Result<FreshSet, JsValue> {
+    let slots = cfg::CFG.recruiting.candidate_slots as u32;
     Ok(FreshSet(Rc::new(fresh::fresh_set_of_values(&candidates.decode()?, slots))))
-}
-fn fresh_slots() -> u32 {
-    cfg::CFG.recruiting.candidate_slots as u32
 }
 
 /// A paid hand's value; `beat(bar)`, `bar(costs, day)` and `run(costs, day)` read
@@ -653,9 +494,9 @@ pub struct FreshSet(Rc<fresh::FreshSet>);
 
 #[wasm_bindgen]
 impl FreshSet {
-    /// `{ best, gross, days, rate, average, coworkers }`.
-    pub fn summary(&self) -> Result<Js<fresh::Summary>, JsValue> {
-        Js::new(&self.0.summary())
+    /// `{ best, gross, days, rate }`.
+    pub fn summary(&self) -> Result<Js<fresh::FreshSet>, JsValue> {
+        Js::new(&*self.0)
     }
     pub fn beat(&self, bar: f64) -> f64 {
         self.0.beat(bar)
@@ -732,52 +573,6 @@ impl Career {
     pub fn skipped(&self) -> Vec<u32> {
         self.0.borrow().skipped.clone()
     }
-    /// `rules.next` for the first state.
-    pub fn next(&self, time: f64) -> f64 {
-        career::next_first(&mut self.0.borrow_mut(), time)
-    }
-    #[wasm_bindgen(js_name = energyCost)]
-    pub fn energy_cost(&self, time: f64) -> f64 {
-        self.0.borrow().energy_cost(time)
-    }
-    /// The outcome `rules.apply` picks for the first state.
-    #[wasm_bindgen(js_name = applyFirst)]
-    pub fn apply_first(&self, card: Js<Card>, draw: f64) -> Result<Js<rules::Outcome>, JsValue> {
-        let c = card.decode()?;
-        let outcome = career::apply_first(&mut self.0.borrow_mut(), &c, draw).map_err(js_error)?;
-        Js::new(&outcome)
-    }
-    /// `rules.advance` for the first state, from day `from` to day `to`.
-    #[wasm_bindgen(js_name = advanceFirst)]
-    pub fn advance_first(&self, from: f64, to: f64) -> Result<Js<career::Advanced>, JsValue> {
-        let advanced =
-            career::advance_first(&mut self.0.borrow_mut(), from, to).map_err(js_error)?;
-        Js::new(&advanced)
-    }
-    /// The hand `rules.hand` deals the first state when every draw is `draw`.
-    #[wasm_bindgen(js_name = handFirst)]
-    pub fn hand_first(&self, draw: f64) -> Result<Js<Vec<rules::PoolCard>>, JsValue> {
-        let cards = career::hand_first(&mut self.0.borrow_mut(), None, draw).map_err(js_error)?;
-        Js::new(&cards)
-    }
-    /// The hand `rules.hand` deals the state after the first card `card`
-    /// (its outcome by `pick`), when every draw is `draw`.
-    #[wasm_bindgen(js_name = handAfter)]
-    pub fn hand_after(
-        &self,
-        card: Js<Card>,
-        pick: f64,
-        draw: f64,
-    ) -> Result<Js<Vec<rules::PoolCard>>, JsValue> {
-        let card = card.decode()?;
-        let cards = career::hand_first(&mut self.0.borrow_mut(), Some((&card, pick)), draw)
-            .map_err(js_error)?;
-        Js::new(&cards)
-    }
-    /// The work done so far.
-    pub fn metrics(&self) -> Result<Js<career::Metrics>, JsValue> {
-        Js::new(&self.0.borrow().metrics())
-    }
     /// A batch of `count` sampled careers from pair `start`.
     pub fn batch(&self, seed: f64, start: f64, count: f64) -> Result<CareerRun, JsValue> {
         CareerRun::new(vec![self.0.clone()], seed, start, count)
@@ -803,16 +598,6 @@ impl CareerSet {
         }
         self.0.push(career.0.clone());
         Ok(())
-    }
-    /// The work done so far, over every career of the set.
-    pub fn metrics(&self) -> Result<Js<career::Metrics>, JsValue> {
-        let mut m = career::Metrics { projections: 0.0, pools: 0.0 };
-        for x in &self.0 {
-            let x = x.borrow().metrics();
-            m.projections += x.projections;
-            m.pools += x.pools;
-        }
-        Js::new(&m)
     }
     /// A batch of `count` sampled careers from pair `start`.
     pub fn batch(&self, seed: f64, start: f64, count: f64) -> Result<CareerRun, JsValue> {
@@ -848,12 +633,11 @@ impl CareerRun {
     }
 }
 
-/// A batch's result: `{ version, start, n, mean, m2, curve, decisions,
+/// A batch's result: `{ start, n, mean, m2, curve, decisions,
 /// candidates, transitions, rerolls, projections, pools }`.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CareerResult<'a> {
-    version: f64,
     start: f64,
     #[serde(rename = "n")]
     count: f64,
@@ -888,7 +672,6 @@ impl CareerRun {
             pools += m.pools;
         }
         Js::new(&CareerResult {
-            version: career::VERSION,
             start: batch.start,
             count: batch.stats.count,
             mean: &batch.stats.mean,
@@ -904,24 +687,16 @@ impl CareerRun {
     }
 }
 
-/// The career simulation's constants: `{ version, maxRerolls }`.
+/// The career simulation's constants: `{ maxRerolls }`.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CareerConstants {
-    version: f64,
     max_rerolls: u32,
 }
 
 #[wasm_bindgen(js_name = careerConstants)]
 pub fn career_constants() -> Result<Js<CareerConstants>, JsValue> {
-    Js::new(&CareerConstants { version: career::VERSION, max_rerolls: career::MAX_REROLLS })
-}
-
-/// `EmployeeCareer.random`: the arguments cross as int32s (the facade's
-/// `x | 0`).
-#[wasm_bindgen(js_name = careerRandom)]
-pub fn career_random(seed: i32, pair: i32, step: i32, purpose: i32) -> f64 {
-    career::random_from_int32s(seed, pair, step, purpose)
+    Js::new(&CareerConstants { max_rerolls: career::MAX_REROLLS })
 }
 
 /// A batch's `n`, if it has one.
@@ -972,14 +747,14 @@ pub fn career_compare(
     j: usize,
 ) -> Result<Js<career::Comparison>, JsValue> {
     let moments = stats.decode()?;
-    let mean = |k: usize| moments.mean.get(k).copied();
-    let m2 = |a: usize, b: usize| moments.m2.get(a).and_then(|row| row.get(b)).copied();
-    let (Some(mean_i), Some(mean_j), Some(m2_ii), Some(m2_jj), Some(m2_ij)) =
-        (mean(i), mean(j), m2(i, i), m2(j, j), m2(i, j))
-    else {
+    let arms = moments.mean.len();
+    if i.max(j) >= arms {
         return Err(js_error("No such arm."));
-    };
-    Js::new(&career::compare(moments.count, mean_i, mean_j, m2_ii, m2_jj, m2_ij))
+    }
+    let mut weights = vec![0.0; arms];
+    weights[i] += 1.0;
+    weights[j] -= 1.0;
+    Js::new(&career::contrast(moments.count, &moments.mean, &moments.m2, &weights))
 }
 
 /// What `careerContrast` reads of a batch: `{ n, mean, m2 }`, and the
@@ -1037,24 +812,6 @@ impl CardSession {
     }
 }
 
-/// `EmployeePlanner.retentionSession`'s projections over its snapshot.
-#[wasm_bindgen]
-pub struct RetentionSession(pricing::Retention);
-
-#[wasm_bindgen]
-impl RetentionSession {
-    /// Over `snapshot` (with its exclusions).
-    #[wasm_bindgen(constructor)]
-    pub fn new(snapshot: &Snapshot) -> RetentionSession {
-        RetentionSession(pricing::Retention::new(pricing::Roster::new(&snapshot.0)))
-    }
-    /// Employee `employee`'s company with and without them; throws for one
-    /// who isn't in a planned company.
-    pub fn price(&mut self, employee: usize) -> Result<Js<pricing::Kept>, JsValue> {
-        Js::new(&self.0.price(employee).map_err(|f| js_error(f.message()))?)
-    }
-}
-
 /// The keep step and recruiting over a snapshot (`EmployeePlanner.keepSession`,
 /// keep.rs): employees by place in the snapshot, rosters as `{ company,
 /// without }` (company by place, the employee left out by place or none).
@@ -1083,8 +840,8 @@ impl KeepSession {
     ) -> Result<Js<keep::Model>, JsValue> {
         Js::new(&self.0.model(employee, options.decode()?).map_err(js_error)?)
     }
-    /// Employee `employee`'s company with and without them (retention), as
-    /// `RetentionSession.price`; kept for their row.
+    /// Employee `employee`'s company with and without them (retention),
+    /// kept for their row; throws for one who isn't in a planned company.
     pub fn retention(&mut self, employee: usize) -> Result<Js<pricing::Kept>, JsValue> {
         Js::new(&self.0.retention(employee).map_err(js_error)?)
     }
@@ -1094,13 +851,20 @@ impl KeepSession {
     pub fn prepare(&mut self, employee: usize) -> Result<bool, JsValue> {
         self.0.prepare(employee).map_err(js_error)
     }
+    /// One step of building what a paid hand in `roster` reads (`freshSet`);
+    /// true once it is ready.
+    #[wasm_bindgen(js_name = prepareSet)]
+    pub fn prepare_set(&mut self, roster: Js<keep::RosterInput>) -> Result<bool, JsValue> {
+        let roster = self.0.roster(roster.decode()?).map_err(js_error)?;
+        Ok(self.0.prepare_set(roster))
+    }
     /// Employee `employee`'s keep row: `feed` is `{ alt, trainingValue,
     /// energyValue, costs }`.
     pub fn row(&mut self, employee: usize, feed: Js<keep::Feed>) -> Result<Js<keep::Row>, JsValue> {
         Js::new(&self.0.row(employee, feed.decode()?).map_err(js_error)?)
     }
-    /// A paid hand in `roster`: `options` is `{ alt, slots, rate,
-    /// management }`, management levels added to the rarity odds.
+    /// A paid hand in `roster`: `options` is `{ alt, management }`,
+    /// management levels added to the rarity odds.
     #[wasm_bindgen(js_name = freshSet)]
     pub fn fresh_set(
         &mut self,
@@ -1147,7 +911,7 @@ impl KeepSession {
     ) -> Result<Js<keep::Stay>, JsValue> {
         Js::new(&self.0.stay_in(employee, company, alt).map_err(js_error)?)
     }
-    /// A typed candidate (`candidateValue`'s) who is `newcomer` joining
+    /// A typed candidate (fresh.rs `candidate_value`) who is `newcomer` joining
     /// `roster`: `{ value, place }`; `options` is `{ alt }`.
     pub fn candidate(
         &mut self,
@@ -1277,13 +1041,6 @@ impl Recommend {
             planner::Comparison::budget(&self.search).map(|budget| planner::Terms { budget, value })
         });
         Js::new(&terms)
-    }
-    /// Projections run so far (`P.misses`).
-    pub fn projections(&self) -> f64 {
-        self.search.env.misses
-    }
-    pub fn floor(&self) -> f64 {
-        self.search.floor()
     }
 }
 
@@ -1462,7 +1219,7 @@ pub fn quit_risks(snapshot: &Snapshot, rows: Js<Vec<RiskRow>>) -> Result<Vec<u32
         .iter()
         .enumerate()
         .filter(|(_, r)| {
-            s.last_employee(project::intern_optional(r.id.as_deref())).is_some_and(|e| {
+            s.first_employee(project::intern_optional(r.id.as_deref())).is_some_and(|e| {
                 r.min_happiness.is_some_and(|h| check::may_quit(&s.employees[e].record, h))
             })
         })
@@ -1529,17 +1286,6 @@ pub fn single_switches(
     Js::new(&switch::single_switches(env, &switches))
 }
 
-/// `switchContext`'s goods, best at the worse price first.
-#[wasm_bindgen(js_name = switchCodes)]
-pub fn switch_codes(switches: Js<switch::SwitchInput>) -> Result<Vec<String>, JsValue> {
-    let switches = switch::SwitchContext::new(switches.decode()?);
-    Ok(switches
-        .codes
-        .iter()
-        .map(|&c| project::string(c).map(|s| s.to_string()).unwrap_or_default())
-        .collect())
-}
-
 /// `priceSets`: today's and the game's margins as tables (the facade
 /// builds the objects and functions).
 #[wasm_bindgen(js_name = priceSets)]
@@ -1553,20 +1299,18 @@ pub fn retool(input: Js<switch::RetoolInput>) -> Result<Js<switch::RetoolOut>, J
     Js::new(&input.decode()?.retool())
 }
 
-/// `EmployeePlanner.evaluateRetooled`: one company re-tooled where it
-/// stands, as Top Products tries it, and projected.
-#[wasm_bindgen(js_name = evaluateRetooled)]
-pub fn evaluate_retooled(
-    snapshot: &Snapshot,
-    input: Js<switch::RetooledInput>,
-) -> Result<Js<switch::RetooledTotals>, JsValue> {
-    planned_period(&snapshot.0)?;
-    let switch::RetooledInput { company, product, switches, arrangement } = input.decode()?;
-    let env = planner::Env::new(planner::Plan::new(&snapshot.0));
-    numbers_known(&env)?;
-    let arrangement = arrangement.map(|a| check::placements(&snapshot.0, &a));
-    let switches = switch::SwitchContext::new(switches);
-    Js::new(&switch::evaluate_retooled(env, &switches, company, &product, arrangement))
+/// The Production an employee's `traits` (a snapshot's) give them on a good
+/// and not on every other: Specialist, Craftsman and Laborer. `item_type` is
+/// the good's.
+#[wasm_bindgen(js_name = goodProduction)]
+pub fn good_production(
+    traits: Js<Vec<snapshot::TraitInput>>,
+    product: Option<String>,
+    item_type: Option<String>,
+) -> Result<f64, JsValue> {
+    let traits: Vec<_> = traits.decode()?.iter().map(snapshot::TraitInput::record).collect();
+    let id = |s: &Option<String>| project::intern_optional(s.as_deref());
+    Ok(project::good_production_of(&traits, id(&product), id(&item_type)))
 }
 
 /// The planner's minimum gain (`CHURN`).
@@ -1580,22 +1324,11 @@ pub struct Churn {
     recent_factor: f64,
 }
 
-/// Saved specialisation: a percent a day, up to a cap.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Specialization {
-    percent_per_day: f64,
-    max_percent: f64,
-}
-
-/// The planner's and product switching's constants: `{ churn,
-/// specialization, changeItemCost, spikeRatio }`.
+/// The planner's and product switching's constants: `{ churn, spikeRatio }`.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlannerConstants {
     churn: Churn,
-    specialization: Specialization,
-    change_item_cost: f64,
     spike_ratio: f64,
 }
 
@@ -1610,11 +1343,6 @@ pub fn planner_constants() -> Result<Js<PlannerConstants>, JsValue> {
             recent_hours: RECENT_HOURS,
             recent_factor: RECENT_FACTOR,
         },
-        specialization: Specialization {
-            percent_per_day: switch::PERCENT_PER_DAY,
-            max_percent: switch::MAX_PERCENT,
-        },
-        change_item_cost: switch::CHANGE_ITEM_COST,
         spike_ratio: switch::SPIKE_RATIO,
     })
 }

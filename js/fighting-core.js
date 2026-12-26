@@ -3,12 +3,12 @@
  *  evaluateStrategy(snapshot, strategy) prices one candidate build from a
  *  frozen input snapshot (fighting-snapshot.js): daily damage, daily
  *  fighting cost, cost per 1,000 damage and the equipment purchase price,
- *  plus the effective skill levels and provisional-assumption labels.
+ *  plus the effective skill levels.
  *
  *  The combat formula follows captured config and the community build
  *  article as cross-checked against the War Era frontend: soft caps,
- *  overflow, modifier order and health use are NOT the server's exposed
- *  algorithm, which is why every result carries the combat label.
+ *  overflow, modifier order and health use are estimates, NOT the
+ *  server's exposed algorithm.
  */
 const FightingCore = (() => {
   // The cost curve, mastery effective levels and the economy's day are
@@ -32,7 +32,8 @@ const FightingCore = (() => {
     common: { base: 2, bonus: 4 }, uncommon: { base: 6, bonus: 12 }, rare: { base: 18, bonus: 36 },
     epic: { base: 54, bonus: 108 }, legendary: { base: 162, bonus: 324 }, mythic: { base: 486, bonus: 972 },
   };
-  const BATTLE_BONUS_DEFAULT = 0.60;
+  // The scraps a worn-out item leaves; null without a known rarity.
+  const salvageOf = (rarity, maxState) => SCRAP[rarity] ? Math.floor(SCRAP[rarity].base + SCRAP[rarity].bonus / maxState) : null;
   // What a unit's type changes here (client unit-type effects): a Private
   // Mercenary's battle bonuses are capped, higher under contract, and it gets
   // no nationality bonuses, strategic resources included. Its other doubled
@@ -101,26 +102,23 @@ const FightingCore = (() => {
   const buyCost = (snapshot, entry) => entry?.value == null ? null
     : entry.taxBasis === 'pre-buyer-tax' ? entry.value * (1 + marketTaxPct(snapshot) / 100) : entry.value;
 
-  // A price is stale once it is older than the freshness threshold at the
-  // snapshot's as-of time, or when its last refresh failed. Manual prices
-  // never go stale; a market price of unknown age is stale once a clock is set.
+  // A price is stale once it is over a day old at the snapshot's as-of
+  // time. Manual prices never go stale; a market price of unknown age is
+  // stale once a clock is set.
   const HOUR_MS = 3600e3;
   function isStale(snapshot, entry) {
     if (!entry || entry.source === 'manual') return false;
-    if (entry.refreshFailedAt) return true;
     if (!snapshot.asOf) return false;
     if (!entry.fetchedAt) return true;
-    const hours = snapshot.settings.freshnessHours ?? 24;
-    return Date.parse(snapshot.asOf) - Date.parse(entry.fetchedAt) > hours * HOUR_MS;
+    return Date.parse(snapshot.asOf) - Date.parse(entry.fetchedAt) > HOURS_PER_DAY * HOUR_MS;
   }
 
-  const provenance = (snapshot, entry, fields) => ({
-    ...fields,
-    value: entry ? entry.value ?? entry.price ?? null : null,
-    cost: fields.role === 'loot' ? entry?.value ?? null : buyCost(snapshot, entry && { ...entry, value: entry.value ?? entry.price }),
+  // A piece of gear's price, where it is from and how fresh it is.
+  const provenance = (snapshot, { code, slot, stats, priceEntry: entry }) => ({
+    code, slot, stats,
+    value: entry?.price ?? null,
     fetchedAt: entry?.fetchedAt ?? null,
     tradeDate: entry?.tradeDate ?? null,
-    taxBasis: entry?.taxBasis || 'unknown',
     source: entry?.source || (entry ? 'market' : null),
     stale: isStale(snapshot, entry),
   });
@@ -149,7 +147,7 @@ const FightingCore = (() => {
   // estimate; an unpriced target keeps its stats but has no price or durability.
   function resolveTarget(snapshot, slot, ref) {
     const priced = (snapshot.equipment[ref.code] || []).find(t => sameStats(t.stats, ref.stats));
-    return { slot, code: ref.code, stats: { ...ref.stats }, estimate: true,
+    return { slot, code: ref.code, stats: { ...ref.stats },
              rarity: snapshot.config.items[ref.code]?.rarity ?? null,
              price: priced ? buyCost(snapshot, { ...priced, value: priced.price }) : null,
              maxState: priced ? priced.maxState : null,
@@ -173,15 +171,10 @@ const FightingCore = (() => {
     { id: 'cases',      label: 'Cases', saleProceeds: true },
     { id: 'scrap',      label: 'Scrap', saleProceeds: true },
   ];
-  // Every player can run two companies before any company skill; a build
-  // never runs fewer.
-  const MIN_COMPANIES = Economy.MIN_COMPANIES;
   // How many of the player's companies run at their skills today.
   const companiesNow = (snapshot) => Math.min(snapshot.production?.companies.length ?? 0,
     Economy.companyLimit(effectiveSkills(snapshot, snapshot.profile.currentSkills || {}).companies.value));
   const streamEnabled = (snapshot, id) => snapshot.settings.incomeToggles?.[id] !== false;
-
-  const skillValueOf = (skills, k) => skills[k]?.value || 0;
 
   /*
    *  League prizes. A board is this week's group: the rivals' damage so far
@@ -201,11 +194,17 @@ const FightingCore = (() => {
     : PRIZE_CASES.some(code => prize[code] > 0 && priceOf(snapshot, code) == null) ? null
     : prize.money + PRIZE_CASES.reduce((sum, code) => sum + (prize[code] > 0 ? prize[code] * priceOf(snapshot, code) : 0), 0);
   const placeAmong = (rivals, scale, week) => 1 + rivals.filter(p => p * scale > week).length;
+  // What the rest of the unit deals in the whole week, at its pace so far.
+  const unitOthers = (board, scale) => Math.max(0, board.unitPoints - board.ownPoints) * scale;
+
+  // Without a board: nothing for a player outside the league, unknown when
+  // it couldn't be read. The balance goes on without an unread stream.
+  const noBoard = (snapshot, id) => snapshot.unread?.includes(id) ? { amount: null, unread: true } : { amount: 0 };
 
   // The weekly league: the build's place in the player's group.
   function weeklyLeague(snapshot, dailyDamage) {
     const board = snapshot.league;
-    if (!board) return { amount: 0 };
+    if (!board) return noBoard(snapshot, 'league');
     const { days, scale } = weekPace(board), week = 7 * dailyDamage;
     const place = placeAmong(board.rivals, scale, week);
     const prize = board.prizes[place - 1] ?? null, value = prizeValue(snapshot, prize);
@@ -216,9 +215,9 @@ const FightingCore = (() => {
   // other members' pace, and the player's share of its prize by damage.
   function unitLeague(snapshot, dailyDamage) {
     const board = snapshot.unitLeague;
-    if (!board) return { amount: 0 };
+    if (!board) return noBoard(snapshot, 'unitLeague');
     const { days, scale } = weekPace(board), week = 7 * dailyDamage;
-    const unitWeek = Math.max(0, board.unitPoints - board.ownPoints) * scale + week;
+    const unitWeek = unitOthers(board, scale) + week;
     const place = placeAmong(board.rivals, scale, unitWeek);
     const share = unitWeek > 0 ? week / unitWeek : 0;
     const prize = board.prizes[place - 1] ?? null, value = prizeValue(snapshot, prize);
@@ -226,126 +225,137 @@ const FightingCore = (() => {
              amount: value == null ? null : value * share / 7 };
   }
 
-  const muHelp = (snapshot) => Math.max(0, snapshot.settings.muHelpHealthPerDay || 0);
+  // Whether a point of loot chance changes only what cases earn. With a
+  // missing or stale price it could also change which builds count, as loot
+  // becomes positive.
+  const lootOnlyEarns = (snapshot) => !streamEnabled(snapshot, 'cases') || Object.keys(CASE_CHANCE_PER_LOOT_PCT)
+    .every(code => priceOf(snapshot, code) != null && !isStale(snapshot, snapshot.prices[code]));
 
-  function labels(snapshot, equipment, companies, pilled) {
-    const pct = (x) => Math.round(x * 1000) / 10;
-    const typed = snapshot.settings.battleBonus, used = battleBonusOf(snapshot);
-    const unit = UNIT_TYPES[unitTypeOf(snapshot)];
-    const type = `${unit.label}${snapshot.settings.underContract && unit.cap != null ? ' under contract' : ''}`;
-    const forType = unit === UNIT_TYPES.paramilitary ? '' : ` for a ${type}`;
-    const out = [
-      { id: 'combat-model', text: 'Combat modifier order, soft caps and health rounding are estimates from captured config and client code; the server algorithm is not exposed.' },
-      { id: 'battle-bonus', text: used < typed
-        ? `Battle-damage bonus of ${pct(used)}%: your ${pct(typed)}% is capped at ${pct(used)}% for a ${type}.`
-        : typed === BATTLE_BONUS_DEFAULT
-        ? `Battle-damage bonus of ${pct(used)}%${forType} (accepted default, editable).`
-        : `Battle-damage bonus of ${pct(used)}%${forType} (your setting; the accepted default is ${BATTLE_BONUS_DEFAULT * 100}%).` },
-    ];
-    if (equipment.length) out.push({ id: 'wear', text: 'Equipment durability and wear follow client bookkeeping; server breakage is unverified.' });
-    if (equipment.length && streamEnabled(snapshot, 'scrap')) {
-      out.push({ id: 'scrap', text: 'Scrap assumes each worn-out item salvages by the client formula at its last state, one; server breakage salvage is unverified. Valued as estimated sale proceeds.' });
-    }
-    if (streamEnabled(snapshot, 'cases')) {
-      out.push({ id: 'cases', text: 'Cases assume only hits roll for loot, at your loot chance, so misses from precision below 100% earn none; case eligibility is unverified. Valued as estimated sale proceeds.' });
-    }
-    if (muHelp(snapshot) > 0) {
-      out.push({ id: 'mu-help', text: `Military-unit help of ${muHelp(snapshot)} health a day is your own estimate, not verified game evidence.` });
-    }
-    const strategic = Object.entries(strategicBoostsOf(snapshot)).filter(([, v]) => v > 0);
-    if (strategic.length) {
-      out.push({ id: 'strategic', text: `Skill values include today's strategic-resource bonuses (${strategic.map(([k, v]) => `+${v} ${k}`).join(', ')}), which follow your alliance's resources (your country's without an alliance).` });
-    } else if (!unit.strategic && Object.values(snapshot.profile.strategicBoosts || {}).some(v => v > 0)) {
-      out.push({ id: 'strategic', text: 'Strategic-resource bonuses are left out: a Private Mercenary gets none.' });
-    }
-    if (streamEnabled(snapshot, 'league') && snapshot.league) {
-      out.push({ id: 'league', text: `The weekly league place assumes your group's rivals keep their pace of the first ${weekPace(snapshot.league).days.toFixed(1)} days of this week, and groups are drawn again each week. Prize cases are valued as estimated sale proceeds.` });
-    }
-    if (streamEnabled(snapshot, 'unitLeague') && snapshot.unitLeague) {
-      out.push({ id: 'unit-league', text: `The unit league place and your share assume your unit's other members and the other units keep their pace of the first ${weekPace(snapshot.unitLeague).days.toFixed(1)} days of this week. Prize cases are valued as estimated sale proceeds.` });
-    }
-    const production = streamEnabled(snapshot, 'production'), employees = streamEnabled(snapshot, 'employees');
-    if (production && (companies.selfWork.outputPP > 0 || companies.trainings.count > 0)) {
-      out.push({ id: 'self-work', text: companies.trainings.count > 0
-        ? `Your energy pays first for ${companies.trainings.count} training${companies.trainings.count === 1 ? '' : 's'} a day, each counted at what it adds over the employee's working life (as Employee Training's energy value counts it), and the rest goes to self-work. Hiring isn't counted.`
-        : "Self-work spends all your energy: no employee's next training is worth more than a self-work. Hiring isn't counted." });
-    }
-    if ((production || employees) && snapshot.production) {
-      out.push({ id: 'product-prices', text: 'Products and their inputs are priced at the average of their latest trades over the past day, as in Employee Training.' });
-    }
-    if (employees && companies.owned > 0) {
-      if (companies.plan) {
-        out.push({ id: 'planned', text: `Your companies run as Employee Training's planner would run ${companies.kept.length === companies.owned ? 'them' : `${companies.kept.length} of your ${companies.owned}`}: which ones are on, who works in which, with which tool, and what they make. Do its plan first to earn this.` });
-        out.push({ id: 'roster', text: "Employees are valued with Employee Training's employee model at this build's Management, on an average day of the time they have left to work: their traits, happiness, tools, wages, toolboxes and the specialization they build up. Nobody is let go." });
-      } else out.push({ id: 'roster', text: "Employees are valued with Employee Training's employee model for a day at this build's Management: their traits, happiness, tools, wages and toolboxes. Anyone whose leaving earns the company more is let go, and so is a manager who costs more than they add." });
-      if (companies.kept.some(c => c.alone != null)) {
-        out.push({ id: 'engine-alone', text: 'Where one employee earns more working alone (Talks to Machines doubles the engine, Loner adds 100% to their own output), the others are let go.' });
+  /**
+   * The league prizes a day at any damage, for a search to read by the
+   * thousand: at(dailyDamage) sets weekly and unit (NaN with a prize that
+   * can't be valued), and whether a prize case has a stale or no price. A
+   * stream switched off pays nothing.
+   */
+  function leaguePrizes(snapshot) {
+    const read = (id, board) => {
+      if (!board || !streamEnabled(snapshot, id)) return null;
+      const { scale } = weekPace(board);
+      return {
+        rivals: Float64Array.from(board.rivals, p => p * scale).sort().reverse(),
+        others: id === 'unitLeague' ? unitOthers(board, scale) : 0,
+        prizes: board.prizes.map(prize => {
+          const codes = prize ? PRIZE_CASES.filter(code => prize[code] > 0) : [];
+          return { value: prizeValue(snapshot, prize) ?? NaN, stale: codes.some(code => isStale(snapshot, snapshot.prices[code])),
+            missing: codes.some(code => priceOf(snapshot, code) == null) };
+        }),
+      };
+    };
+    const NO_PRIZE = { value: 0, stale: false, missing: false };
+    // The prize for the place after everyone above `week`.
+    const prizeAt = ({ rivals, prizes }, week) => {
+      let low = 0, high = rivals.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (rivals[middle] > week) low = middle + 1; else high = middle;
       }
-      if (companies.kept.some(c => c.notPlanned)) {
-        out.push({ id: 'not-planned', text: "Some companies are ones Employee Training doesn't plan (hover the note for why); they are valued the same way, but the model may miss something there." });
-      }
-    }
-    if ((production || employees) && !companies.plan && companies.kept.some(c => c.turnedOn)) {
-      out.push({ id: 'turned-on', text: 'A company place beyond your working companies turns your best disabled company back on: its engine and its own staff, valued like the others.' });
-    }
-    if ((production || employees) && companies.newCompany) {
-      const n = companies.newCompanies, c = companies.newCompany;
-      out.push({ id: 'new-companies', text: `${n} new compan${n === 1 ? 'y copies' : 'ies copy'} your median company: engine level ${c.engineLevel} and ${c.slots} employee${c.slots === 1 ? '' : 's'}${c.hired ? ' each earning what your median employee would there, by the employee model' : ' (no employees to copy, so none)'}, making the self-work product. Building ${n === 1 ? 'it' : 'them'} is free.` });
-    }
-    const job = companies.managerJob;
-    if (streamEnabled(snapshot, 'manager') && !job.locked && job.rate != null) {
-      out.push({ id: 'manager-job', text: `Your manager job pays ${job.rate.toFixed(4)} per Management point an hour (${snapshot.settings.managerRate != null ? 'your setting' : 'the market average'})${job.taxPct ? `, less your country's ${job.taxPct}% manager tax` : ''}; the tax of the company's country may differ.` });
-    }
-    if (pilled) {
-      out.push({ id: 'pill-repeat', text: 'The pill is repeated only once its debuff has ended (your confirmation), with an equal-magnitude attack debuff after the buff (first-party help); durations come from the captured config.' });
-      out.push({ id: 'gear-swap', text: 'Swapping gear between the buff and debuff phases keeps stored health and hunger (your experience; not verified against the server).' });
-    }
+      return prizes[low] || NO_PRIZE;
+    };
+    const weekly = read('league', snapshot.league), unit = read('unitLeague', snapshot.unitLeague);
+    const out = {
+      weekly: 0, unit: 0, stale: false, missing: false,
+      at(dailyDamage) {
+        const week = 7 * dailyDamage;
+        const own = weekly ? prizeAt(weekly, week) : NO_PRIZE;
+        const unitWeek = unit ? unit.others + week : 0;
+        const shared = unit ? prizeAt(unit, unitWeek) : NO_PRIZE;
+        out.weekly = own.value / 7;
+        out.unit = shared.value * (unitWeek > 0 ? week / unitWeek : 0) / 7;
+        out.stale = own.stale || shared.stale;
+        out.missing = own.missing || shared.missing;
+      },
+    };
     return out;
   }
 
-  // One phase of fighting: a loadout used for a given number of health and
-  // hunger bars a day, at an attack multiplier (1 unpilled, the pill's buff
-  // or debuff otherwise). Bars are full-bar equivalents: 2.4 a day at a ten-
-  // hour refill is not 2.4 discrete fights. Each hunger point eats one food,
-  // which restores a percentage of max health.
-  function fightPhase(snapshot, skillStats, loadout, { healthBarsPerDay, hungerBarsPerDay, attackMultiplier }, resolve = resolveTarget) {
-    const { config, settings, profile } = snapshot;
-    const equipment = SLOTS.filter(slot => loadout.equipment?.[slot])
-      .map(slot => resolve(snapshot, slot, loadout.equipment[slot]));
-    const stats = { ...skillStats };
-    for (const e of equipment) for (const [k, v] of Object.entries(e.stats)) stats[k] = (stats[k] || 0) + v;
-    const stat = (k) => stats[k] || 0;
+  const muHelp = (snapshot) => Math.max(0, snapshot.settings.muHelpHealthPerDay || 0);
 
-    const weapon = equipment.find(e => e.slot === 'weapon');
-    const ammo = weapon && config.items[weapon.code]?.usesAmmo && loadout.ammo ? loadout.ammo : null;
-    const food = loadout.food || null;
+  // The skills a fight reads, in the order `fight` takes their totals.
+  const COMBAT_SKILLS = ['attack', 'precision', 'criticalChance', 'criticalDamages', 'armor', 'dodge', 'health', 'hunger', 'lootChance'];
+  // What every fight of a snapshot shares.
+  const fightRules = (snapshot) => ({
+    armorCap: snapshot.config.skills.armor.softCap, dodgeCap: snapshot.config.skills.dodge.softCap, healthCost: snapshot.config.healthCost,
+    rank: 1 + (snapshot.settings.rankDamagePct ?? snapshot.profile.rankDamagePct ?? 0) / 100, bonus: 1 + battleBonusOf(snapshot),
+  });
+  // Where `fight` writes each of its figures.
+  const FIGHT = { attacks: 0, hitChance: 1, damage: 2, struck: 3, foodPerDay: 4, lootPct: 5,
+                  healthPerDay: 6, damagePerAttack: 7 };
+  const FIGHT_SIZE = 8;
 
-    const healPerFood = food ? (config.items[food]?.healthRegenPercent || 0) / 100 * stat('health') : 0;
-    const foodPerDay = food ? hungerBarsPerDay * stat('hunger') : 0;
-    const healthPerDay = healthBarsPerDay * stat('health') + foodPerDay * healPerFood;
+  /**
+   * The combat formula, on plain numbers: the search works out a phase with
+   * it a hundred thousand times a second, so it takes the totals of skills
+   * and gear as `stats` (in COMBAT_SKILLS' order) and writes into `out` from
+   * `at` (FIGHT says where). Bars are full-bar equivalents a day: 2.4 at a
+   * ten-hour refill is not 2.4 discrete fights. Each hunger point eats one
+   * food, which restores `heal` (a fraction) of max health; without food
+   * `fed` is 0, else 1. `ammo` is the ammunition's factor and `mood` the
+   * pill's (1 unpilled, its buff or debuff otherwise).
+   */
+  function fight(rules, stats, healthBars, hungerBars, fed, heal, ammo, mood, out, at) {
+    const precision = stats[1], criticalChance = stats[2], health = stats[6];
+    const foodPerDay = fed * hungerBars * stats[7];
+    const healthPerDay = healthBars * health + foodPerDay * (heal * health);
 
     // Armor and dodge follow total / (total + softCap), rounded to a whole
     // percent as the game does (softcap.js checks it against the API), so
     // points within one percent buy nothing. Armor cuts the health an attack
     // costs; a dodge costs none.
-    const softCapped = (k) => softCapPercent(stat(k), config.skills[k].softCap) / 100;
-    const armorReduction = softCapped('armor');
-    const dodgeChance = softCapped('dodge');
-    const attacksPerDay = healthPerDay / (config.healthCost * (1 - armorReduction) * (1 - dodgeChance));
+    const armorReduction = softCapPercent(stats[4], rules.armorCap) / 100;
+    const dodgeChance = softCapPercent(stats[5], rules.dodgeCap) / 100;
+    const attacks = healthPerDay / (rules.healthCost * (1 - armorReduction) * (1 - dodgeChance));
 
-    const hitChance = Math.min(1, stat('precision') / 100);
-    const critChance = Math.min(1, stat('criticalChance') / 100);
-    const critDamage = stat('criticalDamages') + Math.max(0, stat('criticalChance') - 100) * OVERFLOW_FACTOR;
-    const ammoPct = ammo ? (config.items[ammo]?.percentAttack || 0) : 0;
-    const attack = (stat('attack') + Math.max(0, stat('precision') - 100) * OVERFLOW_FACTOR)
-      * (1 + ammoPct / 100) * attackMultiplier * (1 + (settings.rankDamagePct ?? profile.rankDamagePct ?? 0) / 100) * (1 + battleBonusOf(snapshot));
+    const hitChance = Math.min(1, precision / 100);
+    const critChance = Math.min(1, criticalChance / 100);
+    const critDamage = stats[3] + Math.max(0, criticalChance - 100) * OVERFLOW_FACTOR;
+    const attack = (stats[0] + Math.max(0, precision - 100) * OVERFLOW_FACTOR) * ammo * mood * rules.rank * rules.bonus;
     const damagePerAttack = attack * ((1 - hitChance) * MISS_DAMAGE + hitChance * (1 + critChance * critDamage / 100));
 
-    // Wear: the weapon loses one state per attack, armour only when the
-    // attack isn't dodged. The client removes an item on the action taken
-    // at state one (after maxState − 1 decrements), so it lasts maxState actions.
+    out[at] = attacks;
+    out[at + 1] = hitChance;
+    out[at + 2] = damagePerAttack * attacks;
+    out[at + 3] = 1 - dodgeChance;
+    out[at + 4] = foodPerDay;
+    out[at + 5] = stats[8];
+    out[at + 6] = healthPerDay;
+    out[at + 7] = damagePerAttack;
+  }
+  const healOf = (config, food) => food ? (config.items[food]?.healthRegenPercent || 0) / 100 : 0;
+  const ammoFactorOf = (config, ammo) => 1 + (ammo ? config.items[ammo]?.percentAttack || 0 : 0) / 100;
+  // Wear: the weapon loses one state per attack, armour only when the
+  // attack isn't dodged. The client removes an item on the action taken
+  // at state one (after maxState − 1 decrements), so it lasts maxState actions.
+  const wornOutPerDay = (attacks, struck, isWeapon, maxState) => attacks * (isWeapon ? 1 : struck) / maxState;
+
+  // One phase of fighting: a loadout used for a given number of health and
+  // hunger bars a day, at an attack multiplier.
+  function fightPhase(snapshot, skillStats, loadout, { healthBarsPerDay, hungerBarsPerDay, attackMultiplier }) {
+    const { config } = snapshot;
+    const equipment = SLOTS.filter(slot => loadout.equipment?.[slot])
+      .map(slot => resolveTarget(snapshot, slot, loadout.equipment[slot]));
+    const stats = { ...skillStats };
+    for (const e of equipment) for (const [k, v] of Object.entries(e.stats)) stats[k] = (stats[k] || 0) + v;
+
+    const weapon = equipment.find(e => e.slot === 'weapon');
+    const ammo = weapon && config.items[weapon.code]?.usesAmmo && loadout.ammo ? loadout.ammo : null;
+    const food = loadout.food || null;
+    const out = new Float64Array(FIGHT_SIZE);
+    fight(fightRules(snapshot), COMBAT_SKILLS.map(k => stats[k] || 0), healthBarsPerDay, hungerBarsPerDay,
+      food ? 1 : 0, healOf(config, food), ammoFactorOf(config, ammo), attackMultiplier, out, 0);
+    const attacksPerDay = out[FIGHT.attacks], foodPerDay = out[FIGHT.foodPerDay];
+
     const retirements = equipment.map(e => e.maxState == null ? null
-      : attacksPerDay * (e.slot === 'weapon' ? 1 : 1 - dodgeChance) / e.maxState);
+      : wornOutPerDay(attacksPerDay, out[FIGHT.struck], e.slot === 'weapon', e.maxState));
     const ammoPrice = ammo ? buyPriceOf(snapshot, ammo) : 0;
     const foodPrice = food ? buyPriceOf(snapshot, food) : 0;
     const fightingCost = {
@@ -356,8 +366,8 @@ const FightingCore = (() => {
     return {
       equipment, ammo, food, stats, retirements, fightingCost,
       loadoutPrice: sumOrNull(equipment.map(e => e.price)),
-      healthPerDay, foodPerDay, attacksPerDay, damagePerAttack, dailyDamage: damagePerAttack * attacksPerDay,
-      hitChance, critChance, armorReduction, dodgeChance,
+      healthPerDay: out[FIGHT.healthPerDay], foodPerDay, attacksPerDay, damagePerAttack: out[FIGHT.damagePerAttack], dailyDamage: out[FIGHT.damage],
+      hitChance: out[FIGHT.hitChance],
     };
   }
 
@@ -378,8 +388,7 @@ const FightingCore = (() => {
 
   // The economy's amounts each company stream adds up.
   const ECONOMY_STREAMS = { production: ['engines', 'selfWork', 'trainings'], employees: ['employees'], manager: ['managerJob'] };
-  const economySkills = (skills) => Object.fromEntries(INCOME_SKILLS.map(k => [k, skillValueOf(skills, k)]));
-  const sumAmounts = (amounts, keys) => sumOrNull(keys.map(k => amounts[k]));
+  const economySkills = (skills) => Object.fromEntries(INCOME_SKILLS.map(k => [k, skills[k]?.value || 0]));
 
   // The company streams at a build's skills (the shared economy day):
   // engines plus self-work, staff after wages and managers, and the
@@ -388,9 +397,12 @@ const FightingCore = (() => {
     const day = Economy.day(snapshot, economySkills(skills));
     return {
       companies: { ...day.companies, selfWork: day.selfWork, trainings: day.trainings, managerJob: day.managerJob },
-      amounts: Object.fromEntries(Object.entries(ECONOMY_STREAMS).map(([id, keys]) => [id, sumAmounts(day.amounts, keys)])),
+      amounts: Object.fromEntries(Object.entries(ECONOMY_STREAMS).map(([id, keys]) => [id, sumOrNull(keys.map(k => day.amounts[k]))])),
     };
   }
+
+  // Whether a company's product or an input of it has a stale price.
+  const productPricesStale = (snapshot) => (Economy.prepare(snapshot)?.priceCodes || []).some(code => isStale(snapshot, snapshot.production.prices[code]));
 
   function incomeAtSkills(snapshot, skills) {
     const count = Object.entries(ECONOMY_STREAMS).flatMap(([id, keys]) => streamEnabled(snapshot, id) ? keys : []);
@@ -409,108 +421,9 @@ const FightingCore = (() => {
     return ordinary => incomeAtSkills(snapshot, Object.fromEntries(Object.entries(levels).map(([k, values]) => [k, values[ordinary[k] || 0]])));
   }
 
-  function createSearchEvaluator(snapshot) {
-    const phases = new Map(), stale = new Map(), targets = new Map();
-    const targetRefs = new WeakMap(), snapshotStats = new WeakSet();
-    let preparing = true;
-    const target = (slot, ref) => {
-      let bySlot = targetRefs.get(ref.stats);
-      if (!bySlot) {
-        bySlot = new Map();
-        if (snapshotStats.has(ref.stats)) targetRefs.set(ref.stats, bySlot);
-      }
-      const identity = `${slot}|${ref.code}`;
-      if (!bySlot.has(identity)) {
-        // Property order is part of the full evaluator's ownership identity.
-        const key = `${slot}|${ref.code}|${JSON.stringify(ref.stats)}`;
-        if (!targets.has(key)) {
-          const record = resolveTarget(snapshot, slot, ref);
-          if (!preparing) return { id: key, record };
-          targets.set(key, { id: targets.size + 1, record });
-        }
-        bySlot.set(identity, targets.get(key));
-      }
-      return bySlot.get(identity);
-    };
-    for (const [code, rows] of Object.entries(snapshot.equipment)) {
-      const slot = snapshot.config.items[code]?.slot;
-      if (slot) for (const row of rows) {
-        snapshotStats.add(row.stats);
-        target(slot, { code, stats: row.stats });
-      }
-    }
-    preparing = false;
-    const skillKeys = Object.keys(snapshot.config.skills);
-    const skillLevels = Object.fromEntries(skillKeys.map(k => [k, snapshot.config.skills[k].values
-      .map((_, ordinary) => effectiveSkills(snapshot, { [k]: ordinary })[k])]));
-    const combatKeys = skillKeys.filter(k => !INCOME_SKILLS.includes(k) && k !== 'lootChance');
-    const context = {
-      skills(ordinary) {
-        const out = {};
-        for (const k of skillKeys) {
-          const level = ordinary[k] || 0;
-          out[k] = skillLevels[k][level] || effectiveSkills(snapshot, { [k]: level })[k];
-        }
-        return out;
-      },
-      stale(entry) {
-        if (!stale.has(entry)) stale.set(entry, isStale(snapshot, entry));
-        return stale.get(entry);
-      },
-      phase(stats, loadout, envelope) {
-        const key = JSON.stringify([combatKeys.map(k => stats[k]),
-          SLOTS.map(slot => { const t = loadout.equipment?.[slot]; return t ? target(slot, t).id : 0; }),
-          loadout.food, loadout.ammo, envelope.healthBarsPerDay, envelope.hungerBarsPerDay, envelope.attackMultiplier]);
-        if (!phases.has(key)) {
-          if (phases.size >= 512) phases.delete(phases.keys().next().value);
-          const phase = fightPhase(snapshot, stats, loadout, envelope, (_, slot, ref) => target(slot, ref).record);
-          phases.set(key, { phase, gearLoot: phase.equipment.filter(e => 'lootChance' in e.stats).map(e => e.stats.lootChance) });
-        }
-        const { phase, gearLoot } = phases.get(key);
-        return { ...phase, stats: { ...phase.stats, lootChance: gearLoot.reduce((sum, value) => (sum || 0) + value, stats.lootChance || 0) } };
-      },
-    };
-    const evaluate = strategy => evaluateStrategy(snapshot, strategy, context);
-    // A skill loot point changes only case revenue. Refuse the reduction when
-    // missing/stale prices could change eligibility as loot becomes positive.
-    evaluate.lootOptimizable = !streamEnabled(snapshot, 'cases') || Object.keys(CASE_CHANCE_PER_LOOT_PCT)
-      .every(code => priceOf(snapshot, code) != null && !context.stale(snapshot.prices[code]));
-    evaluate.lootIncomePerPoint = strategy => {
-      if (!streamEnabled(snapshot, 'cases')) return 0;
-      const stats = Object.fromEntries(Object.entries(context.skills(strategy.skills)).map(([k, v]) => [k, v.value]));
-      const { phases } = strategyPhases(snapshot, strategy, stats, context);
-      return phases.reduce((sum, p) => sum + p.attacksPerDay * p.hitChance, 0)
-        * Object.entries(CASE_CHANCE_PER_LOOT_PCT).reduce((sum, [code, chance]) => sum + chance * priceOf(snapshot, code), 0);
-    };
-    evaluate.consumableChoices = (strategy, foods, ammunition) => {
-      const stats = Object.fromEntries(Object.entries(context.skills(strategy.skills)).map(([k, v]) => [k, v.value]));
-      const original = strategyPhases(snapshot, strategy, stats, context).phases;
-      return original.map((_, index) => {
-        const loadout = index ? { ...strategy, ...strategy.debuff } : strategy;
-        if (index && snapshot.settings.sameGearBothPhases) loadout.equipment = strategy.equipment;
-        const gun = snapshot.config.items[loadout.equipment?.weapon?.code]?.usesAmmo;
-        const rows = [null, ...foods].flatMap(food => (gun ? ammunition : [null]).map(ammo => {
-          const choice = { food, ammo };
-          const changed = index ? { ...strategy, debuff: { ...strategy.debuff, ...choice } } : { ...strategy, ...choice };
-          const p = strategyPhases(snapshot, changed, stats, context).phases[index];
-          // More attacks also mean more salvage and case income. Requiring
-          // identical attacks avoids assuming either reward has a known price.
-          return { choice, damage: p.dailyDamage, cost: sumOrNull(Object.values(p.fightingCost)),
-            attacks: p.attacksPerDay,
-            stale: [food, ammo].some(code => code && context.stale(snapshot.prices[code])) };
-        }));
-        return rows.filter((r, i) => !rows.some((a, j) => j !== i && a.attacks === r.attacks && a.stale === r.stale
-          && a.cost != null && r.cost != null && a.damage >= r.damage && a.cost <= r.cost
-          && (a.damage > r.damage || a.cost < r.cost || j < i))).map(r => r.choice);
-      });
-    };
-    return evaluate;
-  }
-
-  function strategyPhases(snapshot, strategy, skillStats, context) {
+  function strategyPhases(snapshot, strategy, skillStats) {
     const { config, settings } = snapshot;
-    const phaseResult = (loadout, envelope) => context
-      ? context.phase(skillStats, loadout, envelope) : fightPhase(snapshot, skillStats, loadout, envelope);
+    const phaseResult = (loadout, envelope) => fightPhase(snapshot, skillStats, loadout, envelope);
     const refillsPerDay = HOURS_PER_DAY / config.regenDividedBy;
     const loadout = { equipment: strategy.equipment, food: strategy.food, ammo: strategy.ammo };
     const pill = strategy.pill ? config.items[strategy.pill] || { code: strategy.pill } : null;
@@ -529,7 +442,7 @@ const FightingCore = (() => {
       const regenPerHour = 1 / config.regenDividedBy;
       const health = pillCycle(buffHours, debuffHours, regenPerHour + muBarsPerDay / HOURS_PER_DAY);
       const hunger = pillCycle(buffHours, debuffHours, regenPerHour);
-      const companion = { ...loadout, ...(strategy.debuff || {}) };
+      const companion = { ...loadout, ...strategy.debuff };
       if (settings.sameGearBothPhases) companion.equipment = loadout.equipment;
       const pct = (pill.percentAttack || 0) / 100;
       phases = [['buff', buffHours, loadout, 1 + pct], ['debuff', debuffHours, companion, Math.max(0, 1 - pct)]]
@@ -553,15 +466,15 @@ const FightingCore = (() => {
    * companies with (the same loadout if absent; settings.sameGearBothPhases
    * keeps the buff equipment and only the companion's consumables).
    */
-  function evaluateStrategy(snapshot, strategy, context = null) {
+  function evaluateStrategy(snapshot, strategy) {
     const { config, settings, profile } = snapshot;
-    const skills = context ? context.skills(strategy.skills || {}) : effectiveSkills(snapshot, strategy.skills || {});
+    const skills = effectiveSkills(snapshot, strategy.skills || {});
     const spent = Object.values(skills).reduce((s, k) => s + Skills.costToReachLevel(k.ordinary), 0);
     const issues = skillPointIssues(snapshot, skills, spent);
     const skillStats = {};
     for (const [name, s] of Object.entries(skills)) skillStats[name] = s.value;
 
-    const { phases, schedule, pill } = strategyPhases(snapshot, strategy, skillStats, context);
+    const { phases, schedule, pill } = strategyPhases(snapshot, strategy, skillStats);
 
     // Attacks with a gun and no ammunition are refused (your confirmation);
     // only the knife fights without it. Any ammunition fits any gun.
@@ -597,12 +510,11 @@ const FightingCore = (() => {
 
     // Rewards are income, never netted off the gross fighting cost: wear
     // buys a whole replacement and the worn-out item's salvage is scrap.
-    // Only hits roll for loot (unverified; see the cases assumption).
+    // Only hits roll for loot (unverified).
     const lootPct = sum(p => p.attacksPerDay * p.hitChance * (p.stats.lootChance || 0));
     const cases = Object.fromEntries(Object.entries(CASE_CHANCE_PER_LOOT_PCT).map(([code, perPct]) => [code, lootPct * perPct]));
-    const salvage = (e) => Math.floor(SCRAP[e.rarity].base + SCRAP[e.rarity].bonus / e.maxState);
     const scraps = sumOrNull(equipment.map(e => e.retirementsPerDay == null || !SCRAP[e.rarity] ? null
-      : e.retirementsPerDay * salvage(e)));
+      : e.retirementsPerDay * salvageOf(e.rarity, e.maxState)));
     // Item counts a day valued at market; a code needs a price only if any drop.
     const unpriced = (counts) => Object.keys(counts).filter(code => counts[code] > 0 && priceOf(snapshot, code) == null);
     const marketValue = (counts) => Object.values(counts).some(n => n == null) || unpriced(counts).length ? null
@@ -618,9 +530,10 @@ const FightingCore = (() => {
       cases: marketValue(cases),
       scrap: marketValue({ scraps }),
     };
-    const ledger = STREAMS.map(s => ({ ...s, amount: amounts[s.id], enabled: streamEnabled(snapshot, s.id) }));
+    const unread = { league: leagues.weekly.unread, unitLeague: leagues.unit.unread };
+    const ledger = STREAMS.map(s => ({ ...s, amount: amounts[s.id], enabled: streamEnabled(snapshot, s.id), ...(unread[s.id] ? { unread: true } : {}) }));
     const dailyBalance = dailyFightingCost == null ? null
-      : sumOrNull([...ledger.filter(r => r.enabled).map(r => r.amount), -dailyFightingCost]);
+      : sumOrNull([...ledger.filter(r => r.enabled && !r.unread).map(r => r.amount), -dailyFightingCost]);
     const consumables = [...new Set(phases.flatMap(p => [p.ammo, p.food]).filter(Boolean))];
     // The cases in the prizes this build wins.
     const prizeCodes = [[leagues.weekly, 'league'], [leagues.unit, 'unitLeague']]
@@ -638,34 +551,10 @@ const FightingCore = (() => {
 
     const lootCodes = (streamEnabled(snapshot, 'cases') ? Object.keys(cases).filter(c => cases[c] > 0) : [])
       .concat(streamEnabled(snapshot, 'scrap') && scraps > 0 ? ['scraps'] : []);
-    const stalePrice = context ? entry => context.stale(entry) : entry => isStale(snapshot, entry);
+    const stalePrice = (entry) => isStale(snapshot, entry);
     // Company income rests on the product and input prices of the companies it runs.
     const productionStale = (streamEnabled(snapshot, 'production') || streamEnabled(snapshot, 'employees'))
-      && (Economy.prepare(snapshot)?.priceCodes || []).some(code => stalePrice(snapshot.production.prices[code]));
-    const summary = {
-      figures: { dailyDamage, dailyFightingCost,
-        costPer1000Damage: dailyFightingCost == null || !(dailyDamage > 0) ? null : 1000 * dailyFightingCost / dailyDamage,
-        equipmentPurchasePrice, dailyBalance },
-      pilled: !!pill,
-      effectiveSkills: skills,
-      companies,
-      leagues,
-      stale: equipment.some(e => stalePrice(e.priceEntry))
-        || [...consumables, ...lootCodes, ...prizeCodes, ...(pill ? [pill.code] : [])].some(code => stalePrice(snapshot.prices[code]))
-        || !!productionStale,
-      complete: missingPrices.length === 0 && missingRarity.length === 0,
-      issues,
-    };
-    if (context) return summary;
-
-    // Every price the build rests on, with its provenance and freshness.
-    const roleOf = (code) => phases.some(p => p.ammo === code) ? 'ammo' : 'food';
-    const usedPrices = [
-      ...equipment.map(e => provenance(snapshot, e.priceEntry, { role: 'equipment', code: e.code, slot: e.slot, stats: e.stats })),
-      ...consumables.map(code => provenance(snapshot, snapshot.prices[code], { role: roleOf(code), code })),
-      ...(pill ? [provenance(snapshot, snapshot.prices[pill.code], { role: 'pill', code: pill.code })] : []),
-      ...[...new Set([...lootCodes, ...prizeCodes])].map(code => provenance(snapshot, snapshot.prices[code], { role: 'loot', code })),
-    ];
+      && productPricesStale(snapshot);
     // What the build uses up a day: a round of ammunition per attack, food
     // per hunger point, pills by the schedule, and each item as it wears out.
     const perDay = new Map();
@@ -685,9 +574,19 @@ const FightingCore = (() => {
     ];
 
     const strip = ({ priceEntry, retirementsPerDay, phases, ...e }) => e;
-    const only = phases.length === 1 ? phases[0] : null;
     return {
-      ...summary,
+      figures: { dailyDamage, dailyFightingCost,
+        costPer1000Damage: dailyFightingCost == null || !(dailyDamage > 0) ? null : 1000 * dailyFightingCost / dailyDamage,
+        equipmentPurchasePrice, dailyBalance },
+      pilled: !!pill,
+      effectiveSkills: skills,
+      companies,
+      leagues,
+      stale: equipment.some(e => stalePrice(e.priceEntry))
+        || [...consumables, ...lootCodes, ...prizeCodes, ...(pill ? [pill.code] : [])].some(code => stalePrice(snapshot.prices[code]))
+        || productionStale,
+      complete: missingPrices.length === 0 && missingRarity.length === 0,
+      issues,
       sustainable: dailyBalance == null ? null : dailyBalance >= 0,
       schedule,
       phases: phases.map(p => ({
@@ -700,22 +599,22 @@ const FightingCore = (() => {
       fightingCost,
       rewards: { cases, scraps },
       combat: { healthPerDay: sum(p => p.healthPerDay), attacksPerDay,
-                damagePerAttack: attacksPerDay > 0 ? dailyDamage / attacksPerDay : 0,
-                ...(only ? { hitChance: only.hitChance, critChance: only.critChance,
-                             armorReduction: only.armorReduction, dodgeChance: only.dodgeChance } : {}) },
-      combatStats: phases[0].stats,
-      skillPoints: { budget: profile.ordinarySkillBudget, spent, remaining: profile.ordinarySkillBudget - spent },
+                damagePerAttack: attacksPerDay > 0 ? dailyDamage / attacksPerDay : 0 },
+      skillPoints: { budget: profile.ordinarySkillBudget, spent },
       equipment: equipment.map(strip),
       usage,
       food: phases[0].food, ammo: phases[0].ammo,
-      prices: usedPrices,
-      labels: labels(snapshot, equipment, companies, !!pill),
+      prices: equipment.map(e => provenance(snapshot, e)),
       missingPrices,
       missingRarity,
     };
   }
 
-  return { SLOTS, MODEL_VERSION, UNIT_TYPES, unitTypeOf, battleBonusCap, battleBonusOf, MIN_COMPANIES, companiesNow, INCOME_SKILLS, incomeForSkills, createIncomeEvaluator, createSearchEvaluator, buyCost, evaluateStrategy, effectiveSkills, shoppingList, sameStats, softCapPercent };
+  // The rules the search's numeric form of a build is made of (FightingNumbers).
+  const rules = { COMBAT_SKILLS, FIGHT, FIGHT_SIZE, fight, fightRules, healOf, ammoFactorOf, wornOutPerDay, salvageOf, pillCycle, muHelp, lootOnlyEarns, leaguePrizes,
+    CASE_CHANCE_PER_LOOT_PCT, HOURS_PER_DAY, streamEnabled, isStale, resolveTarget, priceOf, buyPriceOf, companyIncome, productPricesStale };
+
+  return { SLOTS, MODEL_VERSION, UNIT_TYPES, unitTypeOf, battleBonusCap, battleBonusOf, companiesNow, INCOME_SKILLS, incomeForSkills, createIncomeEvaluator, buyCost, evaluateStrategy, effectiveSkills, shoppingList, sameStats, softCapPercent, rules };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = FightingCore;

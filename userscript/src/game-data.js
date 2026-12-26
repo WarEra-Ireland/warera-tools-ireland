@@ -49,20 +49,14 @@ const GameData = (() => {
     try { return decodeURIComponent(m[1]).split(','); } catch { return null; }
   }
 
-  // A value out of a transformer's envelope, when it comes in one.
-  function plain(data) {
-    const enveloped = data && typeof data === 'object' && 'json' in data && Object.keys(data).every(k => k === 'json' || k === 'meta');
-    return enveloped ? data.json : data;
-  }
-
   // The input each procedure of a request was sent, in order: from the
   // request's body, or its address when the input rides there. A batch
   // sends its inputs by place. Empty when they can't be read.
   function inputsOf(url, sent, n) {
     let all;
     try { all = JSON.parse(typeof sent === 'string' && sent ? sent : new URL(url).searchParams.get('input') ?? 'null'); } catch { return []; }
-    if (!/[?&]batch=1(&|$)/.test(url)) return [plain(all)];
-    return Array.from({ length: n }, (_, i) => plain(all?.[i]));
+    if (!/[?&]batch=1(&|$)/.test(url)) return [all];
+    return Array.from({ length: n }, (_, i) => all?.[i]);
   }
 
   // Counts a request's procedures, and says whether a tool wants any.
@@ -88,7 +82,7 @@ const GameData = (() => {
     names.forEach((name, i) => {
       const when = wanted.get(name);
       if (when === undefined || (when && !when(inputs[i]))) return;
-      const data = plain(entries[i]?.result?.data);
+      const data = entries[i]?.result?.data;
       if (data === undefined && !(acts.has(name) && entries[i]?.result)) return;
       const answer = { data, at: Date.now(), input: inputs[i] };
       latest.set(name, answer);
@@ -168,6 +162,6 @@ const GameData = (() => {
     for (const [url, text, sent] of answers) take(url, text, sent);
   }
 
-  return { want, wantAct, take, note, tap, listen, settle, get, at, inputOf, onChange, seen: () => new Map(seen), isListening: () => listening };
+  return { want, wantAct, take, tap, listen, settle, get, at, inputOf, onChange, seen: () => new Map(seen), isListening: () => listening };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = GameData;

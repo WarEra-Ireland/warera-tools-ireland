@@ -2,10 +2,11 @@
  *  FIGHTING BUILD SEARCH  (pure: no DOM, no network, no clock)
  *  search(snapshot, { seed, depth, checkpoint }) explores skill
  *  allocations, priced equipment targets, consumables, company setups and
- *  (by pill mode) pilled strategies with fighting-core.js's
- *  evaluateStrategy, and returns the four-figure frontier, the four role
- *  picks and what was searched. Frontier builds carry only the figures and
- *  flags the search reads (`slim`); callers evaluate the rest when shown.
+ *  (by pill mode) pilled strategies by fighting-core.js's
+ *  rules, on builds written as numbers (FightingNumbers), and returns
+ *  the four-figure frontier, the four role picks and what was searched.
+ *  Frontier builds carry only their figures and flags; callers evaluate the
+ *  rest when shown.
  *
  *  The work is split into deterministic rounds: the same snapshot, seed
  *  and depth always give the same result, and a checkpoint resumes the
@@ -17,7 +18,12 @@ const FightingSearch = (() => {
   const inNode = typeof module !== 'undefined' && module.exports;
   const Core = inNode ? require('./fighting-core.js') : FightingCore;
   const Skills = inNode ? require('./skill-rules.js') : SkillRules;
-  const SEARCH_VERSION = 'search-8';
+  const Text = inNode ? require('./figures.js') : Figures;
+  const Numbers = inNode ? require('./fighting-numbers.js') : FightingNumbers;
+  const SEARCH_VERSION = 'search-9';
+  // Found the same builds for a seed and depth, but remembered the builds met
+  // differently: its saved searches open, and go on by running their rounds again.
+  const EARLIER_VERSION = 'search-8';
 
   // The skills the model reads; anything else would waste points.
   const MODEL_SKILLS = ['attack', 'precision', 'criticalChance', 'criticalDamages', 'armor', 'dodge', 'health', 'hunger',
@@ -26,11 +32,9 @@ const FightingSearch = (() => {
   const NEIGHBOURS_PER_STEP = 14;  // random moves tried per step
   const ELITE_AFTER = 8;           // rounds of fresh starts before restarting from the best
   const ARCHIVE_LIMIT = 2048;
-  const CACHE_LIMIT = 10000;      // FIFO result cache, bounded per worker
-
-  const DEFAULTS = { savingsTarget: 100, lossAllowance: 200, pillMode: 'both', includeStale: false,
-                     equipmentBudget: null, skillLocks: {} };
-  const settingOf = (snapshot, k) => snapshot.settings[k] ?? DEFAULTS[k];
+  // Builds a search remembers having met, about 32 MB: past that it starts
+  // remembering afresh, and counts one it meets again as another.
+  const SEEN_LIMIT = 2 ** 21;
 
   // mulberry32: a 32-bit state, so a checkpoint can carry it.
   function rng(state) {
@@ -105,11 +109,6 @@ const FightingSearch = (() => {
     return set;
   }
 
-  // What the archive and frontier keep of a build: its figures and flags,
-  // not the ~5 KB full result.
-  const slim = ({ id, strategy, result: { figures, complete, stale, pilled } }) =>
-    ({ id, strategy, result: { figures, complete, stale, pilled } });
-
   const cost = Skills.costToReachLevel;
   const masteryLevels = (snapshot, k) => snapshot.profile.masteryBoosts?.[k] || 0;
 
@@ -126,17 +125,12 @@ const FightingSearch = (() => {
     return out;
   }
 
-  const value = (snapshot, k, level) => {
-    const v = snapshot.config.skills[k].values;
-    return level < v.length ? v[level] : v[v.length - 1] + (level - v.length + 1) * (v[v.length - 1] - v[v.length - 2]);
-  };
-
   // Locks fix skills at final effective levels (mastery included); a
   // companies lock so fixes the company count. Anything that can't be met is
   // explained, never relaxed.
   function resolveLocks(snapshot, maxima) {
     const fixed = {}, explanations = [];
-    const locks = settingOf(snapshot, 'skillLocks') || {};
+    const locks = snapshot.settings.skillLocks;
     for (const [k, level] of Object.entries(locks)) {
       if (level == null) continue;
       if (!(k in maxima)) { explanations.push(`${k} is not a skill the optimiser models.`); continue; }
@@ -153,6 +147,14 @@ const FightingSearch = (() => {
     }
     return { fixed, explanations };
   }
+
+  // One text for a roll however its stats are ordered, kept for each roll.
+  const statKeys = new WeakMap();
+  const statKey = (stats) => {
+    let k = statKeys.get(stats);
+    if (k == null) statKeys.set(stats, k = stable(stats));
+    return k;
+  };
 
   // More defensive stats can increase ammunition and wear costs. Keep every
   // priced roll; only the evaluated figures can establish dominance.
@@ -279,7 +281,7 @@ const FightingSearch = (() => {
     };
   }
 
-  const priceIn = (sp, slot, t) => sp.slots[slot].find(o => o.code === t.code && stable(o.stats) === stable(t.stats))?.price || 0;
+  const priceIn = (sp, slot, t) => sp.slots[slot].find(o => o.code === t.code && statKey(o.stats) === statKey(t.stats))?.price || 0;
 
   function startStrategy(snapshot, sp, locks, r, round, pilled) {
     const budget = snapshot.profile.ordinarySkillBudget;
@@ -298,13 +300,13 @@ const FightingSearch = (() => {
       const available = sp.income ? spentOf(skills) + r.int(Math.max(1, budget - spentOf(skills) + 1)) : budget;
       fillSkills(skills, sp, locks, available, r, weights);
     }
-    const l = randomLoadout(sp, r, settingOf(snapshot, 'equipmentBudget'));
+    const l = randomLoadout(sp, r, snapshot.settings.equipmentBudget);
     const s = { skills, ...l };
-    if (pilled && sp.pills.length) {
+    if (pilled) {
       s.pill = r.pick(sp.pills);
       // A separate companion set shares the budget with the buff loadout: the
       // budget is for the combined purchase.
-      const budget = settingOf(snapshot, 'equipmentBudget');
+      const budget = snapshot.settings.equipmentBudget;
       const spentOnBuff = Core.SLOTS.reduce((t, slot) => t + (l.equipment[slot] ? priceIn(sp, slot, l.equipment[slot]) : 0), 0);
       const companion = r.next() < 0.5 ? { equipment: { ...l.equipment }, food: l.food, ammo: l.ammo }
         : randomLoadout(sp, r, budget == null ? null : Math.max(0, budget - spentOnBuff));
@@ -315,156 +317,71 @@ const FightingSearch = (() => {
     return s;
   }
 
-  // Moves only replace skill levels, slot targets and consumables, never
-  // edit a target, so copying down to the equipment maps is enough.
-  const clonePhase = (p) => ({ ...p, equipment: p.equipment && { ...p.equipment } });
-  const clone = (s) => ({ ...clonePhase(s), skills: { ...s.skills }, ...(s.debuff ? { debuff: clonePhase(s.debuff) } : {}) });
-
-  // A cheap cache key: equal for strategies stable() would write alike.
-  const statKeys = new WeakMap();
-  const statKey = (stats) => {
-    let k = statKeys.get(stats);
-    if (k == null) statKeys.set(stats, k = stable(stats));
-    return k;
-  };
-  const phaseKey = (sp, p) => `${p.equipment ? Core.SLOTS.map(slot => p.equipment[slot] ? sp.targetId(p.equipment[slot]) : 0).join(',') : '~'}|${p.food}|${p.ammo}`;
-  const keyOf = (sp, s) => `${sp.skills.map(k => s.skills[k]).join(',')}#${phaseKey(sp, s)}${s.pill ? `#${s.pill}#${phaseKey(sp, s.debuff)}` : ''}`;
-
-  function canonicalStrategy(snapshot, sp, locks, strategy) {
-    const s = clone(strategy);
-    if (s.pill) {
-      s.debuff = { food: s.food, ammo: s.ammo, ...s.debuff };
-      if (snapshot.settings.sameGearBothPhases) delete s.debuff.equipment;
-    } else delete s.debuff;
-    for (const phase of [s, s.debuff].filter(Boolean)) {
-      const equipment = phase.equipment || s.equipment;
-      if (!snapshot.config.items[equipment?.weapon?.code]?.usesAmmo) phase.ammo = null;
-      else if (!phase.ammo) phase.ammo = sp.ammo[0] || null;
-    }
-    // Reduce only the two stats whose rounded percentages determine all uses.
-    for (const k of ['armor', 'dodge']) {
-      if (locks[k] != null || !snapshot.config.skills[k]) continue;
-      const cap = snapshot.config.skills[k].softCap;
-      const totals = [s, s.debuff].filter(Boolean).map(p => Object.values(p.equipment || s.equipment || {})
-        .reduce((sum, e) => sum + (e?.stats[k] || 0), 0));
-      let level = s.skills[k] || 0;
-      const pct = l => totals.map(t => Core.softCapPercent(t + value(snapshot, k, l + masteryLevels(snapshot, k)), cap));
-      const before = pct(level);
-      while (level > 0 && pct(level - 1).every((v, i) => v === before[i])) level--;
-      s.skills[k] = level;
-    }
-    if (sp.income) {
-      const combatSpent = sp.searchSkills.reduce((sum, k) => sum + cost(s.skills[k] || 0), 0);
-      const available = snapshot.profile.ordinarySkillBudget - combatSpent;
-      let allocation = sp.income[available];
-      if (sp.lootLevels) {
-        const yieldPerPoint = sp.evaluate.lootIncomePerPoint(s);
-        let best = -Infinity;
-        for (const level of sp.lootLevels) {
-          const income = sp.income[available - cost(level)];
-          if (!income) continue;
-          const total = income.income + yieldPerPoint * value(snapshot, 'lootChance', level + masteryLevels(snapshot, 'lootChance'));
-          if (total > best) {
-            best = total;
-            allocation = income;
-            s.skills.lootChance = level;
-          }
-        }
-      }
-      if (allocation) Object.assign(s.skills, allocation.skills);
-    }
-    return s;
-  }
-
-  function neighbour(snapshot, sp, locks, s, r) {
-    const n = clone(s);
-    const budget = snapshot.profile.ordinarySkillBudget;
-    const free = sp.searchSkills.filter(k => locks[k] == null);
-    const move = r.int(sp.conditionalConsumables ? 8 : 10);
-    if (move < 5 && free.length) {
-      const down = free.filter(k => n.skills[k] > 0);
-      if (move === 4 && down.length) n.skills[r.pick(down)]--;
-      else {
-        const open = free.filter(k => n.skills[k] < sp.maxima[k]);
-        if (!open.length) return null;
-        const up = r.pick(open);
-        let target = n.skills[up] + 1;
-        if (['armor', 'dodge'].includes(up)) {
-          const cap = snapshot.config.skills[up].softCap;
-          const gear = [n, n.debuff].filter(Boolean).map(p => Object.values(p.equipment || n.equipment || {})
-            .reduce((sum, e) => sum + (e?.stats[up] || 0), 0));
-          const pct = (l, t) => Core.softCapPercent(t + value(snapshot, up, l + masteryLevels(snapshot, up)), cap);
-          while (target < sp.maxima[up] && gear.every(t => pct(target, t) === pct(n.skills[up], t))) target++;
-        }
-        if (sp.income && move >= 2) for (const k of [...Core.INCOME_SKILLS, ...(sp.lootLevels ? ['lootChance'] : [])]) if (k in n.skills) n.skills[k] = locks[k] ?? 0;
-        const required = cost(target) - cost(n.skills[up]);
-        let left = budget - spentOf(n.skills);
-        const donors = free.filter(k => k !== up && n.skills[k] > 0);
-        while (left < required && donors.length) {
-          const k = r.pick(donors);
-          left += n.skills[k]--;
-          if (!n.skills[k]) donors.splice(donors.indexOf(k), 1);
-        }
-        if (left < required) return null;
-        n.skills[up] = target;
-      }
-    } else {
-      const companion = n.pill && r.next() < 0.5 && (move >= 8 || !snapshot.settings.sameGearBothPhases);
-      const phase = companion ? (n.debuff ||= { equipment: { ...n.equipment }, food: n.food, ammo: n.ammo }) : n;
-      if (move < 8) {
-        const slot = r.pick(Core.SLOTS), opts = sp.slots[slot];
-        phase.equipment ||= { ...n.equipment };
-        const current = phase.equipment[slot];
-        const at = opts.findIndex(t => current && t.code === current.code && statKey(t.stats) === statKey(current.stats));
-        const choices = [null, ...opts];
-        const index = r.next() < 0.6 ? Math.max(0, Math.min(choices.length - 1, at + 1 + (r.next() < 0.5 ? -1 : 1))) : r.int(choices.length);
-        const t = choices[index];
-        phase.equipment[slot] = t && { code: t.code, stats: t.stats };
-      } else if (move === 8) phase.food = r.pick([null, ...sp.foods]);
-      else phase.ammo = sp.ammo.length ? r.pick(sp.ammo) : null;
-    }
-    return n;
-  }
-
-  // Armor and dodge round to whole percents, so a roll's last few points of
-  // either can buy nothing. The cheaper rolls of the same item that differ
-  // only in less of a soft-capped stat and keep every phase wearing it at
-  // the same percent: each gives the same damage for less.
-  function lighterRolls(snapshot, options, t, totals) {
-    const caps = snapshot.config.skills;
-    const capped = (k) => typeof caps[k]?.softCap === 'number';
-    const keys = Object.keys(t.stats);
-    if (!keys.some(capped)) return [];
-    const price = options.find(o => o.code === t.code && statKey(o.stats) === statKey(t.stats))?.price;
-    if (price == null) return [];
-    const pct = (total, k) => Core.softCapPercent(total, caps[k].softCap);
-    return options.filter(o => o.code === t.code && o.price < price
-      && Object.keys(o.stats).length === keys.length
-      && keys.every(k => capped(k) ? o.stats[k] <= t.stats[k] : o.stats[k] === t.stats[k])
-      && keys.filter(capped).every(k => totals.every(tot => pct(tot[k] - t.stats[k] + o.stats[k], k) === pct(tot[k], k))));
-  }
-
   // --- Frontier ---
   // Higher damage and balance, lower price and cost. An unknown figure is
   // the worst possible, never zero.
   const MEASURES = [['dailyDamage', 1], ['equipmentPurchasePrice', -1], ['dailyFightingCost', -1], ['dailyBalance', 1]];
   const score = (f, k, sign) => f[k] == null ? -Infinity : sign * f[k];
-  function dominates(a, b) {
-    let strict = false;
-    for (const [k, sign] of MEASURES) {
-      const x = score(a.result.figures, k, sign), y = score(b.result.figures, k, sign);
-      if (x < y) return false;
-      if (x > y) strict = true;
-    }
-    return strict;
-  }
-  const sameFigures = (a, b) => MEASURES.every(([k]) => a.result.figures[k] === b.result.figures[k]);
+  // Whether the scores at `i` are at least those at `j` on every measure (rows of MEASURES.length).
+  const covers = (a, i, b, j) => a[i] >= b[j] && a[i + 1] >= b[j + 1] && a[i + 2] >= b[j + 2] && a[i + 3] >= b[j + 3];
 
-  // Offer a candidate to the archive: keep it unless something dominates or
-  // equals it, and drop what it dominates.
-  function offer(archive, c) {
-    for (const a of archive) if (dominates(a, c) || sameFigures(a, c)) return archive;
-    return [...archive.filter(a => !dominates(c, a)), c];
+  // A build the search keeps: its row of numbers, its figures and flags. The
+  // id and the strategy are written out when something reads them.
+  class Kept {
+    #numbers; #id; #strategy;
+    constructor(numbers, row, result) { this.#numbers = numbers; this.row = row; this.result = result; }
+    get id() { return this.#id ??= hash(this.#numbers.textOf(this.row)); }
+    get strategy() { return this.#strategy ??= this.#numbers.decode(this.row); }
+    get candidate() { return { id: this.id, strategy: this.strategy, result: this.result }; }
+  }
+  // Its result, from FightingNumbers' value: an unknown figure is null.
+  function resultOf({ scores, complete, stale }, pilled) {
+    const known = (score, sign) => score === -Infinity ? null : sign > 0 ? score : 0 - score;
+    const [dailyDamage, equipmentPurchasePrice, dailyFightingCost, dailyBalance] = MEASURES.map(([, sign], i) => known(scores[i], sign));
+    return { figures: { dailyDamage, dailyFightingCost,
+      costPer1000Damage: dailyFightingCost == null || !(dailyDamage > 0) ? null : 1000 * dailyFightingCost / dailyDamage,
+      equipmentPurchasePrice, dailyBalance }, complete, stale, pilled };
+  }
+
+  // The undominated builds met so far, with their scores side by side.
+  function createArchive(snapshot, kept) {
+    const D = MEASURES.length;
+    let builds = [], scores = new Float64Array(D * (ARCHIVE_LIMIT + 1));
+    let recent = 0;   // the build that covered the last one offered: likely to cover the next
+    const reset = (list) => {
+      builds = list; recent = 0;
+      list.forEach((c, i) => MEASURES.forEach(([k, sign], d) => { scores[i * D + d] = score(c.result.figures, k, sign); }));
+    };
+    reset([...kept]);
+    return {
+      get builds() { return builds; },
+      covered(offered) {
+        if (recent < builds.length && covers(scores, recent * D, offered, 0)) return true;
+        for (let i = 0; i < builds.length; i++) if (covers(scores, i * D, offered, 0)) { recent = i; return true; }
+        return false;
+      },
+      // Keeps an uncovered build and drops what it beats; says whether it is still kept.
+      add(build, offered) {
+        let n = 0;
+        for (let i = 0; i < builds.length; i++) {
+          if (covers(offered, 0, scores, i * D)) continue;
+          if (n !== i) { builds[n] = builds[i]; scores.copyWithin(n * D, i * D, i * D + D); }
+          n++;
+        }
+        builds.length = n;
+        builds.push(build);
+        scores.set(offered, n * D);
+        if (builds.length <= ARCHIVE_LIMIT) return true;
+        reset(compactArchive(snapshot, builds));
+        return builds.includes(build);
+      },
+      // The build a goal rates highest, the first of equals.
+      best(goal) {
+        let best = 0, most = goal(scores, 0);
+        for (let i = 1; i < builds.length; i++) { const worth = goal(scores, i * D); if (worth > most) { most = worth; best = i; } }
+        return builds[best];
+      },
+    };
   }
 
   const byDamage = (a, b) => (b.result.figures.dailyDamage - a.result.figures.dailyDamage) || a.id.localeCompare(b.id);
@@ -476,17 +393,14 @@ const FightingSearch = (() => {
     { role: 'moderate',    label: 'Moderate spender' },
     { role: 'full',        label: 'Full spender' },
   ];
-  const coins = (v) => `${v < 0 ? '−' : v > 0 ? '+' : ''}${Math.abs(Math.round(v * 100) / 100)}`;
+  const coins = (v) => `${v < 0 ? '−' : v > 0 ? '+' : ''}${Text.num(Math.abs(v), 0, 2)}`;
 
   /**
    * The highest-damage build meeting each role's rule, or why there is
    * none. Stale builds are left out unless includeStale; incomplete ones
    * always (every role rests on the balance).
    */
-  function pickRoles(candidates, settings = {}) {
-    const savings = settings.savingsTarget ?? DEFAULTS.savingsTarget;
-    const loss = settings.lossAllowance ?? DEFAULTS.lossAllowance;
-    const includeStale = settings.includeStale ?? false;
+  function pickRoles(candidates, { savingsTarget: savings, lossAllowance: loss, includeStale }) {
     const known = candidates.filter(c => c.result.complete && c.result.figures.dailyBalance != null);
     const eligible = known.filter(c => includeStale || !c.result.stale);
     const left = [];
@@ -532,9 +446,9 @@ const FightingSearch = (() => {
   function compactArchive(snapshot, archive) {
     if (archive.length <= ARCHIVE_LIMIT) return archive;
     const keep = new Set();
-    for (const includeStale of [false, true]) for (const pick of pickRoles(archive, {
-      savingsTarget: settingOf(snapshot, 'savingsTarget'), lossAllowance: settingOf(snapshot, 'lossAllowance'), includeStale,
-    })) if (pick.candidate) keep.add(pick.candidate);
+    for (const includeStale of [false, true]) for (const pick of pickRoles(archive, { ...snapshot.settings, includeStale })) {
+      if (pick.candidate) keep.add(pick.candidate);
+    }
     const distance = new Float64Array(archive.length);
     for (const [key, sign] of MEASURES) {
       const sorted = archive.map((c, i) => ({ i, value: score(c.result.figures, key, sign) }))
@@ -557,38 +471,36 @@ const FightingSearch = (() => {
   // --- Search ---
   // Each round climbs from one start towards one objective. The objectives
   // cycle through role thresholds and intermediate spending/purchase bands.
+  // Each reads a build's scores (MEASURES' order) from `at`.
   function objective(snapshot, sp, round) {
-    const savings = settingOf(snapshot, 'savingsTarget'), loss = settingOf(snapshot, 'lossAllowance');
+    const { savingsTarget: savings, lossAllowance: loss } = snapshot.settings;
     const thresholds = [0, savings, -loss / 2, -loss];
     const kind = Math.floor(round / 2) % 8;
     if (kind < 4) {
       const t = thresholds[kind];
-      return (f) => f.dailyBalance == null ? -Infinity : f.dailyBalance >= t ? 1e12 + f.dailyDamage : f.dailyBalance - t;
+      return (scores, at) => scores[at + 3] >= t ? 1e12 + scores[at] : scores[at + 3] - t;
     }
-    // Alternate the role targets with intermediate spending and purchase bands.
     // These constraints can reach trade-offs that weighted sums skip.
     const cycle = Math.floor(round / 16);
     const t = [-loss / 4, -3 * loss / 4, savings / 2, thresholds[cycle % 4]][kind - 4];
-    const maxPrice = Core.SLOTS.reduce((sum, slot) => sum + Math.max(0, ...sp.slots[slot].map(t => t.price)), 0)
-      * (settingOf(snapshot, 'pillMode') !== 'unpilled' && !snapshot.settings.sameGearBothPhases ? 2 : 1);
-    const price = (settingOf(snapshot, 'equipmentBudget') ?? maxPrice) * [0.1, 0.25, 0.5, 1][(cycle + kind) % 4];
-    return f => {
-      if (f.dailyBalance == null || f.equipmentPurchasePrice == null) return -Infinity;
-      const deficit = Math.max(0, t - f.dailyBalance) / Math.max(1, loss, savings)
-        + Math.max(0, f.equipmentPurchasePrice - price) / Math.max(1, price);
-      return deficit > 0 ? -deficit : 1e12 + f.dailyDamage;
+    const maxPrice = sp.dearest * (snapshot.settings.pillMode !== 'unpilled' && !snapshot.settings.sameGearBothPhases ? 2 : 1);
+    const price = (snapshot.settings.equipmentBudget ?? maxPrice) * [0.1, 0.25, 0.5, 1][(cycle + kind) % 4];
+    const perBalance = Math.max(1, loss, savings), perPrice = Math.max(1, price);
+    return (scores, at) => {
+      const deficit = Math.max(0, t - scores[at + 3]) / perBalance + Math.max(0, -scores[at + 1] - price) / perPrice;
+      return deficit > 0 ? -deficit : 1e12 + scores[at];
     };
   }
 
   function kindsFor(snapshot, sp) {
-    const mode = settingOf(snapshot, 'pillMode');
+    const mode = snapshot.settings.pillMode;
     if (!sp.pills.length) return mode === 'pilled' ? [] : [false];
     return mode === 'unpilled' ? [false] : mode === 'pilled' ? [true] : [false, true];
   }
 
   // What a search covered, for the page to lay out.
   function scope(snapshot, sp, locks) {
-    const mode = settingOf(snapshot, 'pillMode');
+    const mode = snapshot.settings.pillMode;
     return {
       skillPoints: snapshot.profile.ordinarySkillBudget, skills: sp.skills.length, locked: Object.keys(locks),
       gear: Core.SLOTS.reduce((s, slot) => s + sp.slots[slot].length, 0), slots: Core.SLOTS.length,
@@ -604,28 +516,19 @@ const FightingSearch = (() => {
     let memo = memos.get(snapshot);
     if (!memo) {
       const sp = space(snapshot);
-      const targetIds = new Map(), referenceIds = new WeakMap();
-      for (const slot of Core.SLOTS) for (const t of sp.slots[slot]) {
-        const key = t.code + statKey(t.stats);
-        if (!targetIds.has(key)) targetIds.set(key, targetIds.size + 1);
-      }
-      sp.targetId = t => {
-        let ids = referenceIds.get(t.stats);
-        if (!ids) referenceIds.set(t.stats, ids = new Map());
-        if (!ids.has(t.code)) ids.set(t.code, targetIds.get(t.code + statKey(t.stats)) ?? t.code + statKey(t.stats));
-        return ids.get(t.code);
-      };
+      sp.statKey = statKey;
+      sp.dearest = Core.SLOTS.reduce((sum, slot) => sum + Math.max(0, ...sp.slots[slot].map(t => t.price)), 0);
       const { fixed: locks, explanations } = resolveLocks(snapshot, sp.maxima);
       sp.income = explanations.length ? null : incomeTable(snapshot, sp, locks);
-      sp.evaluate = Core.createSearchEvaluator(snapshot);
-      sp.lootLevels = sp.income && sp.evaluate.lootOptimizable && sp.skills.includes('lootChance')
+      sp.lootLevels = sp.income && Core.rules.lootOnlyEarns(snapshot) && sp.skills.includes('lootChance')
         ? locks.lootChance != null ? [locks.lootChance] : Array.from({ length: sp.maxima.lootChance + 1 }, (_, i) => i) : null;
       sp.searchSkills = sp.skills.filter(k => (!sp.income || !Core.INCOME_SKILLS.includes(k)) && !(sp.lootLevels && k === 'lootChance'));
       const phaseChoices = (sp.foods.length + 1) * Math.max(1, sp.ammo.length);
-      sp.conditionalConsumables = phaseChoices ** (settingOf(snapshot, 'pillMode') === 'unpilled' || !sp.pills.length ? 1 : 2) <= 256;
+      sp.conditionalConsumables = phaseChoices ** (snapshot.settings.pillMode === 'unpilled' || !sp.pills.length ? 1 : 2) <= 256;
       const kinds = kindsFor(snapshot, sp);
       if (!kinds.length) explanations.push('Pilled strategies need a priced pill, and none is priced.');
-      memos.set(snapshot, memo = { snapshotHash: hash(stable(snapshot)), sp, locks, explanations, kinds, evaluateCore: sp.evaluate });
+      memos.set(snapshot, memo = { snapshotHash: hash(stable(snapshot)), sp, locks, explanations, kinds,
+        numbers: explanations.length ? null : Numbers.create(snapshot, sp, locks) });
     }
     return memo;
   }
@@ -633,31 +536,35 @@ const FightingSearch = (() => {
   // The frontier, role picks and metadata of an archive, for one search or several.
   function report(snapshot, archive, searched) {
     const { snapshotHash, sp, locks, explanations } = prepare(snapshot);
-    const budget = settingOf(snapshot, 'equipmentBudget');
+    const budget = snapshot.settings.equipmentBudget;
     const frontier = (explanations.length ? [] : [...archive].sort(byDamage)).map(c => ({
-      ...c, pilled: !!c.result.pilled,
+      ...c,
       overBudget: budget != null && c.result.figures.equipmentPurchasePrice != null && c.result.figures.equipmentPurchasePrice > budget,
     }));
     const picks = explanations.length
       ? ROLES.map(({ role, label }) => ({ role, label, candidate: null, explanation: `No build: ${explanations.join(' ')}` }))
-      : pickRoles(frontier, { savingsTarget: settingOf(snapshot, 'savingsTarget'), lossAllowance: settingOf(snapshot, 'lossAllowance'),
-                              includeStale: settingOf(snapshot, 'includeStale') });
-    const { seeds, depth, evaluated, evaluatedPilled, companyCounts } = searched;
+      : pickRoles(frontier, snapshot.settings);
+    const { seeds, depth, evaluated, companyCounts } = searched;
     return {
       frontier,
       picks,
       infeasible: [...explanations],
       metadata: {
-        ...(seeds.length === 1 ? { seed: seeds[0] } : { seeds }), depth, evaluated, evaluatedPilled, companyCounts,
+        ...(seeds.length === 1 ? { seed: seeds[0] } : { seeds }), depth, evaluated, companyCounts,
         scope: explanations.length ? null : scope(snapshot, sp, locks),
-        modelVersion: Core.MODEL_VERSION, searchVersion: SEARCH_VERSION, snapshotHash, globalOptimum: false, archiveLimit: ARCHIVE_LIMIT,
+        modelVersion: Core.MODEL_VERSION, searchVersion: SEARCH_VERSION, snapshotHash, archiveLimit: ARCHIVE_LIMIT,
       },
     };
   }
-  // The seen set and result cache behind each returned checkpoint, so the
-  // caller resuming every slice doesn't rebuild them from the checkpoint.
-  // Resuming takes them over; the same checkpoint resumed again rebuilds.
+
+  // The seen set and builds behind each returned checkpoint, so the caller
+  // resuming every slice doesn't rebuild them from the checkpoint. Resuming
+  // takes them over; the same checkpoint resumed again rebuilds.
   const live = new WeakMap();
+
+  // Whether a checkpoint belongs to this search, and can say what it found.
+  const belongs = (checkpoint, snapshotHash) => checkpoint.snapshotHash === snapshotHash
+    && [SEARCH_VERSION, EARLIER_VERSION].includes(checkpoint.searchVersion);
 
   /**
    * opts: { seed, depth, checkpoint? }. Runs rounds until `depth` are
@@ -665,168 +572,152 @@ const FightingSearch = (() => {
    * role picks, search metadata and a checkpoint to continue from.
    */
   function search(snapshot, { seed = 1, depth = 1, checkpoint = null } = {}) {
-    const { snapshotHash, sp, locks, explanations, kinds } = prepare(snapshot);
+    const { snapshotHash, sp, locks, explanations, kinds, numbers } = prepare(snapshot);
+    if (checkpoint && (!belongs(checkpoint, snapshotHash) || checkpoint.seed !== seed)) {
+      throw new Error('The checkpoint belongs to a different snapshot, seed or search version.');
+    }
+    if (checkpoint?.searchVersion === EARLIER_VERSION) checkpoint = search(snapshot, { seed, depth: checkpoint.depth }).checkpoint;
 
-    // The archive and company counts are replaced, never edited, so a
-    // shallow copy leaves the checkpoint untouched.
-    let state, seen, cache;
+    let state, seen, builds;
     if (checkpoint) {
-      if (checkpoint.snapshotHash !== snapshotHash || checkpoint.seed !== seed || checkpoint.searchVersion !== SEARCH_VERSION) {
-        throw new Error('The checkpoint belongs to a different snapshot, seed or search version.');
-      }
-      const { searchVersion, depth, rng, evaluated, evaluatedPilled, companyCounts, archive } = checkpoint;
-      state = { searchVersion, snapshotHash, seed, depth, rng, evaluated, evaluatedPilled, companyCounts, archive };
-      ({ seen, cache } = live.get(checkpoint) || { seen: seenSet(checkpoint.seen), cache: new Map() });
+      const { searchVersion, depth, rng, evaluated, companyCounts } = checkpoint;
+      state = { searchVersion, snapshotHash, seed, depth, rng, evaluated, companyCounts };
+      ({ seen, builds } = live.get(checkpoint) || { seen: seenSet(checkpoint.seen),
+        builds: checkpoint.archive.map(c => new Kept(numbers, numbers.encode(c.strategy), c.result)) });
       live.delete(checkpoint);
     } else {
       state = { searchVersion: SEARCH_VERSION, snapshotHash, seed, depth: 0, rng: (seed >>> 0) ^ 0x9E3779B9,
-                evaluated: 0, evaluatedPilled: 0, companyCounts: [], archive: [] };
-      seen = seenSet(); cache = new Map();
+                evaluated: 0, companyCounts: [] };
+      seen = seenSet(); builds = [];
     }
 
     if (!explanations.length) {
       const r = rng(state.rng);
-      const evaluateCore = prepare(snapshot).evaluateCore;
-      // Every strategy is counted and offered to the archive once, the first
-      // time any round meets it, so a resumed search repeats an unbroken one.
+      const archive = createArchive(snapshot, builds);
       const counts = new Set(state.companyCounts);
+      let goal = null;
+      // What a build's value is worth to this round's goal.
+      const worth = (value) => value.sound ? goal(value.scores, 0) : -Infinity;
+      // Every build is counted and offered to the archive once, the first
+      // time any round meets it, so a resumed search repeats an unbroken one.
+      const meet = (row, { high, low }, value, trimming) => {
+        if (seen.has(high, low)) return;
+        if (seen.size >= SEEN_LIMIT) seen = seenSet();
+        seen.add(high, low);
+        state.evaluated += 1;
+        counts.add(value.companies);
+        if (!value.sound || archive.covered(value.scores)) return;
+        const kept = new Kept(numbers, row.slice(), resultOf(value, numbers.pillOf(row) > 0));
+        if (archive.add(kept, value.scores) && trimming) trim(kept, Float64Array.from(value.scores));
+      };
       // Climbing rarely tries the one cheaper roll that would show a soft-
       // capped stat's last points buy nothing, so a build entering the
       // archive tries them, slot by slot; any that beats it is offered too.
       // A target both phases wear is bought once, so it is swapped in both.
-      const trim = (c) => {
-        let best = c;
-        const phases = (s) => [s, s.debuff].filter(p => p?.equipment);
-        const same = (u, t) => u && u.code === t.code && statKey(u.stats) === statKey(t.stats);
-        // Each phase's soft-capped totals: skill plus its gear.
-        const totalsOf = (p) => Object.fromEntries(Object.keys(snapshot.config.skills)
-          .filter(k => typeof snapshot.config.skills[k].softCap === 'number')
-          .map(k => [k, (c.result.effectiveSkills[k]?.value || 0)
-            + Object.values(p.equipment).reduce((sum, e) => sum + (e?.stats[k] || 0), 0)]));
-        for (const slot of Core.SLOTS) {
-          const targets = phases(best.strategy).map(p => p.equipment[slot]).filter(Boolean);
-          for (const t of targets.filter((t, i) => targets.findIndex(u => same(u, t)) === i)) {
-            const totals = phases(best.strategy).filter(p => same(p.equipment[slot], t)).map(totalsOf);
-            for (const o of lighterRolls(snapshot, sp.slots[slot], t, totals)) {
-              const n = clone(best.strategy);
-              for (const p of phases(n)) {
-                if (same(p.equipment[slot], t)) p.equipment[slot] = { code: o.code, stats: o.stats };
-              }
-              const tried = evaluate(n, false);
-              if (!tried.result.issues.length && dominates(tried, best)) { best = tried; break; }
+      const trial = new Int32Array(numbers.size);
+      const trim = (kept, best) => {
+        let row = kept.row;
+        for (let slot = 0; slot < Core.SLOTS.length; slot++) for (const item of numbers.wornIn(row, slot)) {
+          for (const lighter of numbers.lighter(row, slot, item, kept.row)) {
+            trial.set(row);
+            numbers.swap(trial, slot, item, lighter);
+            numbers.settle(trial);
+            const value = numbers.value(trial), { scores } = value;
+            meet(trial, numbers.identify(trial), value, false);
+            if (value.sound && covers(scores, 0, best, 0) && !covers(best, 0, scores, 0)) {
+              row = trial.slice(); best = Float64Array.from(scores);
+              break;
             }
           }
         }
       };
-      const evaluate = (strategy, trimming = true, canonical = false) => {
-        if (!canonical) strategy = canonicalStrategy(snapshot, sp, locks, strategy);
-        const key = keyOf(sp, strategy);
-        const hit = cache.get(key);
-        if (hit) return { id: hit.id, strategy, result: hit };
-        const [hi, lo] = hash2(key);
-        const id = hex(hi, lo);
-        const c = { id, strategy, result: evaluateCore(strategy) };
-        // The cache holds only what climbing reads: a full result is ~7 KB,
-        // and a long search meets hundreds of thousands of builds.
-        if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value);
-        cache.set(key, { id, figures: c.result.figures, issues: c.result.issues });
-        if (!seen.has(hi, lo)) {
-          seen.add(hi, lo);
-          state.evaluated += 1;
-          if (strategy.pill) state.evaluatedPilled += 1;
-          counts.add(c.result.companies.count);
-          if (!c.result.issues.length) {
-            const kept = slim(c);
-            state.archive = compactArchive(snapshot, offer(state.archive, kept));
-            if (trimming && state.archive.includes(kept)) trim(c);
-          }
-        }
-        return c;
+      // Counts and offers a settled build; what it is worth to the goal.
+      const evaluate = (row, id) => {
+        const value = numbers.value(row), w = worth(value);
+        meet(row, id, value, true);
+        return w;
       };
+      // The build climbing stands on, the best move from it so far, and the one tried now.
+      let current = new Int32Array(numbers.size), next = new Int32Array(numbers.size), tried = new Int32Array(numbers.size);
+      // The builds this step has tried, by id.
+      const high = new Uint32Array(NEIGHBOURS_PER_STEP + 1), low = new Uint32Array(NEIGHBOURS_PER_STEP + 1);
       while (state.depth < depth) {
         const round = state.depth;
         // Each objective gets a fresh and an elite round for every strategy kind.
         const pilled = kinds[Math.floor(round / 2) % kinds.length];
         const objectiveRound = Math.floor(round / (2 * kinds.length)) * 2 + round % 2;
-        const goal = objective(snapshot, sp, objectiveRound);
+        goal = objective(snapshot, sp, objectiveRound);
         // Every other round after the first few restarts from the archive's
         // best build for this objective, kicked by a few random moves
         // (iterated local search); the rest start fresh.
         // Fresh starts cover both kinds; elite rounds can refine either.
-        const pool = round >= ELITE_AFTER && round % 2 === 1 ? state.archive : [];
-        let current;
-        if (pool.length) {
-          const elite = pool.reduce((b, c) => goal(c.result.figures) > goal(b.result.figures) ? c : b);
-          let kicked = elite.strategy;
+        if (round >= ELITE_AFTER && round % 2 === 1 && archive.builds.length) {
+          current.set(archive.best(goal).row);
           // Seed the other pill mode from an already strong allocation rather
           // than relying on an unrelated random loadout to discover it.
-          if (pilled !== !!kicked.pill && Math.floor(round / 8) % 2 === 0) {
-            kicked = clone(kicked);
-            if (pilled) {
-              kicked.pill = r.pick(sp.pills);
-              kicked.debuff = { equipment: { ...kicked.equipment }, food: kicked.food, ammo: kicked.ammo };
-            } else { delete kicked.pill; delete kicked.debuff; }
-          }
-          for (let k = 1 + r.int(4); k > 0; k--) kicked = neighbour(snapshot, sp, locks, kicked, r) || kicked;
-          current = evaluate(kicked);
-        } else {
-          current = evaluate(startStrategy(snapshot, sp, locks, r, round, pilled));
-        }
-        const fit = (c) => c.result.issues.length ? -Infinity : goal(c.result.figures);
-        const refine = candidate => {
-          if (!sp.conditionalConsumables) return candidate;
-          // Check the conditional consumable space before accepting a local optimum.
-          const choices = evaluateCore.consumableChoices(candidate.strategy, sp.foods, sp.ammo);
-          if (choices.reduce((n, xs) => n * xs.length, 1) <= 256) {
-            const base = candidate.strategy;
-            for (const main of choices[0]) for (const companion of choices[1] || [null]) {
-              const n = clone(base);
-              Object.assign(n, main);
-              if (companion) Object.assign(n.debuff, companion);
-              const c = evaluate(n);
-              if (fit(c) > fit(candidate)) candidate = c;
-            }
-          }
-          return candidate;
-        };
+          if (pilled !== numbers.pillOf(current) > 0 && Math.floor(round / 8) % 2 === 0) numbers.setPill(current, pilled ? 1 + r.int(sp.pills.length) : 0);
+          for (let k = 1 + r.int(4); k > 0; k--) if (numbers.neighbour(current, tried, r)) [current, tried] = [tried, current];
+        } else current.set(numbers.encode(startStrategy(snapshot, sp, locks, r, round, pilled)));
+        numbers.settle(current);
+        let most = evaluate(current, numbers.identify(current));
         let failed = 0;
         for (let step = 0; step < STEPS_PER_ROUND; step++) {
-          let next = null;
-          const tried = new Set([keyOf(sp, current.strategy)]);
-          for (let attempts = 0; attempts < NEIGHBOURS_PER_STEP * 4 && tried.size <= NEIGHBOURS_PER_STEP; attempts++) {
-            const n = neighbour(snapshot, sp, locks, current.strategy, r);
-            if (!n) continue;
-            const normalized = canonicalStrategy(snapshot, sp, locks, n);
-            const key = keyOf(sp, normalized);
-            if (tried.has(key)) continue;
-            tried.add(key);
-            const c = evaluate(normalized, true, true);
-            if (fit(c) > fit(next || current)) next = c;
+          let better = false;
+          const offer = (id) => {
+            const w = evaluate(tried, id);
+            if (w > most) { most = w; better = true; [next, tried] = [tried, next]; }
+          };
+          let met = 0;
+          // Whether this step has tried a build before; it has from now on.
+          const again = (id) => {
+            for (let i = 0; i < met; i++) if (high[i] === id.high && low[i] === id.low) return true;
+            high[met] = id.high; low[met++] = id.low;
+            return false;
+          };
+          again(numbers.identify(current));
+          for (let attempts = 0; attempts < NEIGHBOURS_PER_STEP * 4 && met <= NEIGHBOURS_PER_STEP; attempts++) {
+            if (!numbers.neighbour(current, tried, r)) continue;
+            numbers.settle(tried);
+            const id = numbers.identify(tried);
+            if (!again(id)) offer(id);
           }
-          if (!next && failed === 0) {
-            const refined = refine(current);
-            if (fit(refined) > fit(current)) next = refined;
+          // Check the conditional consumable space before accepting a local optimum.
+          if (!better && failed === 0 && sp.conditionalConsumables) {
+            const [main, debuff = [null]] = numbers.consumables(current);
+            if (main.length * debuff.length <= 256) for (const m of main) for (const d of debuff) {
+              tried.set(current);
+              numbers.setConsumables(tried, false, m);
+              if (d) numbers.setConsumables(tried, true, d);
+              numbers.settle(tried);
+              offer(numbers.identify(tried));
+            }
           }
-          if (!next) { if (++failed >= 2) break; continue; }
+          if (!better) { if (++failed >= 2) break; continue; }
           failed = 0;
-          current = next;
+          [current, next] = [next, current];
         }
         state.depth += 1;
         state.rng = r.state();
       }
       state.companyCounts = [...counts].sort((a, b) => a - b);
+      builds = [...archive.builds];
     }
-    // Ids are only ever added, so the first `count` in insertion order are
-    // this checkpoint's, however far a later resume has grown the set.
-    const count = seen.size;
-    const next = { ...state, get seen() { return seen.first(count); } };
-    live.set(next, { seen, cache });
+    // Ids are only ever added to a set, so the first `count` in insertion
+    // order are this checkpoint's, however far a later resume has grown it.
+    const met = seen, count = seen.size;
+    let archive;
+    const candidates = () => archive ||= builds.map(b => b.candidate);
+    const next = { ...state, get archive() { return candidates(); }, get seen() { return met.first(count); } };
+    live.set(next, { seen, builds });
 
     let reported;
-    const result = () => reported ||= report(snapshot, state.archive, { ...state, seeds: [seed] });
+    const result = () => reported ||= report(snapshot, candidates(), { ...state, seeds: [seed] });
     return { get frontier() { return result().frontier; }, get picks() { return result().picks; },
       infeasible: [...explanations], get metadata() { return result().metadata; }, checkpoint: next };
   }
+
+  /** What the search does with a snapshot's builds (FightingNumbers' interface); null where the locks can't be met. */
+  const numbersOf = (snapshot) => prepare(snapshot).numbers;
 
   /**
    * What search() returns for a checkpoint without running a round: the
@@ -837,7 +728,7 @@ const FightingSearch = (() => {
     const { snapshotHash } = prepare(snapshot);
     if (!Number.isSafeInteger(checkpoint?.depth) || checkpoint.depth < 0
       || !(checkpoint.seen instanceof Uint32Array) || !Array.isArray(checkpoint.archive)) throw new Error('Invalid checkpoint.');
-    if (checkpoint.snapshotHash !== snapshotHash || checkpoint.searchVersion !== SEARCH_VERSION) {
+    if (!belongs(checkpoint, snapshotHash)) {
       throw new Error('The checkpoint belongs to a different snapshot or search version.');
     }
     return { ...report(snapshot, checkpoint.archive, { ...checkpoint, seeds: [checkpoint.seed] }), checkpoint };
@@ -878,12 +769,12 @@ const FightingSearch = (() => {
     const archive = kept.sort((a, b) => a - b).map(i => all[i]);
     const sum = (k) => sorted.reduce((s, r) => s + r.metadata[k], 0);
     return report(snapshot, compactArchive(snapshot, archive), {
-      seeds: sorted.map(r => r.metadata.seed), depth: sum('depth'), evaluated: sum('evaluated'), evaluatedPilled: sum('evaluatedPilled'),
+      seeds: sorted.map(r => r.metadata.seed), depth: sum('depth'), evaluated: sum('evaluated'),
       companyCounts: [...new Set(sorted.flatMap(r => r.metadata.companyCounts))].sort((a, b) => a - b),
     });
   }
 
-  return { SEARCH_VERSION, MODEL_SKILLS, ordinaryMaxima, search, fromCheckpoint, slim, merge, pickRoles, hash, stable };
+  return { SEARCH_VERSION, MODEL_SKILLS, ordinaryMaxima, search, numbersOf, fromCheckpoint, merge, pickRoles, hash, stable };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = FightingSearch;

@@ -2,8 +2,7 @@
  *  TOP PRODUCTS
  *
  *  What each company earns now, and what it would earn making something
- *  else. Built for v0.27: projected income, profit by product, your
- *  companies.
+ *  else.
  *
  *  Output comes from three sources, all in production points (PP):
  *
@@ -32,23 +31,9 @@
  *  24% shows as 48% in the game) plus +5% in a core region. The threshold excludes individual happiness,
  *  traits and specialization.
  *
- *  Prices are the volume-weighted average of each item's latest market
- *  trades (transaction.getPaginatedTransactions, type "trading"). Trades
- *  older than PRICE_MAX_AGE_MS are ignored, so an item nobody has traded
- *  recently has no price rather than a stale one.
- *
- *  Switching product costs company.changeItemCost concrete. When rosters
- *  load, each company's switch is judged on the shared model:
- *  the snapshot Employee Training plans from
- *  (EmployeeAssignments.snapshotOf), each company re-tooled on its own
- *  (EmployeePlanner.singleSwitches), so saved specialisation per good,
- *  Specialist, Craftsman and Laborer, tools, coworkers,
- *  wages and retirement all count, and the company's engine on the good. A switch is recommended only if it
- *  gains at the worse of today's margin and the game's average, after the
- *  planner's minimum gain, with the Products tab's verdict names (switch,
- *  spike, hold, stay, off). The Products tab adds employee moves to the
- *  same search. Companies whose roster didn't load keep the plain margin
- *  comparison, which holds output fixed and says so.
+ *  Switching product costs company.changeItemCost concrete. It is judged on
+ *  Employee Training's model, and is recommended only if it gains at the
+ *  worse of today's margin and the game's average.
  *
  *  Access: citizens of The Emerald Accord's member countries (checkAlliance). bypass=1
  *  lifts it.
@@ -56,17 +41,10 @@
 const ProductPickerTool = (() => {
   const companyUrlFor = id => `${GAME_BASE}/company/${id}`;
 
-  // Busy items trade 100 times in minutes to a couple of hours.
-  const PRICE_SAMPLE_TRADES = 100;
-  const PRICE_MAX_AGE_MS = 24 * 3600 * 1000;
   const CHANGE_ITEM_COST_FALLBACK = 5;
-  const CORE_REGION_PCT = 5;
   const WAGE_EXPECTATION_MIN = 70;
   const WAGE_EXPECTATION_MAX = 130;
 
-  const $username   = document.getElementById('pp-username');
-  const $go         = document.getElementById('pp-go');
-  const $hint       = document.getElementById('pp-hint');
   const $bestCard   = document.getElementById('pp-best-card');
   const $incomeCard = document.getElementById('pp-income-card');
   const $incomeHead = document.getElementById('pp-income-head');
@@ -78,7 +56,7 @@ const ProductPickerTool = (() => {
   const $compTable  = document.getElementById('pp-companies');
   const $switchNote = document.getElementById('pp-switch-note');
   const $mobile     = document.getElementById('pp-mobile');
-  const steps       = makeSteps(document.getElementById('pp-steps'));
+  const steps       = makeSteps(document.getElementById('pp-steps'), ['Finding user', 'Loading companies and output', 'Pricing from recent trades']);
   const setStatus   = makeStatus(document.getElementById('pp-status'));
 
   let model = null;
@@ -89,31 +67,16 @@ const ProductPickerTool = (() => {
 
   const pp_trpc = (endpoint, input) => trpc(endpoint, input, { retry: true });
 
-  /**
-   * Volume-weighted average price per item over its latest trades, all
-   * items in one batched request. Trades past PRICE_MAX_AGE_MS are dropped,
-   * and an item left with none gets no price.
-   */
+  /** Each item's price from its latest trades, all in one batched request. An item without one has no recent trade. */
   async function tradePrices(codes) {
-    const cutoff = Date.now() - PRICE_MAX_AGE_MS;
     const pages = await trpcManyValues('transaction.getPaginatedTransactions', codes.map(code => ({
-      transactionType: 'trading', itemCode: code, limit: PRICE_SAMPLE_TRADES,
+      transactionType: 'trading', itemCode: code, limit: EmployeeCore.PRICE_TRADES.sample,
     })));
-    const prices = {};
-    pages.forEach((page, i) => {
-      let money = 0, qty = 0, trades = 0, since = null;
-      for (const tx of page?.items || []) {
-        if (!(tx.quantity > 0) || typeof tx.money !== 'number') continue;
-        const at = new Date(tx.createdAt).getTime();
-        if (at < cutoff) continue;
-        money += tx.money; qty += tx.quantity; trades++;
-        since = since == null ? at : Math.min(since, at);
-      }
-      if (qty > 0) prices[codes[i]] = { price: money / qty, trades, qty, since };
-    });
-    return prices;
+    return Object.fromEntries(codes.flatMap((code, i) => {
+      const price = EmployeeCore.tradePrice(pages[i]?.items);
+      return price == null ? [] : [[code, { price }]];
+    }));
   }
-
 
   /** Employee output, wages and self-work from the last full UTC day. */
   function lastFullDay(stats) {
@@ -124,9 +87,9 @@ const ProductPickerTool = (() => {
 
   /**
    * Companies, their output, costs and managers, and live prices for one
-   * player. Also used by the dashboard's Top products card, so progress
-   * goes through an optional makeSteps().setStep-shaped callback (steps 2
-   * and 3).
+   * player. `step` (makeSteps().setStep's shape, steps 2 and 3) is for a
+   * caller with its own progress display. includeSpecialisations adds the
+   * rosters, the game's prices and what switchModel needs.
    *
    * @param {{_id: string, username: string}} user
    * @param {function(number, string, Object):void} [step]
@@ -144,21 +107,29 @@ const ProductPickerTool = (() => {
     const companyIds = companyList?.items || [];
     if (!companyIds.length) throw new Error(`"${full.username}" has no companies`);
     step(2, 'active', { sub: 'Loading companies, output and managers', count: `0/${companyIds.length}` });
-    const companies = (await trpcManyValues('company.getById', companyIds.map(companyId => ({ companyId })),
-      { onProgress: (done, total) => step(2, 'active', { count: `${done}/${total}` }) }))
-      .filter(c => c && !c.disabledAt);
-    if (!companies.length) throw new Error(`All of "${full.username}"'s companies are disabled`);
+    const loaded = await trpcManyValues('company.getById', companyIds.map(companyId => ({ companyId })),
+      { onProgress: (done, total) => step(2, 'active', { count: `${done}/${total}` }) });
+    // As EmployeeTeam's records has them: a company that didn't load has no
+    // name to give, only its place in the game's list.
+    const missing = companyIds.map((id, i) => ({ id, place: i + 1, of: companyIds.length })).filter((_, i) => !loaded[i]);
+    const companies = loaded.filter(c => c && !c.disabledAt);
+    if (!companies.length) {
+      throw new Error(!missing.length ? `All of "${full.username}"'s companies are disabled`
+        : `Couldn't load ${missing.length === companyIds.length ? 'any' : missing.length} of "${full.username}"'s companies${
+          missing.length === companyIds.length ? '' : ', and the others are disabled'}. Try again in a minute.`);
+    }
     const byCompany = companies.map(c => ({ companyId: c._id }));
-    const [statsSettled, managers, offers, regions, rosters, gameValues] = await Promise.all([
+    const [statsSettled, managersSettled, offers, regions, rosters, gameValues] = await Promise.all([
       // Only Premium API keys can read this; a 403 means the proxy has none.
       trpcMany('work.getStatsByCompany', companies.map(c => ({ companyId: c._id, days: 2 }))),
-      trpcManyValues('manager.getByCompanyId', byCompany),
+      trpcMany('manager.getByCompanyId', byCompany),
       trpcManyValues('managerOffer.getByCompanyId', byCompany),
       trpcManyValues('region.getById', [...new Set(companies.map(c => c.region))].map(regionId => ({ regionId }))),
       includeSpecialisations ? trpcManyValues('employee.getCompanyEmployees', byCompany) : [],
       // The game's average prices, the second price set a switch must clear.
       includeSpecialisations ? pp_trpc('gameStat.getPpMoneyValueByItem', null).catch(() => null) : null,
     ]);
+    const managers = managersSettled.map(result => result.status === 'fulfilled' ? result.value : null);
     const managerIds = [...new Set(managers.map(m => m?.user).filter(Boolean))];
     const managerUsers = await trpcManyValues('user.getUserLite', managerIds.map(userId => ({ userId })));
     const managerName = Object.fromEntries(managerIds.map((id, i) => [id, managerUsers[i]?.username]));
@@ -175,12 +146,14 @@ const ProductPickerTool = (() => {
       return {
         company,
         region: regionById[company.region] || null,
-        corePct: regionById[company.region]?.initialCountry === full.country ? CORE_REGION_PCT : 0,
+        regionMissing: !regionById[company.region],
+        corePct: regionById[company.region]?.initialCountry === full.country ? EconomyCore.CORE_REGION_PCT : 0,
         aePP: EconomyCore.engineDailyProd(aeLevels, company.activeUpgradeLevels?.automatedEngine),
         ...lastFullDay(stats),
         statsMissing: stats == null,
         employees: Array.isArray(rosters[i]) ? rosters[i] : null,
         manager,
+        managerMissing: managersSettled[i].status === 'rejected',
         managerName: manager ? managerName[manager.user] || null : null,
         // An inactive manager (offline 3 days) gives no bonus and accrues no
         // pay, though the contract still reports both.
@@ -192,14 +165,15 @@ const ProductPickerTool = (() => {
     step(2, 'done', { count: `${rows.length} active` });
 
     const gameItems = gameConfig?.items || {};
-    const codes = Object.keys(ITEMS).filter(code => gameItems[code]?.productionPoints);
-    step(3, 'active', { sub: `Averaging the latest ${PRICE_SAMPLE_TRADES} trades per item` });
+    // In the config's order, as the other tools ask: read at once, they share the request.
+    const codes = Object.keys(gameItems).filter(code => ITEMS[code] && gameItems[code].productionPoints);
+    step(3, 'active', { sub: `Averaging the latest ${EmployeeCore.PRICE_TRADES.sample} trades per item` });
     const prices = await tradePrices(codes);
     step(3, 'done', { count: `${Object.keys(prices).length} priced` });
 
     return {
-      username: full.username, companies: rows, gameItems, codes, prices,
-      taxes: country?.taxes || { income: 0, market: 0, manager: 0 },
+      username: full.username, companies: rows, missing, gameItems, codes, prices,
+      employeeTax: country?.taxes?.income ?? null,   // null when their country didn't load
       mgmtPct: EconomyCore.managementPct(full.skills?.management?.total),
       ppValue: typeof ppValue === 'number' && ppValue > 0 ? ppValue : null,
       changeItemCost: gameConfig?.company?.changeItemCost ?? CHANGE_ITEM_COST_FALLBACK,
@@ -209,7 +183,7 @@ const ProductPickerTool = (() => {
       selfWorkEnergyCost: gameConfig?.user?.energyCostPerAction ?? null,
       // What switchModel needs to build Employee Training's snapshot.
       switchInputs: includeSpecialisations ? { userId: full._id, country: full.country || null, homeIncomeTax: country?.taxes?.income, management: full.skills?.management, energy: full.skills?.energy?.total ?? null,
-        engineLevels: aeLevels, gameValues, countries: countryById } : null,
+        gameConfig, gameValues, countries: countryById } : null,
       switches: null,
     };
   }
@@ -220,37 +194,88 @@ const ProductPickerTool = (() => {
    * player saved there, each company re-tooled on its own and evaluated at
    * today's and the game's margins (EmployeePlanner.singleSwitches).
    * `toolLog` is Employee Training's (loadToolLog), for spare tools; without
-   * it only equipped tools count. `now` is for tests. Returns
-   * { rows, byId, days } or { reason } when the model can't run.
+   * it only equipped tools count. `now` is for tests.
+   *
+   * The page answers in between: the snapshot is made in steps, and the
+   * comparison in a planner worker, or here when that one is lost or says
+   * nothing. Returns { done, stop }: `done` resolves to { rows, byId, days },
+   * to { reason } when the model can't run, or to null once stopped.
    */
-  function switchModel(m, { toolLog = null, now = Date.now() } = {}) {
+  function switchModel(m, options) {
+    const made = switchSteps(m, options);
+    if (made.reason) return { done: Promise.resolve(made), stop() {} };
+    let worker = null, silence = null, over = false, heard = null;
+    // The worker is asked for first, so that it loads while the snapshot is made.
+    const answer = new Promise((resolve, reject) => {
+      heard = { resolve, reject };
+      worker = EmployeeAssignments.plannerWorker();
+      worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data.result);
+      worker.onerror = event => { event.preventDefault?.(); reject(new Error(event.message || 'The worker stopped.')); };
+      worker.onmessageerror = () => reject(new Error('The worker sent an unreadable answer.'));
+    });
+    answer.catch(() => {});  // read once the snapshot is made
+    const end = () => { clearTimeout(silence); worker?.terminate(); };
+    async function compare() {
+      const ready = await EmployeeAssignments.inSteps(made.steps, () => !over);
+      if (over) return null;
+      const { errors, snapshot } = ready;
+      if (errors.length) return { reason: errors.join(' ') };
+      let out;
+      try {
+        worker?.postMessage({ kind: 'switches', snapshot });
+        silence = setTimeout(() => heard.reject(new Error('The worker does not answer.')), SILENT_MS);
+        out = await answer;
+      } catch (error) {
+        if (over) return null;
+        console.warn('[products] switches are compared on the page', error);
+        out = EmployeePlanner.singleSwitches(snapshot);
+      }
+      if (over) return null;
+      if (!out) return { reason: 'Switches could not be compared.' };
+      if (out.errors) return { reason: out.errors.join(' ') };
+      return { ...out, byId: new Map(out.rows.map(r => [r.id, r])) };
+    }
+    return { done: compare().finally(end), stop() { over = true; end(); heard.resolve(null); } };
+  }
+  // Without a word from the worker for this long, the page compares itself.
+  const SILENT_MS = 15_000;
+
+  // The snapshot's steps (EmployeeAssignments.snapshotSteps), or { reason }.
+  function switchSteps(m, { toolLog = null, now = Date.now() } = {}) {
     const S = m.switchInputs;
     if (!S) return { reason: 'Employee rosters were not loaded.' };
     if (!m.ppValue) return { reason: "The game's PP value did not load." };
-    const EC = EmployeeCore, EA = EmployeeAssignments;
-    const list = m.codes.flatMap(code => { const mg = margin(m, code); return mg ? [{ code, perPP: mg.perPP, ratio: mg.perPP / m.ppValue }] : []; });
-    const concretePrice = m.prices.concrete?.price ?? null;
-    if (!(concretePrice > 0)) return { reason: 'Concrete has no recent price, so a switch cannot be costed.' };
-    const market = { ppValue: m.ppValue, list, types: Object.fromEntries(m.codes.map(c => [c, m.gameItems[c].type])), engineLevels: S.engineLevels,
-      gameMargin: S.gameValues ? EC.gameMargins(m.gameItems, S.gameValues, m.ppValue) : {}, concretePrice, changeItemCost: m.changeItemCost,
-      // A tool craft's steel, which a toolbox's value counts, as on Employee Training.
-      steelPrice: m.prices.steel?.price ?? null };
+    const market = EconomySnapshot.marketOf({ config: S.gameConfig, ppValue: m.ppValue, price: priceOf(m), gameValues: S.gameValues });
+    if (!(market.concretePrice > 0)) return { reason: 'Concrete has no recent price, so a switch cannot be costed.' };
     // The user as far as the team reads it: no bar reading, so a day's
     // trainings are a full bar's.
     const user = { _id: S.userId, username: m.username, country: S.country, skills: { management: S.management, energy: { total: S.energy } } };
     const team = EconomySnapshot.teamOf({ user, homeIncomeTax: S.homeIncomeTax, toolLog,
       companies: m.companies.map(c => ({ company: c.company, employees: c.employees || null, region: c.region,
         incomeTax: (S.countries[c.region?.country] || null)?.taxes?.income })) });
-    const { errors, snapshot } = EA.snapshotOf(team, market, EA.savedSettings(S.userId), now);
-    if (errors.length) return { reason: errors.join(' ') };
-    const out = EmployeePlanner.singleSwitches(snapshot);
-    if (!out) return { reason: 'Switches could not be compared.' };
-    if (out.errors) return { reason: out.errors.join(' ') };
-    return { ...out, byId: new Map(out.rows.map(r => [r.id, r])) };
+    return { steps: EmployeeAssignments.snapshotSteps(team, market, EmployeeAssignments.savedSettings(S.userId), now) };
+  }
+
+  const companyName = c => c.company.name || ITEMS[c.company.itemCode]?.name || 'a company';
+
+  /**
+   * What didn't load, by company, and what the figures leave out for it;
+   * empty when everything did. Work history is told apart (statsMissing).
+   * `named`: companies ({ id }) the page has said this of already.
+   */
+  function missingText(m, { named = [] } = {}) {
+    const Card = EmployeeSummaryCard, out = [], lost = m.missing.filter(x => !named.some(n => n.id === x.id));
+    if (lost.length) out.push(Card.missingText(lost, { what: 'The figures' }));
+    const of = key => m.companies.filter(c => c[key]).map(companyName);
+    const managers = of('managerMissing'), regions = of('regionMissing');
+    if (managers.length) out.push(Card.missingManagersText(managers));
+    if (regions.length) out.push(`Couldn't load the region of ${Card.listed(regions)}, so any core region bonus there is left out.`);
+    return out.join(' ');
   }
 
   /** Sale price, input cost and margin per PP, or null. */
-  const margin = (m, code) => EconomyCore.marginPerPP(code, m.gameItems, c => m.prices[c]?.price ?? null);
+  const priceOf = m => code => m.prices[code]?.price ?? null;
+  const margin = (m, code) => EconomyCore.marginPerPP(code, m.gameItems, priceOf(m));
 
   const outputPP = c => c.aePP + c.empPP + c.selfPP;
   const costDay = c => c.wage + c.managerDay;
@@ -282,7 +307,6 @@ const ProductPickerTool = (() => {
   /**
    * One row per priced product: margin, what each output source would earn
    * if all of it went to this product, and the employee pay-off limit.
-   * `profitDay` is all output on this product, minus wages and managers.
    * Sorted by margin, best first.
    */
   function productRows(m, ov = {}) {
@@ -304,13 +328,12 @@ const ProductPickerTool = (() => {
         maxEmployees,
         maxSelf, totalWithoutSelf,
         totalWithSelf: totalWithoutSelf + maxSelf,
-        profitDay: (aePP + empPP + selfPP) * mg.perPP - costs,
         actual: mine.length ? mine.reduce((sum, c) => sum + profitAt(m, c, code), 0) : null,
         payOff: payOffLimit(m, code, m.mgmtPct + corePct),
       };
     });
     rows.sort((a, b) => (b.mg?.perPP ?? -Infinity) - (a.mg?.perPP ?? -Infinity));
-    return { rows, totals: t };
+    return { rows };
   }
 
   /**
@@ -352,19 +375,12 @@ const ProductPickerTool = (() => {
 
   // --- Rendering ---
   const num = (v, dp = 2) => v == null || !isFinite(v) ? '–'
-    : v.toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp });
+    : Figures.num(v, dp);
   const money = v => v == null || !isFinite(v) ? '–' : `${v < 0 ? '−' : ''}₿${num(Math.abs(v), Math.abs(v) < 10 ? 2 : 0)}`;
   const signedMoney = v => v == null || !isFinite(v) ? '–'
     : `<span class="${v >= 0 ? 'pp-pos' : 'pp-neg'}">${v >= 0 ? '+' : ''}${money(v)}</span>`;
   const muted = text => `<span class="dp-muted">${text}</span>`;
   const pill = (label, kind) => `<span class="dash-pill ${kind}">${escapeHtml(label)}</span>`;
-
-  function iconBox(code) {
-    const it = ITEMS[code] || { fb: '📦' };
-    return it.file
-      ? `<div class="icon-box"><img src="images/${it.file}" alt="" onerror="this.outerHTML='<span class=\\'fallback\\'>${it.fb}</span>'"></div>`
-      : `<div class="icon-box"><span class="fallback">${it.fb}</span></div>`;
-  }
 
   function productCell(code, suffix = '') {
     return `<span class="dp-prod">${iconBox(code)}<span>${escapeHtml(ITEMS[code]?.name || code)}</span>${suffix}</span>`;
@@ -390,7 +406,7 @@ const ProductPickerTool = (() => {
     else if ((profitAt(model, c, c.company.itemCode) ?? 0) < 0) tags.push(['loss', 'Losing money', 'Wages and the manager cost more than the output is worth.']);
     if ((margin(model, c.company.itemCode)?.perPP ?? 0) < 0) tags.push(['loss', 'Inputs cost more', 'The inputs cost more than the product sells for.']);
     if (c.manager?.isInactive) tags.push(['warn', 'Manager inactive', 'Offline 3 days or more: no bonus and no pay until they log in.']);
-    if (!c.manager && c.empPP > 0) tags.push(['info', c.offer ? 'Hiring a manager' : 'No manager', 'A manager adds +2% per point to every employee.']);
+    if (!c.manager && !c.managerMissing && c.empPP > 0) tags.push(['info', c.offer ? 'Hiring a manager' : 'No manager', 'A manager adds +2% per point to every employee.']);
     if (!tags.length) return '';
     return `<div class="pp-tags">${tags.map(([kind, label, tip]) => `<span class="dash-pill ${kind}" title="${escapeHtml(tip)}">${label}</span>`).join('')}</div>`;
   }
@@ -403,17 +419,16 @@ const ProductPickerTool = (() => {
         <small>${mgr.isInactive ? `+${num(mgr.productionBonusPercent, 0)}% · ₿${num(mgr.hourlyWage, 3)}/h, nothing while inactive` : `+${num(mgr.productionBonusPercent, 0)}% · ₿${num(mgr.hourlyWage, 3)}/h (${money(c.managerDay)}/day)`}</small>
         <small>${lock > new Date() ? `locked until ${lock.toUTCString().slice(5, 22)} UTC` : 'can be ended'}</small></span>`;
     }
+    if (c.managerMissing) return muted('Not loaded');
     if (c.offer) return `<span class="pp-mgr"><strong class="dp-muted">Hiring</strong><small>up to ₿${num(c.offer.maxHourlyWage, 3)}/h</small></span>`;
     return muted('None');
   }
 
   /** The product with the highest current margin per production point. */
-  function bestSummary() {
-    return { best: productRows(model).rows.find(r => r.mg) || null };
-  }
+  const bestProduct = () => productRows(model).rows.find(r => r.mg);
 
   function renderBest() {
-    const { best } = bestSummary();
+    const best = bestProduct();
     if (!best) { $bestCard.classList.add('hidden'); return; }
     const fact = (label, value) => `<div><span>${label}</span><b>${value}</b></div>`;
     $bestCard.innerHTML = `
@@ -429,7 +444,7 @@ const ProductPickerTool = (() => {
   }
 
   /** Money earned per source on each company's current product, and the total. */
-  function incomeSummary(m = model, ov = {}) {
+  function incomeSummary(m, ov = {}) {
     const actual = totals(m);
     const t = {
       ...actual,
@@ -448,6 +463,7 @@ const ProductPickerTool = (() => {
     return {
       t, costs, engines, employees, self,
       total: engines + employees + self - costs,
+      missing: missingText(m),
       statsMissing: m.companies.some(c => c.statsMissing),
       unpriced: m.companies.some(c => !margin(m, c.company.itemCode)),
     };
@@ -510,7 +526,7 @@ const ProductPickerTool = (() => {
     $income.innerHTML = `
       ${tile('Engines', money(engines), `${num(t.aePP, 0)} PP`, incomeTone(engines))}
       ${tile('Employees', money(employees), `${num(t.empPP, 0)} PP`, incomeTone(employees))}
-      ${tile('Wages + managers', '−' + money(costs), `employee tax ${num(model.taxes.income, 0)}% is withheld from wages`, 'dp-inc-deduct')}
+      ${tile('Wages + managers', '−' + money(costs), model.employeeTax == null ? 'employee tax is withheld from wages; your country\'s rate didn\'t load' : `employee tax ${num(model.employeeTax, 0)}% is withheld from wages`, 'dp-inc-deduct')}
       ${tile('Total / day', incomeTotalValue(total), incomeTotalNote(total), total < 0 ? 'total dp-inc-deduct' : 'total')}`;
   }
 
@@ -596,8 +612,8 @@ const ProductPickerTool = (() => {
   const VERDICT_KIND = { switch: 'ok', spike: 'warn', hold: 'warn', stay: 'muted' };
   const productsTabUrl = () => `#training?${new URLSearchParams({ u: model.username, tab: 'products' })}`;
   function verdictPill(verdict) {
-    const label = EmployeeProducts.VERDICT[verdict]?.[0] || verdict;
-    return `<a class="dash-pill ${VERDICT_KIND[verdict] || 'muted'}" href="${productsTabUrl()}" title="Open the Products tab of Employee Training, which plans switches with employee moves">${escapeHtml(label)}</a>`;
+    const label = EmployeeProducts.VERDICT[verdict][0];
+    return `<a class="dash-pill ${VERDICT_KIND[verdict]}" href="${productsTabUrl()}" title="Open the Products tab of Employee Training, which plans switches with employee moves">${escapeHtml(label)}</a>`;
   }
   const VERDICT_NOTE = {
     switch: 'Pays at both prices',
@@ -609,7 +625,6 @@ const ProductPickerTool = (() => {
   const offersSwitch = plan => plan.modelled ? !!plan.modelled.to : plan.gain != null && !plan.isBest;
   const switchGain = plan => plan.modelled ? plan.modelled.gain?.live ?? null : plan.gain;
   const switchCost = plan => plan.modelled ? plan.modelled.cost : plan.cost;
-  const daysText = v => !Number.isFinite(v) ? 'never' : v <= 0 ? 'none' : v < 1 ? 'under a day' : `${Math.ceil(v)} day${Math.ceil(v) === 1 ? '' : 's'}`;
   const fixedTag = plan => `<small class="dp-muted pp-fixed"${plan.why ? ` title="${escapeHtml(plan.why)}"` : ''}>output held fixed</small>`;
 
   function bestSwitchHtml(plan) {
@@ -626,10 +641,17 @@ const ProductPickerTool = (() => {
   function costHtml(plan) {
     if (!offersSwitch(plan)) return muted('–');
     const w = plan.modelled;
-    return `${money(switchCost(plan))}${w?.verdict === 'switch' && w.cost ? `<small class="dp-muted">payback ${daysText(w.payback)}</small>` : ''}`;
+    return `${money(switchCost(plan))}${w?.verdict === 'switch' && w.cost ? `<small class="dp-muted">payback ${EmployeeProducts.days(w.payback)}</small>` : ''}`;
   }
 
+  // While the switches are being worked out, their places say so, and nothing
+  // else on the page waits for them: fillSwitches puts them in.
+  const WORKING_OUT = '<span class="dp-muted">Working out…</span>';
+  const SWITCH_COLS = { best: bestSwitchHtml, gain: gainHtml, cost: costHtml };
+  const switchCell = (key, plan) => model.switches.waiting ? (key === 'best' ? WORKING_OUT : muted('…')) : SWITCH_COLS[key](plan);
+
   function companySortValue({ c, plan }, key) {
+    if (model.switches.waiting && SWITCH_COLS[key]) return null;
     const switching = offersSwitch(plan);
     switch (key) {
       case 'bonus': return c.empPP ? employeeBonusPct(model, c) : null;
@@ -661,7 +683,7 @@ const ProductPickerTool = (() => {
         const { company } = c;
         const itemName = ITEMS[company.itemCode]?.name;
         const label = company.name && company.name !== itemName ? `<span class="dp-cat">${escapeHtml(company.name)}</span>` : '';
-        return `<tr style="--co:${rarityColour(model.gameItems?.[company.itemCode]?.rarity)}">
+        return `<tr data-company="${escapeHtml(company._id)}" style="--co:${rarityColour(model.gameItems[company.itemCode]?.rarity)}">
           <td class="dp-l"><a href="${companyUrlFor(company._id)}" target="_blank" rel="noopener">${productCell(company.itemCode, label)}</a>${statusTags(c)}${specialisationsHtml(c)}</td>
           <td class="dp-l">${bonusChips(c)}</td>
           <td class="dp-l">${managerHtml(c)}</td>
@@ -670,9 +692,7 @@ const ProductPickerTool = (() => {
           <td>${c.empPP ? payOffHtml(payOffLimit(model, company.itemCode, employeeBonusPct(model, c))) : muted('–')}</td>
           <td>${costDay(c) > 0 ? money(costDay(c)) : muted('–')}</td>
           <td>${money(plan.profitNow)}</td>
-          <td class="dp-l pp-switch-cell">${bestSwitchHtml(plan)}</td>
-          <td class="pp-switch-cell">${gainHtml(plan)}</td>
-          <td class="pp-switch-cell">${costHtml(plan)}</td>
+          ${Object.keys(SWITCH_COLS).map(key => `<td class="${key === 'best' ? 'dp-l ' : ''}pp-switch-cell" data-switch="${key}">${switchCell(key, plan)}</td>`).join('')}
         </tr>`;
       }).join('')}</tbody>`;
     bindSorting($compTable, COMPANY_COLS, companySort, value => { companySort = value; }, renderCompanies);
@@ -680,9 +700,23 @@ const ProductPickerTool = (() => {
     $compCard.classList.remove('hidden');
   }
 
+  /** Puts the switches in their places once worked out, leaving what the player opened, typed or scrolled to. */
+  function fillSwitches() {
+    if (SWITCH_COLS[companySort.key]) renderCompanies();
+    const placesOf = root => new Map([...root.querySelectorAll('[data-company]')].map(el => [el.dataset.company, el]));
+    const rows = placesOf($compTable), cards = placesOf($mobile);
+    for (const c of model.companies) {
+      const plan = companyPlan(model, c), id = String(c.company._id);
+      rows.get(id).querySelectorAll('[data-switch]').forEach(cell => { cell.innerHTML = switchCell(cell.dataset.switch, plan); });
+      cards.get(id).innerHTML = mobileSwitchLine(plan);
+    }
+    $switchNote.innerHTML = $mobile.querySelector('.pp-m-note').innerHTML = switchNoteHtml();
+  }
+
   /** One line on how the Best switch column was worked out. */
   function switchNoteHtml() {
     const sw = model.switches;
+    if (sw.waiting) return 'Working out what switching each company would bring…';
     const fixed = model.companies.filter(c => companyPlan(model, c).fixed).length;
     if (!sw?.rows) return `Best switch holds output fixed: ${escapeHtml(sw?.reason || 'the employee model did not run.')}`;
     const counts = sw.rows.reduce((n, r) => ({ ...n, [r.verdict]: (n[r.verdict] || 0) + 1 }), {});
@@ -720,14 +754,17 @@ const ProductPickerTool = (() => {
 
   function mobileManagerLine(c) {
     if (c.manager) return `${escapeHtml(c.managerName || 'Unknown')} · +${num(c.manager.productionBonusPercent, 0)}% · ${money(c.managerDay)}/day${c.manager.isInactive ? ' · inactive' : ''}`;
+    if (c.managerMissing) return 'Not loaded';
     if (c.offer) return `Hiring · up to ₿${num(c.offer.maxHourlyWage, 3)}/h`;
     return 'None';
   }
 
-  function mobileSwitchLine(plan, name) {
+  function mobileSwitchLine(plan) {
+    if (model.switches.waiting) return `<div class="pp-m-switch">${WORKING_OUT}</div>`;
+    const name = code => escapeHtml(ITEMS[code]?.name || code);
     const w = plan.modelled;
     if (w) return `<div class="pp-m-switch">${verdictPill(w.verdict)}${w.to ? ` → <strong>${name(w.to)}</strong>` : ''} · ${VERDICT_NOTE[w.verdict]}${w.tools ? `, with ${w.tools} spare tool${w.tools === 1 ? '' : 's'}` : ''}`
-      + `${w.gain ? `<br>${signedMoney(w.gain.live)}/day · game ${signedMoney(w.gain.game)}/day · switch costs ${money(w.cost)}${w.verdict === 'switch' ? `, payback ${daysText(w.payback)}` : ''}` : ''}</div>`;
+      + `${w.gain ? `<br>${signedMoney(w.gain.live)}/day · game ${signedMoney(w.gain.game)}/day · switch costs ${money(w.cost)}${w.verdict === 'switch' ? `, payback ${EmployeeProducts.days(w.payback)}` : ''}` : ''}</div>`;
     if (!offersSwitch(plan)) return '';
     return `<div class="pp-m-switch">At current prices, <strong>${name(plan.best.code)}</strong>: ${signedMoney(plan.gain)}/day with output held fixed · switch costs ${money(plan.cost)}</div>`;
   }
@@ -735,7 +772,7 @@ const ProductPickerTool = (() => {
   function renderMobile() {
     const name = code => escapeHtml(ITEMS[code]?.name || code);
     const priced = productRows(model, overrides).rows.filter(r => r.mg);
-    const { best } = bestSummary();
+    const best = bestProduct();
     const plans = model.companies.map(c => ({ c, plan: companyPlan(model, c) }));
     const { t, costs, engines, employees } = incomeSummary(model, overrides);
     const total = engines + employees - costs;
@@ -797,7 +834,7 @@ const ProductPickerTool = (() => {
           <div><span>Employees pay off</span>${c.empPP ? payOffHtml(payOffLimit(model, code, employeeBonusPct(model, c))) : '–'}</div>
         </div>
         ${specialisationsHtml(c)}
-        ${mobileSwitchLine(plan, name)}
+        <div data-company="${escapeHtml(c.company._id)}">${mobileSwitchLine(plan)}</div>
       </div>`;
     };
 
@@ -813,9 +850,11 @@ const ProductPickerTool = (() => {
     const cause = model.statsNeedPremium
       ? 'The game only serves it to Premium API keys, and the data proxy has none right now.'
       : 'Try again in a minute.';
-    setStatus(missing
-      ? `Couldn't load output history for ${missing} of ${model.companies.length} companies, so their employee output, self-work and wages are missing and their profit is overstated. ${cause}`
-      : '');
+    const unread = missingText(model);
+    setStatus([
+      missing ? `Couldn't load output history for ${missing} of ${model.companies.length} companies, so their employee output, self-work and wages are missing and their profit is overstated. ${cause}` : '',
+      unread && `${unread} Press Load to try again.`,
+    ].filter(Boolean).join(' '));
     renderBest();
     renderIncome();
     renderProducts();
@@ -828,74 +867,72 @@ const ProductPickerTool = (() => {
     });
   }
 
-  let runId = 0;
-  async function run() {
-    const username = $username.value.trim();
-    if (!username) { $username.focus(); return; }
+  /** Resolves once the browser has had a chance to draw; a page in the background draws nothing, so it waits 100 ms at most. */
+  const drawn = () => new Promise(resolve => { requestAnimationFrame(() => setTimeout(resolve)); setTimeout(resolve, 100); });
 
+  let runId = 0, asked = '';
+  // The switches being compared for the player on the page.
+  let comparing = null;
+  async function run(username) {
+    asked = username;
     const params = hashParams();
     params.set('u', username);
     writeHash('products', params);
 
     // A run still going for another player is overtaken: its result is dropped.
     const id = ++runId;
-    $go.disabled = true;
-    $hint.classList.add('hidden');
+    comparing?.stop();
+    comparing = null;
+    const step = steps.setStepWhile(() => id === runId);
     [$bestCard, $incomeCard, $prodCard, $compCard, $mobile].forEach(el => el.classList.add('hidden'));
     setStatus('');
     steps.reset();
     try {
-      steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
-      const user = await resolveUsername(username);
-      if (!user) throw new Error(`No War Era user found with username "${username}".`);
-      await checkAlliance(user);
-      steps.setStep(1, 'done', { count: `→ ${user.username}` });
-      const loaded = await loadModel(user, steps.setStep, { includeSpecialisations: true });
+      step(1, 'active', { sub: `Searching for "${username}"` });
+      const { user } = await findPlayer(username);
+      step(1, 'done', { count: `→ ${user.username}` });
+      const loaded = await loadModel(user, step, { includeSpecialisations: true });
       if (id !== runId) return;
       model = loaded;
+      model.switches = { waiting: true };
+      overrides = {};
+      sort = { key: 'totalWithoutSelf', dir: -1 };
+      companySort = { key: 'company', dir: 1 };
+      render();
       // Spare tools, as Employee Training sees them (cached per account).
       steps.setStep(3, 'active', { sub: 'Reading tool history for switches' });
       const toolLog = await EmployeeTrainingTool.loadToolLog(model.switchInputs.userId).catch(err => { console.warn('[products] tool history failed', err); return null; });
       if (id !== runId) return;
       steps.setStep(3, 'done', { sub: '', count: `${Object.keys(model.prices).length} priced` });
-      try { model.switches = switchModel(model, { toolLog }); } catch (err) {
+      await drawn();
+      if (id !== runId) return;
+      comparing = switchModel(model, { toolLog });
+      const switches = await comparing.done.catch(err => {
         console.warn('[products] switch model failed', err);
-        model.switches = { reason: 'The employee model failed to run.' };
-      }
-      overrides = {};
-      sort = { key: 'totalWithoutSelf', dir: -1 };
-      companySort = { key: 'company', dir: 1 };
+        return { reason: 'The employee model failed to run.' };
+      });
+      if (id !== runId) return;
+      model.switches = switches;
+      fillSwitches();
       RecentPlayers.remember(model.username);
       steps.fadeOut(400);
-      render();
     } catch (e) {
       if (id !== runId) return;
       steps.hide();
       setStatus(e.message, true);
-    } finally {
-      if (id === runId) $go.disabled = false;
     }
   }
 
-  $go.addEventListener('click', run);
-  $username.addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
-  RecentPlayers.mount(document.getElementById('pp-recent'), u => { $username.value = u; run(); });
-
   return {
-    tradePrices, margin, loadModel, productRows, companyPlan, switchModel, incomeSummary, selfWorkProjection,
+    loadModel, productRows, companyPlan, switchModel, incomeSummary, selfWorkProjection, missingText,
     /**
      * Called by the router (or the home shell) whenever the view becomes
-     * active. Re-runs only when ?u= differs from the loaded name.
-     * @param {URLSearchParams} [params]
+     * active. Runs again only for another name, or with `refresh`.
+     * @param {URLSearchParams} params
      */
     activate(params, { refresh = false } = {}) {
-      const u = (params && params.get('u')) || new URLSearchParams(location.search).get('u');
-      if (u && (refresh || $username.value !== u)) {
-        $username.value = u;
-        run();
-      } else if (!$username.value) {
-        $username.focus();
-      }
+      const u = params.get('u');
+      if (refresh || asked !== u) run(u);
     },
   };
 })();

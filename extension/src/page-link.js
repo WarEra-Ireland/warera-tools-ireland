@@ -21,7 +21,7 @@
  *      with [url, text, sent].
  *  The game could listen to these too. It learns nothing it didn't have.
  */
-const PageLink = (() => {
+const PAGE_LINK = (() => {
   const PROBE = 'irish-tools:probe', ANSWER = 'irish-tools:answer', WANTS = 'irish-tools:wants', READ = 'irish-tools:read';
   let answer = null, probes = 0, failures = 0, lastError = null;
   document.addEventListener(ANSWER, e => { answer = e.detail; }, true);
@@ -51,7 +51,7 @@ const PageLink = (() => {
   function tap({ wants, read }) {
     document.addEventListener(WANTS, e => { if (typeof e.detail === 'string' && wants(e.detail)) e.preventDefault(); }, true);
     document.addEventListener(READ, e => {
-      try { const [url, text, sent] = JSON.parse(e.detail); read(url, text, sent ?? undefined); } catch { /* not one of the game's answers */ }
+      try { const [url, text, sent] = JSON.parse(e.detail); read(url, text, sent); } catch { /* not one of the game's answers */ }
     }, true);
     return true;
   }
@@ -61,4 +61,3 @@ const PageLink = (() => {
 
   return { probe, tap, report };
 })();
-const PAGE_LINK = PageLink;

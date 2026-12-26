@@ -83,12 +83,11 @@ chrome_key=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5OUsfxbym6l8T752G9K9Y5x1Q
 
 parts_dir=extension/dist/parts
 rm -rf "$parts_dir"
-mkdir -p "$parts_dir"
 trap 'rm -rf "$parts_dir"' EXIT
 
 # --- The model worker ---
 # What the site's planner worker loads itself, beside it.
-planner=(js/employee-planner-worker.js js/employee-model.js js/employee-traits.js js/employee-core.js js/employee-planner.js js/employee-career.js)
+planner=(js/employee-planner-worker.js js/figures.js js/employee-model.js js/employee-traits.js js/employee-core.js js/employee-planner.js js/employee-career.js)
 mapfile -t modules < <(grep -v -e '^#' -e '^$' userscript/model-worker.list)
 names=("${planner[@]##*/}" "${modules[@]##*/}")
 twice=$(printf '%s\n' "${names[@]}" | sort | uniq -d)
@@ -111,7 +110,7 @@ node --check "$model/worker.js"
 
 expected=$(node userscript/model-check.cjs)
 node -e '
-  process.stdout.write(`const MODEL_WORKER = { model: "WebAssembly", start: FrameLink.worker };\nconst MODEL_CHECK_EXPECTED = ${JSON.stringify(process.argv[1])};\n`);
+  process.stdout.write(`const MODEL_WORKER = { start: FrameLink.worker };\nconst MODEL_CHECK_EXPECTED = ${JSON.stringify(process.argv[1])};\n`);
 ' "$expected" > "$parts_dir/model-worker.js"
 
 # --- Each browser's package ---
@@ -187,6 +186,10 @@ const common = {
   version,
   description: "The Irish tools inside the game's own pages: your loot, employees, fighting builds and bars, on the real employee model.",
   homepage_url: 'https://we.hawtre.net/',
+  permissions: ['storage'],
+  host_permissions: [`${worker}/*`],
+  web_accessible_resources: [{ resources: ['frame.html', 'options.html', 'gear/*.png'], matches: game }],
+  options_ui: { page: 'options.html' },
 };
 const manifest = target !== 'chrome' ? {
   ...common,
@@ -201,14 +204,10 @@ const manifest = target !== 'chrome' ? {
     },
     gecko_android: { strict_min_version: '142.0' },
   },
-  permissions: ['storage'],
   background: { scripts: ['sites.js', 'background.js'] },
-  host_permissions: [`${worker}/*`],
   content_scripts: [{ matches: game, js: ['content.js'], run_at: 'document_start' }],
-  web_accessible_resources: [{ resources: ['frame.html', 'options.html', 'gear/*.png'], matches: game }],
   content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'" },
   action: { default_title: 'Irish tools', default_icon: 'icon.svg', default_popup: 'options.html' },
-  options_ui: { page: 'options.html' },
 } : {
   ...common,
   // The id stays the same wherever the folder is unzipped: the settings are kept under it.
@@ -216,18 +215,14 @@ const manifest = target !== 'chrome' ? {
   // Content scripts in the page's own world.
   minimum_chrome_version: '111',
   icons: { 16: 'icon-16.png', 32: 'icon-32.png', 48: 'icon-48.png', 128: 'icon-128.png' },
-  permissions: ['storage'],
   background: { service_worker: 'service-worker.js' },
-  host_permissions: [`${worker}/*`],
   // The page's own world first: it goes under the game's fetch before the game's scripts start.
   content_scripts: [
     { matches: game, js: ['page.js'], run_at: 'document_start', world: 'MAIN' },
     { matches: game, js: ['content.js'], run_at: 'document_start' },
   ],
-  web_accessible_resources: [{ resources: ['frame.html', 'options.html', 'gear/*.png'], matches: game }],
   content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
   action: { default_title: 'Irish tools', default_icon: { 16: 'icon-16.png', 32: 'icon-32.png' }, default_popup: 'options.html' },
-  options_ui: { page: 'options.html' },
 };
 fs.writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
 JS
@@ -243,7 +238,6 @@ src, dest, stamp = sys.argv[1], sys.argv[2], int(sys.argv[3])
 when = time.gmtime(max(stamp, 315532800))[:6]
 with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
     for here, dirs, files in sorted(os.walk(src)):
-        dirs.sort()
         for name in sorted(files):
             path = os.path.join(here, name)
             info = zipfile.ZipInfo("irish-tools/" + os.path.relpath(path, src), when)

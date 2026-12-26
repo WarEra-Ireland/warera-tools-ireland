@@ -3,10 +3,10 @@
 //! results into text: each check is a kind plus the place of the company,
 //! employee or tool it names (`EmployeePlanner`'s `VALIDATE_TEXT`).
 //!
-//! The checks read the values as they came, not as the projection reads
-//! them: `Number.isFinite`/`Number.isInteger` don't convert, so the decode
-//! keeps those facts (`snapshot::Company::valid_numbers`, `EmployeeCheck`)
-//! beside the numbers.
+//! A number they require is NaN in the records when it is missing. What the
+//! decode loses (an unknown bonus is 0, a hidden trait is as any other) it
+//! keeps beside the records (`snapshot::Company::bonus_known`,
+//! `EmployeeCheck`).
 
 use crate::planner::{Env, Placement, Plan, PlanCompany};
 use crate::pricing::TOOL_TYPES;
@@ -16,27 +16,17 @@ use crate::traits::{ArgumentKind, Trait};
 use serde::{Deserialize, Serialize};
 
 /// What the input checks read besides the records.
-#[derive(Default, Clone)]
 pub struct Checks {
-    /// `Number.isInteger(s.days)`.
-    pub days_integer: bool,
     pub companies: Vec<CompanyCheck>,
     pub tools: Vec<ToolCheck>,
     pub employees: Vec<EmployeeCheck>,
 }
 
-#[derive(Default, Clone)]
 pub struct CompanyCheck {
-    /// `!!c.id`.
-    pub id: bool,
-    /// `Number.isFinite` of margin, bonus and tax and
-    /// `Number.isInteger(c.capacity)`, as the `COMPANY_*` bits.
-    pub valid_numbers: u8,
+    pub bonus_known: bool,
 }
 
-#[derive(Default, Clone)]
 pub struct ToolCheck {
-    pub id: bool,
     /// `t.holder` interned (0 when falsy), and the first employee with that id.
     pub holder: u32,
     pub holder_at: Option<usize>,
@@ -44,44 +34,24 @@ pub struct ToolCheck {
 
 #[derive(Default, Clone)]
 pub struct EmployeeCheck {
-    pub id: bool,
-    /// `Number.isFinite` of age, production, responsibility, wage, tenure,
-    /// employedDays and climberRaise, as bits 0-6.
-    pub finite: u8,
     /// `e.equipped?.id || null`, interned (0 for none).
     pub equipped: u32,
-    pub traits: Vec<TraitCheck>,
+    /// `t.revealed === false`, by trait.
+    pub hidden: Vec<bool>,
 }
-
-#[derive(Default, Clone, Copy)]
-pub struct TraitCheck {
-    /// `t.revealed === false`.
-    pub hidden: bool,
-    /// `!!t.arg`.
-    pub has_arg: bool,
-}
-
-pub(crate) const COMPANY_MARGIN: u8 = 1;
-pub(crate) const COMPANY_BONUS: u8 = 2;
-pub(crate) const COMPANY_TAX: u8 = 4;
-pub(crate) const COMPANY_CAPACITY: u8 = 8;
-const EMPLOYEE_STATS: u8 = 0b11_1111;
-const EMPLOYEE_CLIMBER_RAISE: u8 = 1 << 6;
 
 impl Checks {
     pub fn of(s: &Snapshot) -> Checks {
         Checks {
-            days_integer: s.days_integer,
             companies: s
                 .companies
                 .iter()
-                .map(|c| CompanyCheck { id: c.has_id, valid_numbers: c.valid_numbers })
+                .map(|c| CompanyCheck { bonus_known: c.bonus_known })
                 .collect(),
             tools: s
                 .tools
                 .iter()
                 .map(|t| ToolCheck {
-                    id: truthy_string(t.id),
                     holder: t.holder,
                     holder_at: if t.holder != 0 { s.first_employee(t.holder) } else { None },
                 })
@@ -148,26 +118,16 @@ impl ArrangementEntry {
 
 /// `evaluate`'s assignment from the facade's arrangement: per employee, the
 /// last entry with their id, its company (the first with the id) and tool
-/// (the last with the id).
+/// (the first with the id).
 pub fn placements(s: &Snapshot, arrangement: &[Assignment]) -> Vec<Placement> {
-    let entries: Vec<(u32, u32, u32)> = arrangement
-        .iter()
-        .map(|a| {
-            let tool = intern_optional(a.tool.as_deref());
-            (
-                intern_optional(a.employee.as_deref()),
-                intern_optional(a.company.as_deref()),
-                if truthy_string(tool) { tool } else { 0 },
-            )
-        })
-        .collect();
+    let entries = ArrangementEntry::read(s, arrangement);
     s.employees
         .iter()
         .map(|e| {
-            let entry = entries.iter().rev().find(|x| x.0 == e.record.id);
+            let entry = entries.iter().rev().find(|x| x.employee_id == e.record.id);
             Placement {
-                company: entry.and_then(|x| s.first_company(x.1)),
-                tool: entry.and_then(|x| if x.2 != 0 { s.last_tool(x.2) } else { None }),
+                company: entry.and_then(|x| s.first_company(x.company)),
+                tool: entry.and_then(|x| x.tool_at),
             }
         })
         .collect()
@@ -185,7 +145,6 @@ pub enum Problem {
     CompanyData(usize),
     EmployeeMissing(usize),
     EmployeeData(usize),
-    ClimberRaise(usize),
     ToolData(usize),
     AssignOnce,
     Unknown,
@@ -227,22 +186,20 @@ pub fn validate(env: &Env, arrangement: &[ArrangementEntry]) -> Vec<Problem> {
     let (company_count, employee_count, tool_count) =
         (plan.company_count, plan.people.len(), plan.tool_count);
     let mut out = Vec::new();
-    let current = |s: usize| current(env, s);
-    let slot_of = |id: u32| slot_of(plan, id);
-    let frozen = |e: usize| frozen(env, e);
-    let unique = |ok: &dyn Fn(usize) -> bool, ids: &dyn Fn(usize) -> u32, n: usize| {
-        (0..n).all(ok) && distinct((0..n).map(ids)) == n
+    // Every id set, none twice.
+    let unique = |ids: Vec<u32>| {
+        ids.iter().all(|&id| truthy_string(id)) && distinct(ids.iter().copied()) == ids.len()
     };
-    if !unique(&|s| checks.companies[s].id, &|s| plan.companies[s].record.id, company_count) {
+    if !unique(plan.companies[..company_count].iter().map(|c| c.record.id).collect()) {
         out.push(CompanyIds);
     }
-    if !unique(&|e| checks.employees[e].id, &|e| plan.people[e].id, employee_count) {
+    if !unique(plan.people.iter().map(|e| e.id).collect()) {
         out.push(EmployeeIds);
     }
-    if !unique(&|t| checks.tools[t].id, &|t| plan.tools[t].key_word as u32, tool_count) {
+    if !unique(plan.tools[..tool_count].iter().map(|t| t.key_word as u32).collect()) {
         out.push(ToolIds);
     }
-    if !(checks.days_integer && (1.0..=47.0).contains(&plan.days)) {
+    if !(plan.days.fract() == 0.0 && (1.0..=47.0).contains(&plan.days)) {
         out.push(Days);
     }
     out.extend(data_problems(env));
@@ -253,14 +210,14 @@ pub fn validate(env: &Env, arrangement: &[ArrangementEntry]) -> Vec<Problem> {
     }
     let mut used: Vec<u32> = Vec::new();
     for a in arrangement {
-        let (Some(e), Some(s)) = (a.employee, slot_of(a.company)) else {
+        let (Some(e), Some(s)) = (a.employee, slot_of(plan, a.company)) else {
             out.push(Unknown);
             continue;
         };
-        let c = current(s);
+        let c = current(env, s);
         let home = plan.people[e].company;
         let equipped = checks.employees[e].equipped;
-        if (frozen(e) || c.excluded) && (a.company != home || a.tool != equipped) {
+        if (frozen(env, e) || c.excluded) && (a.company != home || a.tool != equipped) {
             out.push(NotPlanned(s));
         }
         if plan.locked[e] && a.company != home {
@@ -276,8 +233,7 @@ pub fn validate(env: &Env, arrangement: &[ArrangementEntry]) -> Vec<Problem> {
                 used.contains(&a.tool)
                     || (!env.takes_tool(env.company_at[s])
                         && (a.company != home || a.tool != equipped))
-                    || (h.holder != 0
-                        && h.holder_at.is_some_and(frozen)
+                    || (h.holder_at.is_some_and(|x| frozen(env, x))
                         && h.holder != plan.people[e].id)
             }
         };
@@ -288,13 +244,14 @@ pub fn validate(env: &Env, arrangement: &[ArrangementEntry]) -> Vec<Problem> {
     }
     for s in 0..company_count {
         let id = plan.companies[s].record.id;
-        if arrangement.iter().filter(|a| a.company == id).count() as f64 > current(s).capacity {
+        if arrangement.iter().filter(|a| a.company == id).count() as f64 > current(env, s).capacity
+        {
             out.push(Capacity(s));
         }
     }
     for s in 0..company_count {
         let id = plan.companies[s].record.id;
-        if current(s).record.disabled
+        if current(env, s).record.disabled
             && arrangement.iter().filter(|a| a.company == id).count()
                 > (0..employee_count).filter(|&e| plan.people[e].company == id).count()
         {
@@ -306,8 +263,8 @@ pub fn validate(env: &Env, arrangement: &[ArrangementEntry]) -> Vec<Problem> {
 
 /// What `validate` finds missing from the input's data, in its order:
 /// companies (type, margin, bonus, tax, capacity), employees (a company,
-/// their stats, a Climber's raise) and tools (type, bonus, hours), each
-/// only where it is planned. A number the projection reads is known
+/// their stats) and tools (type, bonus, hours), each only where it is
+/// planned. A number the projection reads is known
 /// wherever this finds nothing (`numbers_known`).
 pub fn data_problems(env: &Env) -> Vec<Problem> {
     use Problem::*;
@@ -316,46 +273,38 @@ pub fn data_problems(env: &Env) -> Vec<Problem> {
     let (company_count, employee_count, tool_count) =
         (plan.company_count, plan.people.len(), plan.tool_count);
     let mut out = Vec::new();
-    let current = |s: usize| current(env, s);
-    let slot_of = |id: u32| slot_of(plan, id);
-    let frozen = |e: usize| frozen(env, e);
     for s in 0..company_count {
-        let c = current(s);
-        let bits = checks.companies[s].valid_numbers;
-        // A re-tooled company's margin is known: `retool` makes none without.
-        let margin = env.company_at[s] != s || bits & COMPANY_MARGIN != 0;
+        let c = current(env, s);
         let typed =
             matches!(c.record.item_type_text.as_deref(), Some("raw" | "product" | "weapon"));
         if !c.excluded
             && (!typed
-                || !margin
-                || bits & COMPANY_BONUS == 0
-                || bits & COMPANY_TAX == 0
-                || bits & COMPANY_CAPACITY == 0
+                || !c.record.margin.is_finite()
+                || !checks.companies[s].bonus_known
+                || !c.record.tax.is_finite()
+                || c.capacity.fract() != 0.0
                 || c.capacity < 1.0)
         {
             out.push(CompanyData(s));
         }
     }
     for e in 0..employee_count {
-        if slot_of(plan.people[e].company).is_none() {
+        if slot_of(plan, plan.people[e].company).is_none() {
             out.push(EmployeeMissing(e));
             continue;
         }
-        if frozen(e) {
+        if frozen(env, e) {
             continue;
         }
-        if checks.employees[e].finite & EMPLOYEE_STATS != EMPLOYEE_STATS {
+        let p = &plan.people[e];
+        let stats = [p.age, p.production, p.responsibility, p.wage, p.tenure, p.employed_days];
+        if !stats.iter().all(|v| v.is_finite()) {
             out.push(EmployeeData(e));
-        }
-        if plan.has(e, Trait::Climber) && checks.employees[e].finite & EMPLOYEE_CLIMBER_RAISE == 0 {
-            out.push(ClimberRaise(e));
         }
     }
     for t in 0..tool_count {
         let x = &plan.tools[t];
-        let holder = if checks.tools[t].holder != 0 { checks.tools[t].holder_at } else { None };
-        if holder.is_some_and(frozen) {
+        if checks.tools[t].holder_at.is_some_and(|x| frozen(env, x)) {
             continue;
         }
         let known = string(x.tool_type).is_some_and(|ty| TOOL_TYPES.contains(&&*ty));
@@ -405,14 +354,14 @@ pub fn uncertainties(snapshot: &Snapshot) -> Vec<Uncertainty> {
 }
 
 fn uncertainty(employee: usize, e: &snapshot::Employee) -> Option<Uncertainty> {
-    for (i, (t, check)) in e.record.traits.iter().zip(&e.check.traits).enumerate() {
+    for (i, (t, &hidden)) in e.record.traits.iter().zip(&e.check.hidden).enumerate() {
         let found = |kind| Some(Uncertainty { employee, kind, trait_index: i });
-        if check.hidden {
+        if hidden {
             return found(UncertaintyKind::Hidden);
         }
         let Some(id) = t.id else { return found(UncertaintyKind::Unknown) };
         let r = id.rule();
-        if (r.arg != ArgumentKind::None || r.partner) && !check.has_arg {
+        if (r.arg != ArgumentKind::None || r.partner) && !truthy_string(t.arg) {
             return found(UncertaintyKind::MissingArgument);
         }
     }

@@ -18,6 +18,8 @@
  *       each setting that asks for another plan (`settingOf`): get, set, drop;
  *       and the team last searched for: looked, look
  *   carryOn({ quick, … })            the plan to show after a quick search
+ *   hash(text)                       a short text for a long one, to tell two
+ *       apart by
  *
  * A search that ends on the clock finds another plan each time, so the plan
  * would change at every load. It runs once for a team instead (`signOf`), and
@@ -44,9 +46,8 @@ const EmployeeKeptPlan = (() => {
 
   const settingOf = settings => `${settings.horizon}|${settings.runCompanies ?? 'all'}`;
 
-  function of(result, snapshot, items, now = Date.now()) {
+  function of(result, snapshot, items) {
     const left = new Set(result.excluded.map(x => x.company));
-    const company = new Map(snapshot.companies.map(c => [c.id, c]));
     const places = {}, tools = {};
     // A worn-out tool is as good as none: no plan says who holds it.
     const works = new Set(snapshot.tools.filter(t => t.hours > 0).map(t => t.id));
@@ -58,9 +59,9 @@ const EmployeeKeptPlan = (() => {
       else if (items.get(a.tool)) tools[a.employee] = items.get(a.tool);
     }
     const { enabled = [], disabled = [] } = result.running || {};
-    const runs = !result.running ? null : Object.fromEntries([...company.values()].filter(c => !left.has(c.id))
+    const runs = !result.running ? null : Object.fromEntries(snapshot.companies.filter(c => !left.has(c.id))
       .map(c => [c.id, enabled.includes(c.id) || !c.disabled && !disabled.includes(c.id)]));
-    return { at: now, places, tools, unused: result.unused.filter(t => works.has(t)).map(t => items.get(t)).filter(Boolean),
+    return { at: Date.now(), places, tools, unused: result.unused.filter(t => works.has(t)).map(t => items.get(t)).filter(Boolean),
       makes: Object.fromEntries((result.switched || []).map(x => [x.company, x.product])), runs };
   }
 
@@ -70,13 +71,13 @@ const EmployeeKeptPlan = (() => {
   function signOf(snapshot, items) {
     const list = (xs, of) => xs.map(x => JSON.stringify(of(x))).sort(), tool = t => t && t.hours > 0 ? items.get(t.id) : null;
     return {
-      team: hash([COUNTS, list(snapshot.employees, e => [e.id, !!e.locked]), list(snapshot.companies, c => [c.id, c.capacity, !!c.excluded]),
-        list(snapshot.tools.filter(t => t.hours > 0), t => items.get(t.id)), snapshot.running?.limit ?? null, !!snapshot.minMax]),
-      today: hash([list(snapshot.employees, e => [e.id, e.company, tool(e.equipped)]), list(snapshot.companies, c => [c.id, c.product, !!c.disabled])]),
+      team: hash(JSON.stringify([COUNTS, list(snapshot.employees, e => [e.id, !!e.locked]), list(snapshot.companies, c => [c.id, c.capacity, !!c.excluded]),
+        list(snapshot.tools.filter(t => t.hours > 0), t => items.get(t.id)), snapshot.running?.limit ?? null, !!snapshot.minMax])),
+      today: hash(JSON.stringify([list(snapshot.employees, e => [e.id, e.company, tool(e.equipped)]), list(snapshot.companies, c => [c.id, c.product, !!c.disabled])])),
     };
   }
-  function hash(value) {
-    const text = JSON.stringify(value);
+  // A text as a short one, for telling two apart.
+  function hash(text) {
     let a = 0x811c9dc5, b = 0x9e3779b9;
     for (let i = 0; i < text.length; i++) {
       a = Math.imul(a ^ text.charCodeAt(i), 0x01000193);
@@ -252,6 +253,6 @@ const EmployeeKeptPlan = (() => {
     return out;
   }
 
-  return { of, fit, signOf, shelf, settingOf, carryOn, AUTO_MS };
+  return { of, fit, signOf, shelf, settingOf, carryOn, hash, AUTO_MS };
 })();
 if (typeof module !== 'undefined') module.exports = EmployeeKeptPlan;

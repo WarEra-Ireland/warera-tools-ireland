@@ -25,8 +25,6 @@ const DamageRanges = (() => {
   const GEAR = [['worn', 'wearing'], ['owned', 'gear they own'], ['most', 'all their cash too']];
 
   const esc = escapeHtml, short = DamageRules.short, HOUR = DamageRules.HOUR;
-  const count = (n) => n.toLocaleString('en');
-  const clock = (at) => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
   const FILL = { worn: '#F0A35E', owned: '#B0672E', most: 'repeating-linear-gradient(135deg,#6F4522 0 3px,#0D1416 3px 5px)' };
   const SIDE = ['#5B93D6', '#D9785F'];
   const CSS = `
@@ -39,7 +37,6 @@ const DamageRanges = (() => {
     .periods button[aria-pressed="true"] { ${GameLook.badge('green', true)} display: flex; padding: 4px 8px; line-height: 1.4; }
     .box { margin-top: 6px; padding: 8px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font-size: 12px; line-height: 1.35;
       font-weight: var(--app-font-weight, 600); font-variant-numeric: tabular-nums; }
-    .box[hidden] { display: none; }
     .key { display: flex; flex-wrap: wrap; gap: 4px; margin: 7px 0; }
     .key button { align-items: center; padding: 3px 7px; font-size: 11px; background: none; border: 1px solid transparent; color: var(--muted); }
     .key button[aria-pressed="true"] { border-color: var(--faint); background: var(--field); color: #E4EEF0; }
@@ -89,26 +86,26 @@ const DamageRanges = (() => {
    * 'spent' when not a hit is left; said: the same in full, for a screen
    * reader; pill: whether one still to be taken is counted }. When a debuff
    * is nearly over, the text is the most they can do now and by holding until
-   * its end: '54k → 1.8M'.
+   * its end, with the pill they can take then: '54k → 1.8M'.
    */
   function words(r, now = Date.now()) {
     const holds = r.later && r.ends - now <= NEARLY_OVER;
     if (!r.most && !holds) return { text: 'spent', said: 'No damage left', pill: false };
-    const said = `Can still do ${short(r.worn)} damage in what they wear, ${short(r.owned)} in the gear they own${r.cash ? `, ${short(r.most)} with all their ₿${Math.round(r.cash).toLocaleString('en')} put into gear` : ''}`;
-    return { text: holds ? `${short(r.most)} → ${short(r.later.most)}` : span(r), said: said + (holds ? `; ${span(r.later)} once the debuff ends` : ''), pill: r.pill && (!!holds || !r.later) };
+    const said = `Can still do ${short(r.worn)} damage in what they wear, ${short(r.owned)} in the gear they own${r.cash ? `, ${short(r.most)} with all their ₿${count(r.cash)} put into gear` : ''}`;
+    return { text: holds ? `${short(r.most)} → ${short(r.later.most)}` : span(r), said: said + (holds ? `; ${span(r.later)} once the debuff ends` : ''), pill: !!holds || r.pill };
   }
 
   /** A row's thin bar and the figure that goes under it, as elements, and whether a pill still to be taken is counted. */
   function mark(r) {
     const { text, said, pill } = words(r), bar = document.createElement('span'), figure = document.createElement('span');
-    bar.style.cssText = 'display:flex;gap:1px;height:3px;border-radius:0 2px 2px 0;overflow:hidden;background:#172225';
+    bar.style.cssText = 'display:flex;gap:1px;height:3px;border-radius:0 2px 2px 0;overflow:hidden;background:' + GameLook.colour.field;
     bar.setAttribute('aria-hidden', 'true');
     for (const [part, x] of parts(r)) {
       const fill = document.createElement('span');
       fill.style.cssText = `flex:none;height:100%;width:${wide(x, r.scale)};background:${FILL[part]}`;
       bar.append(fill);
     }
-    figure.style.cssText = `overflow:hidden;text-overflow:ellipsis;color:${text === 'spent' ? '#7aa1a9' : '#e4eef0'};${GameLook.stroke}`;
+    figure.style.cssText = `overflow:hidden;text-overflow:ellipsis;color:${text === 'spent' ? GameLook.colour.muted : '#E4EEF0'};${GameLook.stroke}`;
     figure.setAttribute('role', 'img');
     figure.setAttribute('aria-label', said + (pill ? ', with a pill' : ''));
     figure.textContent = text;
@@ -139,9 +136,9 @@ const DamageRanges = (() => {
   // What the period is, in a line: when it ends and what that rests on.
   function caption({ period, leader, gap }) {
     const ahead = leader && `${named(leader)} ahead by ${short(gap)}`;
-    if (period.key === 'round') return leader ? `${ahead}. Round ends ${clock(period.end)} if they stay ahead${period.to > period.end ? `, ${clock(period.to)} if ${other(leader)} take over` : ''}` : `Level. Round ends ${clock(period.end)} at the soonest`;
-    if (period.key === 'next') return `${period.turned && leader ? `If ${other(leader)} turn this round. ` : ''}Holding back until it starts at ${clock(period.from)}`;
-    return period.marks.length ? `Round ends ${period.marks.map(clock).join(', ')}${period.turned && leader ? `, if ${other(leader)} turn this one` : ''}` : '';
+    if (period.key === 'round') return leader ? `${ahead}. Round ends ${Figures.time(period.end)} if they stay ahead${period.to > period.end ? `, ${Figures.time(period.to)} if ${other(leader)} take over` : ''}` : `Level. Round ends ${Figures.time(period.end)} at the soonest`;
+    if (period.key === 'next') return `${period.turned && leader ? `If ${other(leader)} turn this round. ` : ''}Holding back until it starts at ${Figures.time(period.from)}`;
+    return period.marks.length ? `Round ends ${period.marks.map(t => Figures.time(t)).join(', ')}${period.turned && leader ? `, if ${other(leader)} turn this one` : ''}` : '';
   }
 
   /** The chart of a period: a side's most damage by each time, with the time picked. */
@@ -162,7 +159,7 @@ const DamageRanges = (() => {
         ${sides.map((s, i) => `<path class="line" stroke="${SIDE[i]}" d="M${at.map((t, n) => `${x(t)} ${y(s.sums[gear][n])}`).join('L')}"/>`).join('')}${upright(at[index], 'picked')}</svg>
         <b style="top:2px">${short(top)}</b><b style="top:calc(50% + 2px)">${short(top / 2)}</b>
         ${sides.map((s, i) => `<span class="dot" style="left:${x(at[index])}%;top:${y(s.sums[gear][index])}%;background:${SIDE[i]}"></span>`).join('')}`,
-      axis: refills.filter(t => new Date(t).getHours() % every === 0 && x(t) > 4 && x(t) < 96).map(t => `<span style="left:${x(t)}%">${clock(t)}</span>`).join(''),
+      axis: refills.filter(t => new Date(t).getHours() % every === 0 && x(t) > 4 && x(t) < 96).map(t => `<span style="left:${x(t)}%">${Figures.time(t)}</span>`).join(''),
       leaving: left.flat().some(Boolean) ? `<div class="caption">Leaving their debuff each hour, ${crowd} at most</div><div class="leaving"><svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="${sides.map((s, i) => `${esc(s.name)}: ${left[i].reduce((a, b) => a + b, 0)}`).join(', ')}">${
         left.map((counts, i) => counts.map((n, h) => n ? `<rect x="${(+x(hours[h]) + 0.3 + i * (thick + 0.4)).toFixed(2)}" width="${thick}" y="${(100 - n / crowd * 100).toFixed(1)}" height="${(n / crowd * 100).toFixed(1)}" fill="${SIDE[i]}"/>` : '').join('')).join('')}</svg></div>` : '',
     };
@@ -173,7 +170,8 @@ const DamageRanges = (() => {
    * 'failed' or 'done'), done and total (players read, and to read), rows
    * ('damage' or 'vitals', what the rows show), model (null until there are
    * figures: { now, period, periods, leader, gap, at, sides (addUp()'s) }),
-   * index (which of the times is picked), gear (which kind is) }.
+   * index (which of the times is picked), gear (which kind is), missing (how
+   * many of each side could not be read: [{ name, count }]) }.
    */
   function view(m) {
     const button = m.state === 'reading' ? m.total ? `Reading fighters · ${count(m.done)}/${count(m.total)}` : 'Finding everyone…'
@@ -187,39 +185,41 @@ const DamageRanges = (() => {
     const of = (s) => Object.fromEntries(GEAR.map(([key]) => [key, s.sums[key][index]])), all = model.sides.map(of);
     const widest = Math.max(1, ...all.map(r => r.most)), theirs = (p) => times({ worn: p.points.worn[index], owned: p.points.owned[index], most: p.points.most[index] }, p.bonus);
     const cells = (fn) => model.sides.map((s, i) => `<div class="${two && !i ? 'left' : 'right'}">${fn(s, i)}</div>`).join('');
-    const refills = DamageOutlook.refills(period.from, t);
+    const refills = DamageRules.refills(period.from, t);
     const top = two ? model.sides.map(s => s.list.map(p => ({ name: p.name, ...theirs(p) })).filter(r => r[gear] > 0).sort((a, b) => b[gear] - a[gear]).slice(0, 3)) : [], scale = Math.max(1, ...top.flat().map(r => r.most));
-    const wait = Math.round((t - now) / 60_000);
+    const wait = Math.round((t - now) / 60_000), missing = (m.missing || []).filter(s => s.count);
     return {
       head,
       periods: model.periods.length > 1 ? model.periods.map(p => `<button type="button" data-period="${p.key}" aria-pressed="${p.key === period.key}">${PERIOD[p.key]}</button>`).join('') : '',
       key: GEAR.map(([key, name]) => `<button type="button" data-gear="${key}" aria-pressed="${key === gear}"><i class="${key}"></i>${name}</button>`).join(''),
-      totals: `<div class="when"><b>${wait < 1 ? 'Right now' : `By ${clock(t)} · in ${DamageRules.duration(wait)}`}</b><span>${refills === 1 ? '1 refill' : `${refills} refills`}</span></div>
+      totals: `<div class="when"><b>${wait < 1 ? 'Right now' : `By ${Figures.time(t)} · in ${formatDuration(wait * 60_000)}`}</b><span>${refills === 1 ? '1 refill' : `${refills} refills`}</span></div>
         <div class="total${two ? ' two' : ''}">${cells((s, i) => `<div class="name">${two ? `<i style="background:${SIDE[i]}"></i>` : ''}${esc(s.name)} <span class="under">${count(s.list.length)}</span></div><div class="big">${short(all[i][gear])}</div>
         <div class="under">${GEAR.filter(([key]) => key !== gear).map(([key]) => `${short(all[i][key])} ${{ worn: 'worn', owned: 'own gear', most: 'all cash' }[key]}`).join(' · ')}</div>
         ${bar(all[i], widest)}<div class="under">${s.out[index] ? `${count(s.out[index])} out of the debuff by then` : '&nbsp;'}</div>`)}</div>`,
       ...plot({ ...model, index, gear }),
       caption: caption(model),
-      said: `${wait < 1 ? 'Right now' : `By ${clock(t)}`}: ${model.sides.map((s, i) => `${s.name} ${short(all[i][gear])}`).join(', ')}`,
+      said: `${wait < 1 ? 'Right now' : `By ${Figures.time(t)}`}: ${model.sides.map((s, i) => `${s.name} ${short(all[i][gear])}`).join(', ')}`,
       tops: [0, 1, 2].filter(n => top.some(list => list[n])).map(n => `<div class="two">${cells((_, i) => {
         const r = top[i][n];
         return r ? `<div class="one"><div class="who"><span>${esc(r.name)}</span><b>${short(r[gear])}</b></div>${bar(r, scale)}</div>` : '';
       })}</div>`).join(''),
-      note: `The most by each time, all food eaten and pills timed for it${two ? ', battle bonuses counted' : ''}. Cash as the game last published it.${m.missing ? ` ${count(m.missing)} could not be read.` : ''}`,
+      note: `The most by each time, all food eaten and pills timed for it${two ? ', battle bonuses counted' : ''}. Cash as the game last published it.${missing.length ? ` Not counted: ${missing.map(s => `${count(s.count)} ${s.count === 1 ? s.name.toLowerCase().replace(/s$/, '') : s.name.toLowerCase()}`).join(' and ')}, who could not be read.` : ''}`,
     };
   }
 
   /**
    * The button and the panel of one page. `sides`: the names of the groups
    * it adds up, by the key each fighter carries. `everyone()` resolves to
-   * the ids of all of them, `refresh(ids)` reads their records again,
-   * `settle()` whatever else the figures need once those are here, and
-   * `fighter(id)` gives one: { id, name, fight, at (when that was read),
+   * { sides (all of them, each id with its side), unread (how many more each
+   * side has whose names didn't load, by its key) }, `refresh(ids)` reads
+   * their records again, `settle()` whatever else the figures need once
+   * those are here, and `fighter(id)` gives one: { id, name, fight,
    * country, side, bonus, cash, value (all their gear's) }, or null.
+   * `side(id)` is the key of a player's side, their record here or not.
    * `periods()` gives the times to look at (DamageOutlook.periods()'s),
    * `tax(country)` a country's market tax, `redraw()` draws the rows again.
    */
-  function create({ sides, everyone, refresh, settle, fighter, periods, tax, redraw }) {
+  function create({ sides, everyone, refresh, settle, fighter, side, periods, tax, redraw }) {
     const host = document.createElement('div');
     host.dataset.intel = 'ranges';
     const root = host.attachShadow({ mode: 'open' });
@@ -228,7 +228,7 @@ const DamageRanges = (() => {
       <div class="caption" data-part="caption"></div><div data-part="leaving"></div><div class="tops" data-part="tops"></div><div class="note" data-part="note"></div></div></div>`;
     const inside = root.querySelector('.in'), box = root.querySelector('.box'), slider = root.querySelector('input'), drawn = new Map();
     const gears = new Map(), kits = new Map();
-    let state = 'idle', done = 0, total = 0, ids = [], goods = null, settings = null, open = true, vitals = false;
+    let state = 'idle', done = 0, total = 0, ids = [], unread = {}, goods = null, settings = null, open = true, vitals = false;
     let model = null, picked = 'round', at = null, gear = 'owned', job = 0, shown = 0;
     const tried = new Set();
 
@@ -243,7 +243,7 @@ const DamageRanges = (() => {
       try {
         settings = DamageView.config() || await trpc('gameConfig.getGameConfig', {}, { retry: true });
         const [found, sold] = await Promise.all([everyone(), DamageView.goods(settings)]);
-        ids = found; goods = sold; total = ids.length;
+        unread = found.unread; ids = [...found.sides.keys()]; goods = sold; total = ids.length;
         const groups = Array.from({ length: Math.ceil(total / TOGETHER) }, (_, i) => ids.slice(i * TOGETHER, (i + 1) * TOGETHER));
         let failure = null;
         const line = async () => {
@@ -314,9 +314,15 @@ const DamageRanges = (() => {
       draw();
     }
 
+    // How many of each side the totals leave out: on a page of names that didn't load, or without a record or gear.
+    function missing() {
+      const counted = new Set(model.sides.flatMap(s => s.list.map(p => p.id)));
+      return sides.map(({ key, name }) => ({ name, count: (unread[key] || 0) + ids.filter(id => side(id) === key && !counted.has(id)).length }));
+    }
+
     function draw() {
       const { said, ...pieces } = view({ state, done, total, model, index: model ? nearest(model.at, at) : 0, gear, rows: vitals ? 'vitals' : 'damage',
-        missing: state === 'done' && model ? ids.length - model.sides.reduce((n, s) => n + s.list.length, 0) : 0 });
+        missing: state === 'done' && model ? missing() : [] });
       const focused = root.activeElement?.closest?.('button');
       const again = focused && ['do', 'period', 'gear'].filter(k => focused.dataset[k]).map(k => `[data-${k}="${focused.dataset[k]}"]`)[0];
       box.hidden = !pieces.totals;
@@ -343,8 +349,13 @@ const DamageRanges = (() => {
     async function join(some) {
       some.forEach(id => tried.add(id));
       try { await readGear(some); } catch { /* their rows keep health and food */ }
-      ids = [...new Set([...ids, ...some])];
-      if (open) redraw();
+      for (const id of some) {
+        if (ids.includes(id)) continue;
+        ids.push(id);
+        // Most likely one of those whose names didn't load.
+        if (unread[side(id)]) unread[side(id)]--;
+      }
+      if (open) { work(); redraw(); }
     }
 
     return {

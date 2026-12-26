@@ -1,4 +1,4 @@
-# Pinned so the committed js/wasm build can be reproduced.
+# Pinned so a build here gives the bytes CI deploys.
 [toolchain]
 channel = "1.99.1"
 targets = ["wasm32-unknown-unknown"]

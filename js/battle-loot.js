@@ -27,8 +27,7 @@
 const BattleLootTool = (() => {
   const BL = BattleLootCore, SC = LootCore;
   const $out = document.getElementById('bl-out');
-  const $hint = document.getElementById('bl-hint');
-  const steps = makeSteps(document.getElementById('bl-steps'));
+  const steps = makeSteps(document.getElementById('bl-steps'), ['Looking up player', 'Reading the battles', 'Reading the damage rankings', 'Pricing the loot']);
   const setStatus = makeStatus(document.getElementById('bl-status'));
 
   const STORE_KEY = 'warera:battle-loot';
@@ -36,6 +35,9 @@ const BattleLootTool = (() => {
   // Ranking pages read per pool: past them, a pool's cheapest item is
   // shown as taking at most what the lowest fighter read has.
   const RANK_PAGES = 20;
+  // Further pages a request asks for at most: some 4 KB each, four requests
+  // at a time, within reach of a slow connection's time limit.
+  const PAGES_PER_REQUEST = 20;
   // Gear prices are read again after this long; the battles on every load.
   const PRICE_TTL_MS = 15 * 60000;
   // Opening the tool again after this long reads the battles again.
@@ -60,22 +62,17 @@ const BattleLootTool = (() => {
   // than REREAD_MS after the last read, and that often while a round ends
   // within CLOSING_MS.
   const CLOCK_MS = 20000, REREAD_MS = 110000, CLOSING_MS = 10 * 60000;
-  const STAT_LABEL = { attack: 'Attack', criticalChance: 'Critical chance', criticalDamages: 'Critical damage',
-                       armor: 'Armor', dodge: 'Dodge', precision: 'Precision' };
 
-  const cap = (x) => x ? x[0].toUpperCase() + x.slice(1) : x;
-  const money = (x, d = 2) => x == null ? '—' : `₿${x.toLocaleString('en', { minimumFractionDigits: d, maximumFractionDigits: d })}`;
-  const count = (x) => Math.round(x).toLocaleString('en');
   const plural = (n, word, many = `${word}s`) => `${count(n)} ${n === 1 ? word : many}`;
   const listOf = (data) => Array.isArray(data) ? data : (data?.items || []);
-  const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
   // What was read: { at, rules, battles: [{ battle, damage, round, whole }],
   // defs, scrapPrice, floorWorth, countries, regions }. `round` and `whole` are a
   // battle's two rankings ({ rows, fighters, more, own }), null when unread;
   // `own` is the player's standing where the rows stop short of them or are
   // behind their damage, a battle's `dealt` the damage the player dealt in
-  // it, and `fresh` the part of that the rankings don't show yet.
+  // it (`unread`: the game didn't say), and `fresh` the part of that the
+  // rankings don't show yet.
   let data = null;
   // Each gear item's recent sale prices by code, and when they were read.
   const prices = { grids: {}, at: {} };
@@ -170,45 +167,111 @@ const BattleLootTool = (() => {
   // read. A refresh for the same name keeps the player already found.
   async function loadPlayer(name) {
     if (player && player.name.toLowerCase() === name.toLowerCase()) return player;
-    const found = await lookupUsername(name);
-    if (!found.user) throw usernameLookupError(name, found);
-    await checkAlliance(found.user);
-    return { name, user: found.user };
+    return { name, user: (await findPlayer(name)).user };
   }
 
+  const RANKING = 'battleRanking.getRanking';
   const rankInput = (key, id, cursor) => ({ [key]: id, dataType: 'damage', type: 'user', side: 'merged', limit: PAGE, ...(cursor ? { cursor } : {}) });
 
   // Both rankings of every battle, then further pages of the ones whose
   // pool reaches past the rows read: a pool's last holder sets its price.
+  // The further pages are asked for together, and one after another where
+  // those don't fit under each other.
   async function loadRankings(battles, rules) {
     const jobs = battles.flatMap(b => [
-      { b, key: 'round', input: rankInput('roundId', b.battle.currentRound._id), perItem: rules.roundItemDamage, damage: b.damage.round },
-      { b, key: 'whole', input: rankInput('battleId', b.battle._id), perItem: rules.battleItemDamage, damage: b.damage.battle },
+      { b, key: 'round', input: rankInput('roundId', b.battle.currentRound._id), size: Math.floor(b.damage.round / rules.roundItemDamage) },
+      { b, key: 'whole', input: rankInput('battleId', b.battle._id), size: Math.floor(b.damage.battle / rules.battleItemDamage) },
     ]);
-    let open = jobs;
-    for (let page = 0; page < RANK_PAGES && open.length; page++) {
-      const got = await trpcManyValues('battleRanking.getRanking', open.map(j => j.input), { fresh: true });
+    const long = await readInTurn(jobs, 1);
+    await readInTurn(await readTogether(long), RANK_PAGES);
+  }
+
+  // Reads each ranking from its top, a page after the other, `most` at
+  // most. Returns the jobs whose pool reaches further down. What was read
+  // before stays until the first page is in.
+  async function readInTurn(jobs, most) {
+    let open = jobs.map(j => ({ ...j, cursor: null }));
+    for (let page = 0; page < most && open.length; page++) {
+      const got = await trpcManyValues(RANKING, open.map(j => j.cursor ? { ...j.input, cursor: j.cursor } : j.input), { fresh: true });
       open = open.filter((j, i) => {
         const res = got[i];
         if (!res) return false;
-        const ranking = j.b[j.key] || (j.b[j.key] = { rows: [], fighters: null, more: false });
+        if (!page) j.b[j.key] = { rows: [], fighters: null, more: false };
+        const ranking = j.b[j.key];
         ranking.rows.push(...listOf(res));
         ranking.fighters = res.itemCount ?? ranking.fighters;
         ranking.more = !!res.nextCursor;
         // One row past the pool's size: the fighter a growing pool reaches next.
-        const size = Math.floor(j.damage / j.perItem), wanted = size + 1;
-        if (!ranking.more || ranking.rows.length >= wanted) return false;
+        if (!ranking.more || ranking.rows.length > j.size) return false;
         // More items than fighters pays everyone: no more rows needed.
-        if (ranking.fighters != null && ranking.fighters < size) return false;
-        j.input = { ...j.input, cursor: res.nextCursor };
+        if (ranking.fighters != null && ranking.fighters < j.size) return false;
+        j.cursor = res.nextCursor;
         return true;
       });
     }
+    return open;
   }
 
-  // A cursor made up to read a ranking from the rank after `rank` on: the
-  // game's own cursors name the last row's rank and id.
-  const cursorAt = (rank) => `v2.${btoa(JSON.stringify([{ t: 'num', v: rank }, { t: 'str', v: 'f'.repeat(24) }])).replace(/=+$/, '')}`;
+  // Reads all the further pages of rankings whose first page is in, each
+  // from the rank it should start at. Returns the jobs whose pages don't
+  // fit under each other.
+  async function readTogether(jobs) {
+    const ask = (asks) => trpcMany(RANKING, asks.map(a => a.input), { fresh: true, maxChunk: PAGES_PER_REQUEST });
+    const asks = jobs.flatMap(j => {
+      const { fighters } = j.b[j.key];
+      j.pages = Math.min(RANK_PAGES, Math.max(2, Math.ceil(Math.min(j.size + 1, fighters ?? Infinity) / PAGE)));
+      return Array.from({ length: j.pages - 1 }, (_, k) => ({ j, input: { ...j.input, cursor: k ? BL.cursorAfter((k + 1) * PAGE) : j.cursor } }));
+    });
+    const got = await ask(asks);
+    // Fighters level on damage share a rank. Where they stand across the
+    // end of a page, the next one starts below them all: the ones left out
+    // are read from the game's own cursor.
+    const gaps = [];
+    for (const j of jobs) {
+      let end = PAGE, above = null;
+      j.parts = got.filter((_, i) => asks[i].j === j);
+      for (const part of j.parts) {
+        const items = listOf(part.value), start = above && items.length ? items[0].rank - 1 : end;
+        if (start > end && start - end < PAGE && above.value?.nextCursor) {
+          gaps.push({ j, part, input: { ...j.input, cursor: above.value.nextCursor, limit: start - end } });
+        }
+        end = start + items.length;
+        above = part;
+      }
+    }
+    const filled = await ask(gaps);
+    gaps.forEach(({ j, part }, i) => j.parts.splice(j.parts.indexOf(part), 0, filled[i]));
+    return jobs.filter(j => !joinPages(j));
+  }
+
+  // Puts a ranking's further pages under its first. False when they don't
+  // fit: the game drew the ranking up again between two of them, or took a
+  // cursor for another place. What was read before is then left as it is.
+  // A page that couldn't be had ends the ranking there.
+  function joinPages({ b, key, parts, pages }) {
+    const first = b[key], rows = [...first.rows], ranks = new Map(rows.map(r => [r.user, r.rank])), most = pages * PAGE;
+    let { fighters, more } = first, cut = false;
+    for (const { value, reason } of parts) {
+      // A game that refuses a cursor answers 400 or 500; the rest passes.
+      if (reason && (!isTransientError(reason) || reason.timeout || reason.status === 500)) return false;
+      if (reason) { cut = true; break; }
+      // With a fighter gone, everyone below moved up a rank, one of them maybe past the end of a page.
+      if (value?.itemCount < fighters) return false;
+      for (const row of listOf(value)) {
+        if (ranks.get(row.user) === row.rank) continue;
+        // A rank is its row's place in the ranking, or that of the row above when the two are level.
+        if (ranks.has(row.user) || (row.rank !== rows.length + 1 && row.rank !== rows.at(-1).rank)) return false;
+        ranks.set(row.user, row.rank);
+        rows.push(row);
+      }
+      fighters = value?.itemCount ?? fighters;
+      more = !!value?.nextCursor;
+    }
+    if (!cut && rows.length < Math.min(most, fighters)) return false;
+    b[key] = { rows: rows.slice(0, most), fighters, more: more || rows.length > most };
+    return true;
+  }
+
   // Pages read from the player's damage down when looking for their row:
   // two where the damage is known, more for a round that holds an unknown
   // part of their damage in the battle.
@@ -220,16 +283,20 @@ const BattleLootTool = (() => {
   // page, to read only the pages their damage falls in.
   async function loadOwn(battles) {
     const id = me();
-    const sums = await trpcManyValues('battleLootSummary.getByBattleAndUser', battles.map(b => ({ battleId: b.battle._id, userId: id })), { fresh: true });
+    const sums = await trpcMany('battleLootSummary.getByBattleAndUser', battles.map(b => ({ battleId: b.battle._id, userId: id })), { fresh: true });
     const jobs = [];
     battles.forEach((b, i) => {
-      b.dealt = sums[i]?.totalDmg > 0 ? sums[i].totalDmg : 0;
+      // The game answers "not found" for a battle the player dealt nothing
+      // in. Any other failure leaves their damage unknown.
+      const sum = sums[i].value;
+      b.unread = sums[i].status === 'rejected' && sums[i].reason?.status !== 404;
+      b.dealt = sum?.totalDmg > 0 ? sum.totalDmg : 0;
       if (!b.dealt) return;
       // How much of it is this round's. The summary is first written at
       // the player's first hit in the battle and last at their latest hit
       // or payout, so against the round's start it says: all of it (as
       // when no round is finished), none, or an unknown part.
-      const began = Date.parse(b.battle.currentRound.createdAt), firstAt = Date.parse(sums[i].createdAt), lastAt = Date.parse(sums[i].updatedAt);
+      const began = Date.parse(b.battle.currentRound.createdAt), firstAt = Date.parse(sum.createdAt), lastAt = Date.parse(sum.updatedAt);
       const inRound = b.inRound = b.damage.battle === b.damage.round || firstAt >= began ? 'all' : lastAt < began ? 'none' : 'some';
       for (const [key, idKey, of] of [['round', 'roundId', b.battle.currentRound._id], ['whole', 'battleId', b.battle._id]]) {
         const ranking = b[key];
@@ -247,7 +314,7 @@ const BattleLootTool = (() => {
       return out;
     });
     if (samples.length) {
-      const got = await trpcManyValues('battleRanking.getRanking', samples.map(({ j, at }) => ({ ...rankInput(j.idKey, j.of, cursorAt(at)), limit: 1 })), { fresh: true });
+      const got = await trpcManyValues(RANKING, samples.map(({ j, at }) => ({ ...rankInput(j.idKey, j.of, BL.cursorAfter(at)), limit: 1 })), { fresh: true });
       samples.forEach(({ j, at }, i) => { const top = listOf(got[i])[0]?.value; if (top != null) j.tops.set(at, top); });
     }
     // From the first page that reaches down to their damage.
@@ -257,7 +324,7 @@ const BattleLootTool = (() => {
       return Array.from({ length: j.pages }, (_, k) => at + k * PAGE).filter(from => from < j.fighters || !j.fighters).map(from => ({ j, from }));
     });
     if (reads.length) {
-      const got = await trpcManyValues('battleRanking.getRanking', reads.map(({ j, from }) => rankInput(j.idKey, j.of, cursorAt(from))), { fresh: true });
+      const got = await trpcManyValues(RANKING, reads.map(({ j, from }) => rankInput(j.idKey, j.of, BL.cursorAfter(from))), { fresh: true });
       reads.forEach(({ j }, i) => {
         const row = listOf(got[i]).find(r => r.user === id);
         if (row) j.ranking.own = { damage: row.value, rank: row.rank, item: row.lootItem || null };
@@ -304,13 +371,12 @@ const BattleLootTool = (() => {
   }
 
   // `quiet`: a re-read the page starts itself, without the steps panel.
-  async function load(name = asked, { quiet = false } = {}) {
+  async function load(name, { quiet = false } = {}) {
     const token = ++loadToken;
     asked = name;
     loading = true;
     gone = 0;
     setStatus('');
-    $hint.classList.add('hidden');
     if (quiet) steps.hide(); else steps.reset();
     // Another name: the last player's battles go before the new ones are read.
     if (player && name.toLowerCase() !== player.name.toLowerCase()) { data = null; $out.innerHTML = ''; }
@@ -330,11 +396,15 @@ const BattleLootTool = (() => {
       writeHash('battle-loot', params);
 
       steps.setStep(2, 'active', { sub: 'Every battle under way and its current round' });
-      const [config, all, countries, regions, book] = await Promise.all([
-        trpc('gameConfig.getGameConfig', {}, { retry: true }),
-        loadBattles(),
+      // The battles' places: the largest reads here, and only the page that is
+      // drawn at the end needs them, so the rankings don't wait for them.
+      const places = Promise.all([
         trpc('country.getAllCountries', {}, { retry: true }).catch(() => null),
         trpc('region.getRegionsObject', {}, { retry: true }).catch(() => null),
+      ]);
+      const [config, all, book] = await Promise.all([
+        trpc('gameConfig.getGameConfig', {}, { retry: true }),
+        loadBattles(),
         trpc('tradingOrder.getTopOrders', { itemCode: 'scraps' }, { retry: true, fresh: true }).catch(() => null),
       ]);
       if (token !== loadToken) return;
@@ -355,7 +425,7 @@ const BattleLootTool = (() => {
       steps.setStep(3, 'done');
 
       steps.setStep(4, 'active', { sub: 'Recent sales of the gear in the pools' });
-      await loadPrices(battles, defs);
+      const [[countries, regions]] = await Promise.all([places, loadPrices(battles, defs)]);
       if (token !== loadToken) return;
       steps.setStep(4, 'done');
 
@@ -394,7 +464,6 @@ const BattleLootTool = (() => {
   const me = () => player?.user?._id || null;
   // What an item brings (BattleLootCore.valueOf), worked out once per item.
   function worth(item) {
-    if (!item) return BL.valueOf(null);
     let w = valued.get(item._id);
     if (!w) {
       w = BL.valueOf(item, { def: data.defs[item.code], grid: prices.grids[item.code], scrapPrice: data.scrapPrice });
@@ -409,16 +478,16 @@ const BattleLootTool = (() => {
     return BL.poolOf({ rows: ranking.rows, damage, perItem, fighters, me: me(), own: ranking.own });
   }
 
-  // The time chosen, in ms; null for any time.
-  const horizonMs = () => view.horizon == null ? null : view.horizon * 60000;
   // " in the next 30 minutes"; empty for any time.
   const within = () => view.horizon == null ? '' : ` in the next ${HORIZONS.find(([minutes]) => minutes === view.horizon)[2]}`;
+
+  const UNREAD = 'the damage you dealt in this battle couldn\'t be read. Refresh to try again';
 
   // A battle with its two pools: when each pays and what its cheapest item
   // takes. `soon` marks the pools, and with them the battle, that pay
   // within the time chosen.
   function rowOf(b, now) {
-    const limit = horizonMs();
+    const limit = view.horizon == null ? null : view.horizon * 60000;
     const due = BL.payouts(b.battle, data.rules, now);
     const pools = [
       { key: 'round', due: due.round, pool: poolOf(b.round, b.damage.round, data.rules.roundItemDamage) },
@@ -429,8 +498,10 @@ const BattleLootTool = (() => {
     }));
     // Where the round holds an unknown part of the player's damage and
     // their row wasn't found, its figures are at most what it takes
-    // (`unsure`: their damage in the battle).
-    if (b.roundUnsure && pools[0].pool && !pools[0].me) pools[0].unsure = b.dealt;
+    // (`unsure`: why). So are a pool's when their damage couldn't be read
+    // and the rows read don't hold them.
+    if (b.roundUnsure && pools[0].pool && !pools[0].me) pools[0].unsure = `some of the ${count(b.dealt)} damage you dealt in this battle may be this round's, but your place in the round's ranking wasn't found`;
+    if (b.unread) for (const p of pools) if (p.pool && !p.me && !p.pool.loadedAll) p.unsure = UNREAD;
     const live = pools.filter(p => p.pool), counted = live.filter(p => p.soon);
     const needs = (counted.length ? counted : live).filter(p => p.entry.known).map(p => p.entry.extra);
     const pays = Math.min(...pools.map(p => p.due.expected));
@@ -446,8 +517,8 @@ const BattleLootTool = (() => {
   // --- Parts ---
 
   // 4,880, 47.2k, 11.4M
-  const short = (x) => x < 10000 ? count(x) : x < 999500 ? `${(x / 1000).toFixed(x < 99950 ? 1 : 0)}k`
-    : x < 999.95e6 ? `${(x / 1e6).toFixed(x < 9.995e6 ? 2 : 1)}M` : `${(x / 1e9).toFixed(1)}B`;
+  const short = (x) => x < 10000 ? count(x) : x < 999500 ? `${Figures.num(x / 1000, x < 99950 ? 1 : 0)}k`
+    : x < 999.95e6 ? `${Figures.num(x / 1e6, x < 9.995e6 ? 2 : 1)}M` : `${Figures.num(x / 1e9, 1)}B`;
   const dur = (ms) => ms <= 0 ? 'now' : formatDuration(ms);
   // More about a part of the page, shown in a bubble by a tap, the mouse
   // or the keyboard. `stop`: the Tab key lands on it (never inside a
@@ -459,7 +530,6 @@ const BattleLootTool = (() => {
   const nameOf = (side) => countryOf(side)?.name || 'Unknown';
   const battleName = (battle) => `${flagOf(battle.attacker)}&nbsp;${escapeHtml(nameOf(battle.attacker))} <span class="bl-vs">vs</span> ${flagOf(battle.defender)}&nbsp;${escapeHtml(nameOf(battle.defender))}`;
   const versus = (battle) => `${nameOf(battle.attacker)} vs ${nameOf(battle.defender)}`;
-  const battleUrl = (battle) => `${GAME_BASE}/battle/${encodeURIComponent(battle._id)}`;
   // The marks on the buttons: a link to copy, and a way out to the game.
   const icon = (d) => `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
   const ICON = {
@@ -474,14 +544,14 @@ const BattleLootTool = (() => {
     const won = (side) => count(battle[side]?.wonRoundsCount || 0);
     return `<div class="bl-facts"><span class="bl-tag">${escapeHtml(cap(battle.type || 'battle'))} · round ${count(battle.currentRound.number || 1)} · rounds won ${won('attacker')}–${won('defender')}${region ? ` · ${escapeHtml(region)}` : ''}</span>
       <span class="bl-links"><button type="button" class="bl-btn bl-small" data-bl-copy="${escapeHtml(battle._id)}">${ICON.link}<span>Copy link</span></button>
-        <a class="bl-btn bl-small bl-primary" href="${battleUrl(battle)}" target="_blank" rel="noopener">Open in game${ICON.out}</a></span></div>`;
+        <a class="bl-btn bl-small bl-primary" href="${GAME_BASE}/battle/${encodeURIComponent(battle._id)}" target="_blank" rel="noopener">Open in game${ICON.out}</a></span></div>`;
   }
 
   // How long until a time, kept current while the page is open: filled
   // when it is close, faded past the time chosen. `plus`: at the earliest.
-  function timeChip(at, now, { soon = true, plus = false, label = '', stop = false } = {}) {
+  function timeChip(at, now, { soon, plus = false, label, stop = false }) {
     const left = at - now;
-    return `<span class="bl-time${left <= CLOSING_MS ? ' hot' : soon ? '' : ' far'}" data-bl-until="${at}" data-bl-plus="${plus ? '+' : ''}"${tip(`${label} ${clock(at)}`, stop)}>${dur(left)}${plus ? '+' : ''}</span>`;
+    return `<span class="bl-time${left <= CLOSING_MS ? ' hot' : soon ? '' : ' far'}" data-bl-until="${at}" data-bl-plus="${plus ? '+' : ''}"${tip(`${label} ${Figures.time(at)}`, stop)}>${dur(left)}${plus ? '+' : ''}</span>`;
   }
   // When a pool pays: a battle's pool that needs another round is hours away at least.
   const poolChip = (p, now, stop = false) => timeChip(p.due.expected, now, { soon: p.soon, stop, plus: p.key === 'battle' && !p.due.decisive,
@@ -490,7 +560,7 @@ const BattleLootTool = (() => {
 
   // "Rare helmet", and its rolls: "Armor 12".
   const itemName = (def) => `${cap(def.rarity)} ${def.slot === 'weapon' ? def.code : def.slot}`;
-  const itemStats = (item) => data.defs[item.code].stats.map(s => `${STAT_LABEL[s.key] || cap(s.key)} ${item.skills?.[s.key] ?? '?'}`);
+  const itemStats = (item) => data.defs[item.code].stats.map(s => `${SKILL_LABEL[s.key] || cap(s.key)} ${item.skills?.[s.key] ?? '?'}`);
   function itemTitle(item) {
     const w = worth(item);
     return `${itemName(data.defs[item.code])}: ${itemStats(item).join(', ')}. ${w.value == null ? 'No price' : `${money(w.value)}${w.how === 'dismantle' ? ' dismantled' : ' sold'}`}`;
@@ -525,7 +595,7 @@ const BattleLootTool = (() => {
   }
 
   // Why a pool's cheapest item is given as "at most".
-  const unsureTitle = (p, extra) => `At most ${count(extra)} damage: some of the ${count(p.unsure)} damage you dealt in this battle may be this round's, but your place in the round's ranking wasn't found`;
+  const unsureTitle = (p, extra) => `At most ${count(extra)} damage: ${p.unsure}`;
   const atMostTitle = (p, extra) => `At most ${count(extra)} damage: the ranking was read to rank ${count(p.pool.ranked.length)}, and the last item is held further down`;
 
   // The player's own line in a pool they dealt damage in: their damage and
@@ -585,7 +655,7 @@ const BattleLootTool = (() => {
   // The damage the player dealt in a battle; nothing when they dealt none.
   function dealt(r) {
     const mine = r.live.filter(p => p.me), total = Math.max(r.b.dealt || 0, ...mine.map(p => p.me.damage));
-    if (!total) return '';
+    if (!total) return r.pools.some(p => p.unsure === UNREAD) ? `<span class="bl-mine"${tip(`Any damage you dealt here isn't counted: ${UNREAD}`)}><span class="bl-you-tag">You</span><span class="bl-sub">damage not read</span></span>` : '';
     const said = mine.map(p => `${p.key === 'round' ? 'This round' : 'The whole battle'}: ${count(p.me.damage)} damage${p.me.rank ? `, rank ${count(p.me.rank)}` : ''}`).join('. ')
       || `${count(total)} damage in this battle; your place in its rankings wasn't read`;
     // Damage newer than the rankings: the ranks shown are worked out from it.
@@ -616,7 +686,7 @@ const BattleLootTool = (() => {
     const row = (r) => `<details class="bl-row${r.soon ? '' : ' later'}" data-bl-row="${escapeHtml(r.id)}" ${view.open.has(r.id) ? 'open' : ''}>
       <summary>
         <span class="bl-when">${timeChip(r.pays, now, { soon: r.soon, label: 'Its first pool is expected to pay at' })}${
-          r.soon || r.checkAt == null ? '' : `<span class="bl-back"${tip('When it comes within the time chosen')}>check at ${clock(r.checkAt)}</span>`}</span>
+          r.soon || r.checkAt == null ? '' : `<span class="bl-back"${tip('When it comes within the time chosen')}>check at ${Figures.time(r.checkAt)}</span>`}</span>
         <span class="bl-row-name"><span class="bl-name">${battleName(r.b.battle)}</span>${dealt(r)}</span>
         ${r.pools.map(cell).join('')}
       </summary>
@@ -627,7 +697,7 @@ const BattleLootTool = (() => {
       short === name ? name : `<span class="bl-wide">${name}</span><span class="bl-narrow">${short}</span>`}</button>`;
     return `<div class="bl-board section-help-card"><span data-bl-help></span><div class="bl-board-head" role="group" aria-label="Order of the battles">${head('time', 'Pays in')}<span>Battle</span>${
       head('round', 'Cheapest item, round pool', 'Round pool')}${head('battle', 'Cheapest item, battle pool', 'Battle pool')}<span></span></div>${
-      soon.map(row).join('')}${soon.length || !later.length ? '' : `<div class="bl-none">Nothing pays${within()}. The first pool pays at ${clock(Math.min(...later.map(r => r.pays)))}.</div>`}${later.length ? `<div class="bl-divide">Later: the ranks will move before these pay</div>${later.map(row).join('')}` : ''}</div>`;
+      soon.map(row).join('')}${soon.length || !later.length ? '' : `<div class="bl-none">Nothing pays${within()}. The first pool pays at ${Figures.time(Math.min(...later.map(r => r.pays)))}.</div>`}${later.length ? `<div class="bl-divide">Later: the ranks will move before these pay</div>${later.map(row).join('')}` : ''}</div>`;
   }
 
   // --- The map ---
@@ -638,7 +708,7 @@ const BattleLootTool = (() => {
   const mapPoints = (rows, now) => rows.flatMap(r => r.live.map(p => {
     const e = p.entry, held = !!p.me?.holds;
     return { r, p, held, known: held || (e.known && !e.atMost && !p.unsure), t: Math.max(0, p.due.expected - now),
-      need: held ? 0 : e.known ? e.extra : e.over, item: held ? p.me.item : e.known ? e.item : null };
+      need: held ? 0 : e.known ? e.extra : 0, item: held ? p.me.item : e.known ? e.item : null };
   }));
 
   // The map's scales. Time runs across on a square root, so the first
@@ -828,19 +898,18 @@ const BattleLootTool = (() => {
 
   // --- The page ---
 
-  // The bar stays put while the battles below it are redrawn.
   // The button that reads the battles again carries the age of the read
   // as a tag, which turns amber, then red, as it ages.
   const AGE_BANDS = [5 * 60000, 15 * 60000];
   function paintAge(now = Date.now()) {
     const el = document.getElementById('bl-refresh');
-    if (!data || !el?.matches('.bl-refresh') || el.disabled) return;
+    if (el.disabled) return;
     const age = Math.max(0, now - data.at);
     el.dataset.age = ['fresh', 'old', 'stale'][AGE_BANDS.filter(b => age >= b).length];
     el.querySelector('[data-bl-do]').textContent = 'Refresh';
-    el.querySelector('.bl-refresh-age').textContent = `${age < 60000 ? '<1m' : formatDuration(age).split(' ')[0]} old`;
-    el.title = `Read at ${clock(data.at)}. Click to read the battles again.`;
-    el.setAttribute('aria-label', `Refresh: read at ${clock(data.at)}`);
+    el.querySelector('.bl-refresh-age').textContent = `${shortDuration(age)} old`;
+    el.title = `Read at ${Figures.time(data.at)}. Click to read the battles again.`;
+    el.setAttribute('aria-label', `Refresh: read at ${Figures.time(data.at)}`);
   }
   function renderShell() {
     $out.innerHTML = `
@@ -856,7 +925,6 @@ const BattleLootTool = (() => {
   // The map's fold and the board.
   function renderResults() {
     const $results = document.getElementById('bl-results');
-    if (!$results || !data) return;
     const now = Date.now();
     // The keyboard's place, on a point of the map or a row, outlasts the redraw.
     const active = document.activeElement, onDot = $results.contains(active) && active.matches('.bl-dot');
@@ -924,7 +992,6 @@ const BattleLootTool = (() => {
     const refresh = e.target.closest('#bl-refresh');
     // With battles on screen they stay put while the new ones are read.
     if (refresh) { refresh.disabled = true; if (data) refresh.querySelector('[data-bl-do]').textContent = 'Reading…'; load(asked, { quiet: !!data }); return; }
-    if (!data) return;
     const horizon = e.target.closest('[data-bl-horizon]');
     if (horizon) {
       view.horizon = horizon.dataset.blHorizon === 'any' ? null : Number(horizon.dataset.blHorizon);
@@ -1055,8 +1122,6 @@ const BattleLootTool = (() => {
   window.addEventListener('resize', hideTip);
   window.addEventListener('hashchange', hideTip);
 
-  // Keeps the countdowns current, and reads the battles again when their
-  // time comes, unless the tool is out of sight.
   // Every countdown on the page, as of one moment.
   function paintClock(now) {
     for (const el of $out.querySelectorAll('[data-bl-until]')) el.textContent = dur(Number(el.dataset.blUntil) - now) + (el.dataset.blPlus || '');
@@ -1086,7 +1151,7 @@ const BattleLootTool = (() => {
     activate(params, { refresh = false } = {}) {
       const changed = applyUrl(params || hashParams());
       const name = (params?.get('u') || new URLSearchParams(location.search).get('u') || '').trim();
-      if (!name) { if (!data && !loading) $hint.classList.remove('hidden'); return; }
+      if (!name) return;
       const same = asked.toLowerCase() === name.toLowerCase();
       if (!refresh && same && (loading || (data && Date.now() - data.at < STALE_MS))) { if (changed && data && !loading) renderResults(); else { fitMap(); if (data) syncUrl(); } return; }
       load(name);

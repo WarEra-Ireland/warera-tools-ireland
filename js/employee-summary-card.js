@@ -8,7 +8,7 @@
  *  in-game view each draw it their own way, and so list the same things in
  *  the same order.
  *
- *  of(summary, { rows }) gives, for a player with employees:
+ *  of(summary) gives, for a player with employees:
  *    href(q)   the full tool's address for this player, `q` a tab or an
  *              employee in it
  *    gain      { priced (false when the prices didn't load), total,
@@ -32,14 +32,17 @@
  *              run under it and now), cost (what that costs a day, 0 when
  *              it earns more all the same) }, else null }
  *    scouts    today's Recruiter scouts, { left, perDay }
+ *    missing   the companies that didn't load, which missingText puts in
+ *              words, or null
  *  `more` is { n, href }, n 0 when the rows are all there are.
  *  A row about someone away has `away`, which awayText puts in words; so
  *  has each of a plan step's `people` who is, in a part with someone away.
- *  A player without employees gives { href, employees: 0 }.
+ *  A player without employees gives { href, employees: 0, missing }.
  *
  *  Runs in the browser and in Node (module.exports).
  */
 const EmployeeSummaryCard = (() => {
+  const { day, time } = typeof module !== 'undefined' && module.exports ? require('./figures.js') : Figures;
   // Rows a group lists before "more".
   const ROWS = 3;
   const WAITING = { plan: 'Comparing assignments', values: 'Valuing trainings', keep: 'Checking who is worth keeping' };
@@ -60,16 +63,36 @@ const EmployeeSummaryCard = (() => {
     if (away.until == null) return { text: 'Away', title: `No work and no wage. The game didn't say until when. ${goesOn}`, back: null };
     const minutes = Math.ceil((away.until - now) / 6e4);
     if (!(minutes > 0)) return null;
-    const at = new Date(away.until).toISOString(), back = `${at.slice(5, 10).replace('-', '/')} ${at.slice(11, 16)} UTC`;
+    const utc = { timeZone: 'UTC' }, back = `${day(away.until, utc)} ${time(away.until, utc)} UTC`;
     return { text: `Away, ${minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h`} left`, title: `Back ${back}. No work and no wage until then. ${goesOn}`, back };
   }
 
-  function of(s, { rows = ROWS, duration } = {}) {
+  // 1st, 2nd, 3rd, 4th …
+  const nth = n => n + (n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+  const listed = names => names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : String(names[0]);
+  // Companies that didn't load (EmployeeTeam's `missing`), in words. Only
+  // their place in the player's list is known. `link(x, text)`: that place, as
+  // a link to the company where the page has one; `what` leaves them out.
+  function missingText(missing, { link = (x, text) => text, what = 'The plan and the figures' } = {}) {
+    return `The ${listed(missing.map(x => link(x, nth(x.place))))} of your ${missing[0].of} companies didn't load. ${what} leave ${missing.length === 1 ? 'it' : 'them'} out.`;
+  }
+  // The companies a day's money leaves out (EconomyCore's `unread`), in
+  // words; empty when there are none.
+  function leftOutText(unread) {
+    const lost = unread.filter(c => c.missing).map(c => c.missing), named = unread.filter(c => !c.missing).map(c => c.name || ITEMS[c.item]?.name || 'A company');
+    return [lost.length ? missingText(lost) : '',
+      named.length ? `${listed(named)} couldn't be valued. The plan and the figures leave ${named.length === 1 ? 'it' : 'them'} out.` : ''].filter(Boolean).join(' ');
+  }
+  // The companies (by name) whose manager didn't load, in words.
+  const missingManagersText = names => `Couldn't load the manager of ${listed(names)}, so any manager's pay and bonus there are left out.`;
+
+  function of(s, { duration } = {}) {
     const u = encodeURIComponent(s.username);
     const href = (q = '') => `#training?u=${u}${q}`;
-    if (!s.employees) return { href, employees: 0 };
+    const missing = s.missing?.length ? s.missing : null;
+    if (!s.employees) return { href, employees: 0, missing };
     const emp = a => `&emp=${encodeURIComponent(a.emp)}`;
-    const listed = (all, q) => ({ rows: all.slice(0, rows).map(a => ({ ...a, href: href(q(a)) })), more: { n: Math.max(0, all.length - rows), href: href() } });
+    const listed = (all, q) => ({ rows: all.slice(0, ROWS).map(a => ({ ...a, href: href(q(a)) })), more: { n: Math.max(0, all.length - ROWS), href: href() } });
 
     // What there is to gain, and where it comes from.
     const sources = !s.gain ? [] : [
@@ -80,7 +103,7 @@ const EmployeeSummaryCard = (() => {
     const gain = { priced: !!s.gain, total: sources.reduce((sum, x) => sum + x.value, 0), sources, earning: s.profit,
       waiting: WAITING[s.pending] || null, days: s.plan?.steps && s.plan.horizon !== 'career' ? s.plan.days : null };
 
-    const energy = s.energy == null ? null : { value: s.energy, max: s.energyMax, share: share(s.energy, s.energyMax || s.energy),
+    const energy = s.energy == null ? null : { value: s.energy, max: s.energyMax, share: share(s.energy, s.energyMax),
       actions: s.actions, tenIn: s.tenIn, full: fullText(s.energyFull, duration) };
     const trained = !s.trainable ? null : { done: s.trained, of: s.trainable, hands: s.hands, share: share(s.trained, s.trainable),
       handsShare: share(s.hands, s.trainable), untilReset: s.untilReset };
@@ -95,16 +118,16 @@ const EmployeeSummaryCard = (() => {
 
     const steps = s.plan?.steps || [];
     const plan = s.plan?.running ? { running: true, rows: [], more: { n: 0, href: href('&tab=assignments') }, steps: 0 } : {
-      running: false, rows: steps.slice(0, rows).map(x => ({ ...x, href: href('&tab=assignments') })),
-      more: { n: Math.max(0, steps.length - rows), href: href('&tab=assignments') },
+      running: false, rows: steps.slice(0, ROWS).map(x => ({ ...x, href: href('&tab=assignments') })),
+      more: { n: Math.max(0, steps.length - ROWS), href: href('&tab=assignments') },
       steps: steps.length, gain: s.plan?.gain ?? null, days: s.plan?.days ?? null, horizon: s.plan?.horizon ?? null, cancelled: !!s.plan?.cancelled,
       fewer: s.plan?.companies?.fewer ? { on: s.plan.companies.on, today: s.plan.companies.today, cost: Math.max(0, -s.plan.gain / s.plan.days) } : null };
 
     const check = listed(s.check, a => a.kind === 'nohire' ? '&tab=hire' : '&tab=assignments');
-    return { href, employees: s.employees, reload: !!s.reload, gain, energy, trained, now, spend, plan, check, scouts: s.scouts || { left: 0, perDay: 0 } };
+    return { href, employees: s.employees, missing, reload: !!s.reload, gain, energy, trained, now, spend, plan, check, scouts: s.scouts };
   }
 
-  return { of, fullText, awayText, ROWS };
+  return { of, fullText, awayText, listed, missingText, leftOutText, missingManagersText };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = EmployeeSummaryCard;

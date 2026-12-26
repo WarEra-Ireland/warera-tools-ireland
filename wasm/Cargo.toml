@@ -10,6 +10,12 @@ description = "The employee model (training, projection, careers, planner) for t
 # a .wasm about 6% larger (2026-11-07). Kept so the code stays as profiled.
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Works out in full whatever the rules skip or take from a store, and stops
+# where a figure differs (`rules::shared::CHECKED`). Slow, and never shipped:
+# build.sh leaves it out unless it is asked for a checked build.
+checked = []
+
 [dependencies]
 # Pinned exactly: build.sh checks the installed wasm-bindgen-cli against it.
 wasm-bindgen = "=0.2.130"

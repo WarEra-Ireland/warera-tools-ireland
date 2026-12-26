@@ -1,7 +1,6 @@
 /* Player identities and roles are mapped locally; GitHub stats refresh when credits open. */
 (() => {
   const root = document.getElementById('footer-credits');
-  if (!root) return;
   const EXTERNAL_ICON = '<svg class="footer-ext-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
     'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/>' +
     '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>';
@@ -16,7 +15,7 @@
     if (!person.name || !person.userId) return element('span', '', person.name || `@${person.github}`);
     const link = element('a', '', person.name);
     link.insertAdjacentHTML('beforeend', EXTERNAL_ICON);
-    link.href = `https://app.warera.io/user/${encodeURIComponent(person.userId)}`;
+    link.href = `${GAME_BASE}/user/${encodeURIComponent(person.userId)}`;
     link.target = '_blank';
     link.rel = 'noopener';
     link.setAttribute('aria-label', `${person.name}, in-game profile`);
@@ -27,7 +26,7 @@
     const date = new Date(person.lastCommitAt);
     const days = Math.max(0, Math.floor((Date.now() - date.getTime()) / 86400000));
     const label = days === 0 ? 'today' : days === 1 ? 'yesterday' : days < 30 ? `${days} days ago` :
-      date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+      Figures.day(date, { year: 'numeric', timeZone: 'UTC' });
     const time = element('time', `footer-last-commit${days < 30 ? ' footer-commit-recent' : ''}`, `Last commit ${label}`);
     time.dateTime = person.lastCommitAt;
     time.title = `Latest authored commit on the default branch, committed ${date.toISOString()}`;
@@ -52,10 +51,8 @@
     root.replaceChildren(message, organisationMembers(config.people), formerMembers);
   }
   function render(data, period = 'all') {
-    if (!Array.isArray(data.people) || data.people.some(p =>
-      typeof p.github !== 'string' || !Number.isInteger(p.commits) || p.commits < 0 || typeof p.orgMember !== 'boolean' ||
-      !Number.isInteger(p.recentCommits) || p.recentCommits < 0 || (p.lastCommitAt !== null && Number.isNaN(Date.parse(p.lastCommitAt)))
-    ) || Number.isNaN(Date.parse(data.updatedAt))) throw new Error('Invalid contributor data');
+    if (data.people.some(p => !Number.isInteger(p.commits) || p.commits < 0 ||
+      (p.lastCommitAt !== null && Number.isNaN(Date.parse(p.lastCommitAt))))) throw new Error('Invalid contributor data');
 
     const people = [...data.people].sort((a, b) => Boolean(a.role) - Boolean(b.role) ||
       (a.name || a.github).localeCompare(b.name || b.github));
@@ -77,11 +74,11 @@
       periods.append(button);
     }
     heading.append(element('strong', '', 'Contributions to the project'), periods);
-    const count = element('div', 'footer-commit-total', total.toLocaleString('en-GB'));
+    const count = element('div', 'footer-commit-total', Figures.num(total));
     count.append(element('small', '', ' commits'));
     const strip = element('div', 'footer-commit-strip');
     strip.setAttribute('role', 'img');
-    strip.setAttribute('aria-label', contributors.map(p => `${p.name || p.github}: ${commitsFor(p)} commits`).join('; '));
+    strip.setAttribute('aria-label', contributors.map(p => `${p.name || p.github}: ${Figures.num(commitsFor(p))} commits`).join('; '));
     const legend = element('div', 'footer-contributor-list');
     const formerBackgrounds = ['var(--footer-former-1)', 'var(--footer-former-2)'];
     let formerIndex = 0;
@@ -91,7 +88,7 @@
       const segment = element('span');
       segment.style.flexGrow = commitsFor(person);
       segment.style.background = background;
-      segment.title = `${person.name || person.github}: ${commitsFor(person)} commits`;
+      segment.title = `${person.name || person.github}: ${Figures.num(commitsFor(person))} commits`;
       if (commitsFor(person) > 0) strip.append(segment);
       const row = element('div', `footer-contributor${person.role ? ' footer-contributor-former' : ''}`);
       const dot = element('span', 'footer-contributor-dot');
@@ -101,14 +98,14 @@
       name.append(identity(person));
       name.append(lastCommit(person));
       if (person.role) name.append(element('div', 'footer-contributor-role', person.role));
-      const quantity = element('span', 'footer-contributor-count', `${commitsFor(person)} commits`);
+      const quantity = element('span', 'footer-contributor-count', `${Figures.num(commitsFor(person))} commits`);
       row.append(dot, name, quantity);
       legend.append(row);
     });
     if (!total) strip.append(element('span', 'footer-no-commits', 'No commits in this period'));
     const membership = organisationMembers(people);
     const source = element('div', 'footer-stats-source');
-    source.textContent = `Updated ${new Date(data.updatedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })} · Bots excluded`;
+    source.textContent = `Updated ${Figures.day(data.updatedAt, { year: 'numeric', timeZone: 'UTC' })} · Bots excluded`;
     if (data.refreshFailed) source.append(document.createTextNode(' · Live update unavailable'));
     root.replaceChildren(heading, count, strip, legend, membership, source);
   }
@@ -156,9 +153,6 @@
       const person = {
         ...mapped,
         github: contributor?.login || publicMembers.get(login)?.login || mapped.github,
-        name: mapped?.name || null,
-        userId: mapped?.userId || null,
-        role: mapped?.role || null,
         // A missing public membership does not mean a mapped member has left.
         orgMember: publicMembers.has(login) || mapped?.orgMember === true,
         commits: contributor?.contributions || 0,
@@ -176,7 +170,7 @@
       }
       return person;
     }));
-    return { repository, updatedAt, recentSince, people };
+    return { updatedAt, people };
   }
 
   async function refresh() {
@@ -189,10 +183,7 @@
       if (!config) {
         const response = await fetch('data/contributors.json', { signal: controller.signal });
         if (!response.ok) throw new Error('Contributor mappings unavailable');
-        const value = await response.json();
-        if (!/^[\w.-]+\/[\w.-]+$/.test(value.repository) || !Array.isArray(value.people) ||
-            value.people.some(person => typeof person.github !== 'string')) throw new Error('Invalid contributor mappings');
-        config = value;
+        config = await response.json();
       }
       const data = await liveData(config, controller.signal);
       render(data);

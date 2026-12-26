@@ -9,58 +9,41 @@
  *
  *  Data:
  *    - Current wealth: user.getUserById → stats.wealth (live).
- *    - History: per-user data/wealth/<id>.json, collected daily by
- *      wealth_log.py. The API has no per-user wealth history, so the
- *      chart only covers the period since a player was added; gaps
- *      (incl. removed-then-re-added) render as real-width blanks.
- *    - Coverage: every citizen of The Emerald Accord's member countries
- *      is tracked automatically by the logger (no opt-in) — each gets a
- *      per-user file under data/wealth/ from the first run that includes
- *      them. No file yet means no history yet, not an error.
+ *    - History: data/wealth/<id>.json, one reading a day from wealth_log.py
+ *      for every citizen of The Emerald Accord's member countries, starting
+ *      with the first run that includes them. No file yet means no history
+ *      yet, not an error. A missed day keeps its width on the chart; the
+ *      line runs straight across it.
  *
  *  Access: citizens of The Emerald Accord's member countries, via checkAlliance,
  *  honouring ?bypass=1.
  */
 const WealthMonitorTool = (() => {
-  const COMPONENTS = [
-    { key: 'companies',  label: 'Companies', color: '#60a5fa' },
-    { key: 'items',      label: 'Items',     color: '#fbbf24' },
-    { key: 'money',      label: 'Money',     color: '#34d399' },
-    { key: 'equipments', label: 'Equipment', color: '#a78bfa' },
-    { key: 'weapons',    label: 'Weapons',   color: '#f87171' },
-  ];
   const TOTAL_COLOR = '#4ade80';
 
-
   // DOM
-  const $username  = document.getElementById('wm-username');
-  const $submit    = document.getElementById('wm-submit');
-  const $recent    = document.getElementById('wm-recent');
   const $status    = document.getElementById('wm-status');
   const $statsCard = document.getElementById('wm-stats-card');
   const $chartCard = document.getElementById('wm-chart-card');
   const $summary   = document.getElementById('wm-summary');
   const $breakdown = document.getElementById('wm-breakdown');
   const $metricSeg = document.getElementById('wm-metric-seg');
-  const $bucketSeg = document.getElementById('wm-bucket-seg');
-  const $rangeSeg  = document.getElementById('wm-range-seg');
   const $chartBox  = document.getElementById('wm-chart-box');
   const $legend    = document.getElementById('wm-legend');
-  const steps      = makeSteps(document.getElementById('wm-steps'));
+  const steps      = makeSteps(document.getElementById('wm-steps'), ['Find player', 'Load wealth & history']);
 
   // State
   let current      = null;            // { user, wealth, avatarUrl } for the resolved player
   let historySnaps = [];              // the resolved player's snapshots
+  let historyFailed = false;          // they couldn't be read
   let readingTimes = new Map();       // bucketKey -> time of the reading it shows
   const OPENING = 'opening';          // x-slot key for the range's first reading
-  const chart      = { user: null, metric: 'total', ...loadWealthView() };
+  const chart      = { metric: 'total', ...loadWealthView() };
 
   // Helpers
-  const wm_trpc = (endpoint, input) => trpc(endpoint, input, { retry: true });
-
-  function fmtK(v, dp = 2) {
+  function fmtK(v) {
     if (v == null || !isFinite(v)) return '–';
-    return Math.abs(v) >= 1000 ? (v / 1000).toFixed(dp) + 'K' : v.toFixed(dp);
+    return Math.abs(v) >= 1000 ? Figures.num(v / 1000, 2) + 'K' : Figures.num(v, 2);
   }
 
   function showStatus(level, html) {
@@ -71,95 +54,68 @@ const WealthMonitorTool = (() => {
   function hideStatus() { $status.classList.add('hidden'); $status.innerHTML = ''; }
 
   async function fetchCurrentWealth(userId) {
-    const data = await wm_trpc('user.getUserById', { userId });
+    const data = await trpc('user.getUserById', { userId }, { retry: true });
     const wealth = data?.stats?.wealth;
     if (!wealth || typeof wealth !== 'object') return null;
-    return { username: data.username, avatarUrl: data.avatarUrl, wealth };
+    return { avatarUrl: data.avatarUrl, wealth };
   }
 
-
   // ── Look-up flow ────────────────────────────────────────────────
-  let submitId = 0;
-  async function handleSubmit() {
-    const raw = $username.value.trim();
-    if (!raw) { showStatus('warn', 'Please enter an in-game username.'); $username.focus(); return; }
-    if (raw.length > 40) { showStatus('warn', 'Username looks too long. Please double-check.'); return; }
+  let submitId = 0, asked = '';
+  async function run(username) {
+    asked = username;
+    if (username.length > 40) { showStatus('warn', 'Username looks too long. Please double-check.'); return; }
 
     // A look-up still going for another player is overtaken: its result is dropped.
     const id = ++submitId;
-    $submit.disabled = true;
     $statsCard.classList.add('hidden');
     $chartCard.classList.add('hidden');
     hideStatus();
     steps.reset();
 
     try {
-      steps.setStep(1, 'active', { sub: `Searching for "${raw}"` });
-      let user;
-      try { user = await resolveUsername(raw); }
-      catch (e) {
-        steps.markActiveAsError('Lookup failed');
-        throw new Error(isTransientError(e)
-          ? e.message
-          : `Username lookup failed: ${e.message}`);
-      }
-      if (!user) {
-        steps.markActiveAsError('No user found with that name');
-        throw new Error(`No War Era user found with username "${raw}". Check the spelling and try again.`);
-      }
-
-      // The alliance gate. ?bypass=1 (query or hash) lifts it.
-      await checkAlliance(user);
+      steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
+      const { user } = await findPlayer(username);
       if (id !== submitId) return;
       steps.setStep(1, 'done', { count: `→ ${user.username}` });
 
       // Shareable URL + remember the verified name as a quick-pick chip.
-      // The hash rewrite (same shape as the other tools) is what the home
-      // shell's hash guard folds back into #home?u=…&tool=wealth.
-      try { writeHash('wealth', new URLSearchParams({ u: user.username })); } catch {}
+      writeHash('wealth', new URLSearchParams({ u: user.username }));
       RecentPlayers.remember(user.username);
 
       steps.setStep(2, 'active', { sub: 'Fetching wealth & history' });
       const live = await fetchCurrentWealth(user._id);
-      if (!live) { steps.markActiveAsError('No wealth data'); throw new Error(`Couldn't read wealth for ${user.username}.`); }
-      const hist = await wealthHistory(user._id).catch(() => null);
       if (id !== submitId) return;
+      if (!live) { steps.markActiveAsError('No wealth data'); throw new Error(`Couldn't read wealth for ${user.username}.`); }
+      let failed = false;
+      const hist = await wealthHistory(user._id).catch(() => { failed = true; });
+      if (id !== submitId) return;
+      historyFailed = failed;
       historySnaps = (hist && Array.isArray(hist.snapshots)) ? hist.snapshots : [];
       steps.setStep(2, 'done');
       steps.fadeOut(300);
 
       current = { user, wealth: live.wealth, avatarUrl: live.avatarUrl };
-      chart.user = user._id;
       renderResults();
     } catch (e) {
       if (id !== submitId) return;
       steps.markActiveAsError(e.message);
       showStatus('error', escapeHtml(e.message) + lendLink(e.message));
-    } finally {
-      if (id === submitId) $submit.disabled = false;
     }
   }
 
   // ── Results rendering ───────────────────────────────────────────
-  function avatarHtml(username, avatarUrl) {
-    const initial = (username || '?').slice(0, 1).toUpperCase();
-    if (avatarUrl && /^https?:\/\//.test(avatarUrl)) {
-      return `<div class="wm-avatar"><img src="${escapeHtml(avatarUrl)}" alt="" onerror="this.parentElement.textContent='${escapeHtml(initial)}'"></div>`;
-    }
-    return `<div class="wm-avatar">${escapeHtml(initial)}</div>`;
-  }
-
   function renderSummary() {
     const { user, wealth, avatarUrl } = current;
     $summary.innerHTML =
-      avatarHtml(user.username, avatarUrl) +
+      avatarHtml('wm-avatar', user.username, avatarUrl) +
       `<span class="wm-name"><a href="${GAME_BASE}/user/${user._id}" target="_blank" rel="noopener">${escapeHtml(user.username)}</a></span>` +
       `<span class="wm-total">${fmtK(wealth.total)}<small>total wealth</small></span>`;
   }
 
   function renderResults() {
     renderSummary();
-    $breakdown.innerHTML = COMPONENTS.map(c =>
+    $breakdown.innerHTML = WEALTH_COMPONENTS.map(c =>
       `<span title="${c.label}"><span class="wm-dot" style="background:${c.color}"></span>${c.label}: <b>${fmtK(current.wealth[c.key])}</b></span>`
     ).join('');
     $statsCard.classList.remove('hidden');
@@ -168,28 +124,8 @@ const WealthMonitorTool = (() => {
   }
 
   // ── Bucketing ───────────────────────────────────────────────────
-  function bucketKey(iso, bucket, now) {
-    const d = new Date(iso);
-    if (isNaN(d)) return null;
-    if (bucket === 'month') return wealthMonthBucketKey(iso, now);
-    if (bucket === 'week')  return wealthWeekBucketKey(iso, now);
-    return iso.slice(0, 10);
-  }
-
-  function bucketedValues(snapshots, key, bucket, now) {
-    const byBucket = new Map();   // bucketKey -> { t, value }
-    for (const s of snapshots || []) {
-      const bk = bucketKey(s.t, bucket, now);
-      if (!bk) continue;
-      const v = s[key];
-      if (typeof v !== 'number') continue;
-      const prev = byBucket.get(bk);
-      if (!prev || s.t > prev.t) byBucket.set(bk, { t: s.t, value: v });
-    }
-    const out = new Map();
-    for (const [bk, o] of byBucket) out.set(bk, o.value);
-    return out;
-  }
+  const bucketedValues = (snaps, key, bucket, now) =>
+    new Map([...wealthLatestByBucket(snaps, key, bucket, now)].map(([bk, o]) => [bk, o.v]));
 
   // Complete, gap-inclusive sequence of bucket keys from first..last. This
   // is what gives gaps their REAL WIDTH — every missing day/week/month gets
@@ -211,8 +147,7 @@ const WealthMonitorTool = (() => {
     }
     const day = (dt) => new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()));
     let cur = day(start); const last = day(end);
-    let guard = 0;
-    while (cur <= last && guard++ < 5000) {
+    while (cur <= last) {
       keys.push(cur.toISOString().slice(0, 10));
       cur.setUTCDate(cur.getUTCDate() + 1);
     }
@@ -221,32 +156,21 @@ const WealthMonitorTool = (() => {
 
   function buildSeries() {
     const now = new Date();
-    let snaps = historySnaps.slice();
-    // Append the live "now" reading so the chart's right edge matches the
+    // The live "now" reading comes last, so the chart's right edge matches the
     // game. Stored snapshots lag by up to the cron interval, so without this
     // the last point can sit hours behind the in-game figure.
-    if (current && current.user._id === chart.user && current.wealth) {
-      const w = current.wealth;
-      snaps.push({
-        t: now.toISOString(), live: true,
-        companies: w.companies, items: w.items, money: w.money,
-        equipments: w.equipments, weapons: w.weapons, total: w.total,
-      });
-    }
-    snaps = wealthSnapshotsInRange(snaps, chart.range, now);
-    if (!snaps.length) return { labels: [], series: [], dataCount: 0 };
+    const live = { ...current.wealth, t: now.toISOString(), live: true };
+    const snaps = wealthSnapshotsInRange([...historySnaps, live], chart.range, now);
     const times = snaps.map(s => s.t).filter(Boolean).sort();
     const labels = allBuckets(times[0], times[times.length - 1], chart.bucket, now);
     readingTimes = new Map();
     for (const s of snaps) {
-      const bk = bucketKey(s.t, chart.bucket, now);
+      const bk = wealthBucketKey(s.t, chart.bucket, now);
       if (bk && typeof s.total === 'number' && !(readingTimes.get(bk) > s.t)) readingTimes.set(bk, s.t);
     }
 
-    // Breakdown is now multi-line (one line per category) rather than a
-    // stacked area, so Companies no longer swamps the smaller categories.
     const series = (chart.metric === 'breakdown')
-      ? COMPONENTS.map(c => ({
+      ? WEALTH_COMPONENTS.map(c => ({
           key: c.key, label: c.label, color: c.color,
           values: bucketedValues(snaps, c.key, chart.bucket, now),
         }))
@@ -254,7 +178,7 @@ const WealthMonitorTool = (() => {
 
     // Start the line at the range's first reading, which its bucket's latest
     // reading would otherwise hide (a week range would start 6 days late).
-    const open = snaps.filter(s => typeof s.total === 'number').reduce((a, s) => (!a || s.t < a.t ? s : a), null);
+    const open = wealthFirstReading(snaps, 'total');
     if (open && readingTimes.get(labels[0]) !== open.t) {
       labels.unshift(OPENING);
       readingTimes.set(OPENING, open.t);
@@ -275,16 +199,12 @@ const WealthMonitorTool = (() => {
   // citizens are tracked from the first logger run that includes them.
   const NO_HISTORY = `<div class="wm-chart-empty">No history yet for this player. Every citizen of ${ALLIANCE_NAME}'s member countries is snapshotted once a day, and the chart starts from the first snapshot that includes them — check back tomorrow.</div>`;
 
-  function renderChart() {
-    if (!historySnaps.length) {
-      $chartBox.innerHTML = NO_HISTORY;
-      $legend.innerHTML = '';
-      return;
-    }
-    const { labels, series, dataCount } = buildSeries();
+  const HISTORY_FAILED = `<div class="wm-chart-empty">This player's wealth history couldn't be loaded. Load them again to try once more.</div>`;
 
-    if (dataCount === 0) {
-      $chartBox.innerHTML = NO_HISTORY;
+  function renderChart() {
+    const { labels, series, dataCount } = buildSeries();
+    if (!historySnaps.length || !dataCount) {
+      $chartBox.innerHTML = historyFailed ? HISTORY_FAILED : NO_HISTORY;
       $legend.innerHTML = '';
       return;
     }
@@ -320,8 +240,8 @@ const WealthMonitorTool = (() => {
     const right = Math.max(M.right, Math.ceil(xLabels[n - 1].length * 3.25) + 2);
     const PW = W - left - right, PH = H - M.top - M.bottom;
     const s = series[0];
-    const x = i => left + (n === 1 ? PW / 2 : (i / (n - 1)) * PW);
-    const y = v => M.top + PH - ((v - yMin) / (yMax - yMin || 1)) * PH;
+    const x = i => left + (i / (n - 1)) * PW;
+    const y = v => M.top + PH - ((v - yMin) / (yMax - yMin)) * PH;
 
     let svg = '';
     for (let i = 0; i <= ticks; i++) {
@@ -329,7 +249,7 @@ const WealthMonitorTool = (() => {
       svg += `<line class="wm-grid-line" x1="${left}" y1="${yy.toFixed(1)}" x2="${left + PW}" y2="${yy.toFixed(1)}"/>`;
       svg += `<text class="wm-axis-text" x="${left - 8}" y="${(yy + 4).toFixed(1)}" text-anchor="end">${tickLabels[i]}</text>`;
     }
-    const xstep = n > 1 ? Math.max(1, Math.ceil((labelW + 16) / (PW / (n - 1)))) : 1;
+    const xstep = Math.max(1, Math.ceil((labelW + 16) / (PW / (n - 1))));
     for (let i = n - 1; i >= 0; i -= xstep) {
       svg += `<text class="wm-axis-text" x="${x(i).toFixed(1)}" y="${H - 10}" text-anchor="middle">${escapeHtml(xLabels[i])}</text>`;
     }
@@ -377,10 +297,10 @@ const WealthMonitorTool = (() => {
     const a = Math.abs(v);
     if (a >= 1000 || (a === 0 && step >= 1000)) {
       const dp = Math.min(3, Math.max(0, Math.ceil(-Math.log10(step / 1000))));
-      return (v / 1000).toFixed(dp) + 'K';
+      return Figures.num(v / 1000, dp) + 'K';
     }
     const dp = Math.min(2, Math.max(0, Math.ceil(-Math.log10(step || 1))));
-    return v.toFixed(dp);
+    return Figures.num(v, dp);
   }
 
   // ── Small multiples (breakdown) ─────────────────────────────────
@@ -418,9 +338,9 @@ const WealthMonitorTool = (() => {
     const { W, H, m } = expanded ? MINI_BIG : MINI;
     const pw = W - m.left - m.right, ph = H - m.top - m.bottom;
     const n = labels.length;
-    const x = i => m.left + (n === 1 ? pw / 2 : (i / (n - 1)) * pw);
+    const x = i => m.left + (i / (n - 1)) * pw;
     const dom = yDomain([s]);
-    const y = v => m.top + ph - ((v - dom.min) / (dom.max - dom.min || 1)) * ph;
+    const y = v => m.top + ph - ((v - dom.min) / (dom.max - dom.min)) * ph;
 
     let svg = '';
     if (expanded) {
@@ -440,7 +360,7 @@ const WealthMonitorTool = (() => {
       for (const val of [dom.max, dom.min]) {
         const yy = y(val);
         svg += `<line class="wm-grid-line" x1="${m.left}" y1="${yy.toFixed(1)}" x2="${m.left + pw}" y2="${yy.toFixed(1)}"/>`;
-        svg += `<text class="wm-axis-text" x="${m.left - 6}" y="${(yy + 3).toFixed(1)}" text-anchor="end">${fmtTick(val, (dom.max - dom.min) || 1)}</text>`;
+        svg += `<text class="wm-axis-text" x="${m.left - 6}" y="${(yy + 3).toFixed(1)}" text-anchor="end">${fmtTick(val, dom.max - dom.min)}</text>`;
       }
       svg += `<text class="wm-axis-text" x="${x(0).toFixed(1)}" y="${H - 7}" text-anchor="start">${escapeHtml(pointLabel(labels[0]))}</text>`;
       svg += `<text class="wm-axis-text" x="${x(n - 1).toFixed(1)}" y="${H - 7}" text-anchor="end">${escapeHtml(pointLabel(labels[n - 1]))}</text>`;
@@ -454,10 +374,9 @@ const WealthMonitorTool = (() => {
     const svg = document.getElementById(`wm-msvg-${idx}`);
     const hl = document.getElementById(`wm-mhl-${idx}`);
     const valEl = $chartBox.querySelector(`[data-mini-val="${idx}"]`);
-    if (!svg || !hl || !valEl) return;
     const { W, m } = expanded ? MINI_BIG : MINI;
     const pw = W - m.left - m.right, n = labels.length;
-    const x = i => m.left + (n === 1 ? pw / 2 : (i / (n - 1)) * pw);
+    const x = i => m.left + (i / (n - 1)) * pw;
     const last = lastValue(s.values, labels);
     const resetText = last == null ? '–' : fmtK(last);
 
@@ -473,13 +392,11 @@ const WealthMonitorTool = (() => {
     svg.addEventListener('mouseleave', () => { hl.style.display = 'none'; valEl.textContent = resetText; });
   }
 
-  function niceNum(range, round) {
+  function niceNum(range) {
     if (range <= 0 || !isFinite(range)) return 1;
     const exp = Math.floor(Math.log10(range));
     const f = range / Math.pow(10, exp);
-    const nf = round
-      ? (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10)
-      : (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10);
+    const nf = f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10;
     return nf * Math.pow(10, exp);
   }
 
@@ -493,19 +410,15 @@ const WealthMonitorTool = (() => {
     if (max === min) { const p = Math.abs(max) * 0.1 || 1; min -= p; max += p; }
     else { const p = (max - min) * 0.08; min -= p; max += p; }
     min = Math.max(0, min);
-    const step = niceNum((max - min) / 4, true);
+    const step = niceNum((max - min) / 4);
     const niceMin = Math.floor(min / step) * step;
     let niceMax = Math.ceil(max / step) * step;
     if (niceMax <= niceMin) niceMax = niceMin + step;
     return { min: niceMin, max: niceMax, step };
   }
 
-  function shortLabel(label) {
-    const mon = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-    if (/^\d{4}-\d{2}-\d{2}$/.test(label)) { const [, m, d] = label.split('-'); return `${+d} ${mon[+m - 1]}`; }
-    if (/^\d{4}-\d{2}$/.test(label)) { const [yr, m] = label.split('-'); return `${mon[+m - 1]} ${yr.slice(2)}`; }
-    return label;
-  }
+  // A UTC day, 2026-12-06.
+  const shortLabel = day => Figures.day(day, { timeZone: 'UTC' });
 
   // A bucket shows its latest reading, so label it with that reading's date
   // rather than the bucket key, which marks where the interval ends. Empty
@@ -521,7 +434,6 @@ const WealthMonitorTool = (() => {
     const svg = $chartBox.querySelector('svg');
     const $tt = document.getElementById('wm-tooltip');
     const $hl = document.getElementById('wm-hover-line');
-    if (!svg || !$tt || !$hl) return;
 
     function locate(clientX) {
       const r = svg.getBoundingClientRect();
@@ -555,9 +467,6 @@ const WealthMonitorTool = (() => {
   }
 
   // ── Control wiring ──────────────────────────────────────────────
-  $submit.addEventListener('click', handleSubmit);
-  $username.addEventListener('keydown', e => { if (e.key === 'Enter') handleSubmit(); });
-  RecentPlayers.mount($recent, u => { $username.value = u; handleSubmit(); });
   $metricSeg.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
     chart.metric = b.dataset.metric;
@@ -565,7 +474,6 @@ const WealthMonitorTool = (() => {
     $metricSeg.querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b));
     renderChart();
   });
-  // Click a breakdown mini-chart to expand it to full width (and again to shrink).
   // Re-fit the Total chart when the box width changes (rotation, resize).
   let chartWidth = 0;
   new ResizeObserver(() => {
@@ -580,43 +488,17 @@ const WealthMonitorTool = (() => {
     expandedKey = (expandedKey === key) ? null : key;
     renderChart();
   });
-  function syncRangeControls() {
-    const { buckets } = wealthRange(chart.range);
-    $rangeSeg.querySelectorAll('button').forEach(x => x.classList.toggle('active', x.dataset.range === chart.range));
-    $bucketSeg.querySelectorAll('button').forEach(x => {
-      x.disabled = !buckets.includes(x.dataset.bucket);
-      x.classList.toggle('active', x.dataset.bucket === chart.bucket);
-    });
-  }
-  $rangeSeg.addEventListener('click', e => {
-    const b = e.target.closest('button'); if (!b) return;
-    chart.range = b.dataset.range;
-    chart.bucket = wealthBucketFor(chart.range, chart.bucket);
-    saveWealthView(chart.range, chart.bucket);
-    syncRangeControls();
-    renderChart();
-  });
-  $bucketSeg.addEventListener('click', e => {
-    const b = e.target.closest('button'); if (!b || b.disabled) return;
-    chart.bucket = b.dataset.bucket;
-    saveWealthView(chart.range, chart.bucket);
-    syncRangeControls();
-    renderChart();
-  });
-  syncRangeControls();
+  wireWealthView(chart, document.getElementById('wm-range-seg'), document.getElementById('wm-bucket-seg'), renderChart);
 
   return {
     /**
-     * Router/shell entry. Driven by the shared username in the home shell
-     * (activate({u})); standalone (#wealth?u=…) it reads its own params.
-     * Idempotent: re-runs the lookup only when the username changes.
-     * @param {URLSearchParams} [params]
+     * Called by the router every time this view becomes active. Runs again
+     * only for another name, or with `refresh`.
+     * @param {URLSearchParams} params
      */
     activate(params, { refresh = false } = {}) {
-      const u = (params && params.get && params.get('u'))
-             || new URLSearchParams(location.search).get('u');
-      if (u && (refresh || $username.value.toLowerCase() !== u.toLowerCase())) { $username.value = u; handleSubmit(); }
-      else if (!u && !$username.value) $username.focus();
+      const u = params.get('u');
+      if (refresh || asked.toLowerCase() !== u.toLowerCase()) run(u);
     },
   };
 })();

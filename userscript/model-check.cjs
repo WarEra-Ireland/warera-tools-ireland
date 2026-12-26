@@ -9,8 +9,7 @@ const ModelCheck = require('./src/model-check.js');
   await model.ready;
   const plan = require('../js/employee-planner.js').recommend(ModelCheck.roster(), {});
   if (!plan.valid) throw Error(`The self-check's roster cannot be planned: ${(plan.errors || []).join(' ')}`);
-  if (process.argv[2] === '--plan') console.log(JSON.stringify(plan, null, 1));
-  else console.log(ModelCheck.figure(plan));
+  console.log(ModelCheck.figure(plan));
 })().catch(error => {
   console.error(error);
   process.exit(1);

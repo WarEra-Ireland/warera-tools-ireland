@@ -71,7 +71,6 @@ const BattleBonus = (() => {
     return hired ? Math.min(HIRED_MOST, sum) : sum;
   }
 
-  const listOf = answer => Array.isArray(answer) ? answer : answer?.items || [];
   const MINUTE = 60_000;
 
   /**
@@ -84,7 +83,7 @@ const BattleBonus = (() => {
     async function read(battle, units, config) {
       const now = Date.now();
       if (!facts || now - still > 10 * MINUTE) {
-        const countries = new Map(listOf(await trpc('country.getAllCountries', {})).map(c => [c._id, c]));
+        const countries = new Map((await trpc('country.getAllCountries', {})).map(c => [c._id, c]));
         const sides = ['attacker', 'defender'], one = (name, input) => trpc(name, input, { fresh: true });
         const alliances = [...new Set(sides.map(side => countries.get(battle[side]?.country)?.allianceId).filter(Boolean))];
         const [read, ...regions] = await Promise.all([
@@ -99,7 +98,7 @@ const BattleBonus = (() => {
       if (now - ordered > MINUTE) {
         const [attacker, defender] = await Promise.all(['attacker', 'defender'].map(side =>
           trpc('battleOrder.getByBattle', { battleId: battle._id, side }, { fresh: true })));
-        facts.orders = { attacker: listOf(attacker), defender: listOf(defender) };
+        facts.orders = { attacker: attacker || [], defender: defender || [] };
         ordered = now;
       }
       const missing = [...new Set(units)].filter(id => id && !facts.mus.has(id));

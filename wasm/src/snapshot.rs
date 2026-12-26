@@ -1,9 +1,9 @@
 //! The planner snapshot (`snapshotOf` in js/employee-assignments.js), decoded
 //! once into the model's records behind the `Snapshot` handle.
 //!
-//! Every session (`Recommend`, `CardSession`, `RetentionSession`,
-//! `KeepSession`, `Career`) and one-shot call (`evaluate`, `validate`, `uncertainty`, ...) builds what
-//! it reads from these records in Rust: the planner's `Plan`, card pricing's
+//! Every session (`Recommend`, `LongerSearch`, `CardSession`, `KeepSession`,
+//! `Career`) and one-shot call (`evaluate`, `validate`, `uncertainty`, ...)
+//! builds what it reads from these records in Rust: the planner's `Plan`, card pricing's
 //! `Roster`, the career's members. Strings are interned here
 //! (`project::intern`), so the facade hands over the plain object.
 //!
@@ -24,8 +24,7 @@
 //! - the numbers `validate` requires (days; a company's margin, tax and
 //!   capacity; an employee's age, production, responsibility, wage,
 //!   tenure and employed days; a tool's hours) are NaN, which `validate`
-//!   reports from the facts kept beside them (`valid_numbers`,
-//!   `EmployeeCheck`). No export plans with one: they check first
+//!   reports. No export plans with one: they check first
 //!   (`check::numbers_known`, `planned_period`);
 //! - a company's tax happiness loss is the rule's for its tax
 //!   (`cfg::tax_happiness_loss`).
@@ -34,13 +33,12 @@
 //! empty, false or absent.
 
 use crate::cfg;
-use crate::check::{
-    COMPANY_BONUS, COMPANY_CAPACITY, COMPANY_MARGIN, COMPANY_TAX, EmployeeCheck, TraitCheck,
-};
-use crate::model::{Code, Held, known};
+use crate::check::EmployeeCheck;
+use crate::model::{Code, EventInput, Held, ProductionEvent, known};
+use crate::planner::tool_type_id;
 use crate::project::{
-    self, CompanyRecord, EmployeeRecord, Scouting, TimedEvent, TraitRecord, flag::RECRUITER,
-    intern, intern_optional, seat_openings, string, truthy_string, working_days,
+    self, CompanyRecord, EmployeeRecord, Scouting, TraitRecord, flag::RECRUITER, intern,
+    intern_optional, seat_openings, string, truthy_string, working_days,
 };
 use crate::traits::{Trait, TraitSet};
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -48,12 +46,9 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use std::rc::Rc;
 
-/// The decoded snapshot.
 #[derive(Clone, Default)]
 pub struct Snapshot {
-    /// `s.days`, and whether it is a whole number (`Number.isInteger`).
     pub days: f64,
-    pub days_integer: bool,
     /// `s.hours`: the projections' length when known (else `days * 24`).
     pub hours: Option<f64>,
     pub training_quota: f64,
@@ -86,18 +81,14 @@ pub struct Company {
     pub item_type: u32,
     /// Not planned (`c.excluded` holds the reason): its roster and tools stay.
     pub excluded: bool,
-    pub capacity: f64,
     /// Hours since it was re-tooled: infinite if it never was (or it isn't
     /// known).
     pub switched_age_hours: f64,
     /// `c.switch.from` and `c.switch.fromType`, interned (0 without a switch).
     pub switch_from: u32,
     pub switch_from_type: u32,
-    /// `!!c.id`.
-    pub has_id: bool,
-    /// `Number.isFinite` of margin, bonus and tax and
-    /// `Number.isInteger(c.capacity)`, as `check::COMPANY_*` bits.
-    pub valid_numbers: u8,
+    /// Whether its bonus came as a number (`record.bonus` is 0 when not).
+    pub bonus_known: bool,
     /// The manager's bonus, %, which a company without employees gets.
     pub manager_pct: f64,
     /// The bonus it has once it runs, for a disabled one whose employees
@@ -187,23 +178,12 @@ impl Snapshot {
         Ok(Snapshot::from(input))
     }
 
-    /// The first company with id `id`, if any.
     pub fn first_company(&self, id: u32) -> Option<usize> {
         self.companies.iter().position(|c| c.record.id == id)
     }
-    /// The last employee with id `id`, if any.
-    pub fn last_employee(&self, id: u32) -> Option<usize> {
-        self.employees.iter().rposition(|e| e.record.id == id)
-    }
-    /// The first employee with id `id`, if any.
     pub fn first_employee(&self, id: u32) -> Option<usize> {
         self.employees.iter().position(|e| e.record.id == id)
     }
-    /// The last tool with id `id`, if any.
-    pub fn last_tool(&self, id: u32) -> Option<usize> {
-        self.tools.iter().rposition(|t| t.id == id)
-    }
-    /// The first tool with id `id`, if any.
     pub fn first_tool(&self, id: u32) -> Option<usize> {
         self.tools.iter().position(|t| t.id == id)
     }
@@ -240,7 +220,6 @@ struct RunningInput {
 struct SnapshotInput {
     companies: Vec<CompanyInput>,
     employees: Vec<EmployeeInput>,
-    #[serde(default)]
     tools: Option<Vec<ToolInput>>,
     days: Option<f64>,
     hours: Option<f64>,
@@ -268,7 +247,6 @@ struct SnapshotInput {
 pub struct ScoutingTable {
     days: Vec<Vec<f64>>,
     recruiters: Vec<(String, f64, f64)>,
-    #[serde(default)]
     leavers: Vec<(String, f64, f64)>,
 }
 
@@ -312,7 +290,6 @@ struct CompanyInput {
     #[serde(default)]
     disabled: Truthy,
     engine_daily_prod: Option<f64>,
-    engine_bonus: Option<f64>,
     /// Management, manager and core-region bonus, %; null when it didn't load.
     bonus: Option<f64>,
     tax: Option<f64>,
@@ -403,18 +380,21 @@ struct EmployeeInput {
     contract_days: Option<f64>,
 }
 
+/// A trait as an employee of the snapshot holds it.
 #[derive(Deserialize)]
-struct TraitInput {
+pub struct TraitInput {
     code: Option<String>,
     revealed: Option<bool>,
     arg: Option<String>,
 }
 
-/// A timed event: `delta`, for `hours` more.
-#[derive(Deserialize)]
-struct EventInput {
-    delta: Option<f64>,
-    hours: Option<f64>,
+impl TraitInput {
+    pub fn record(&self) -> TraitRecord {
+        TraitRecord::new(
+            self.code.as_deref().and_then(Trait::from_code),
+            intern_optional(self.arg.as_deref()),
+        )
+    }
 }
 
 /// What the game reports today, after traits and coworkers.
@@ -464,9 +444,6 @@ impl<'de> Deserialize<'de> for Truthy {
             fn visit_i64<E: de::Error>(self, v: i64) -> Result<Truthy, E> {
                 Ok(Truthy(v != 0))
             }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Truthy, E> {
-                Ok(Truthy(v != 0))
-            }
             fn visit_f64<E: de::Error>(self, v: f64) -> Result<Truthy, E> {
                 Ok(Truthy(v != 0.0 && !v.is_nan()))
             }
@@ -474,9 +451,6 @@ impl<'de> Deserialize<'de> for Truthy {
                 Ok(Truthy(!v.is_empty()))
             }
             fn visit_unit<E: de::Error>(self) -> Result<Truthy, E> {
-                Ok(Truthy(false))
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Truthy, E> {
                 Ok(Truthy(false))
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Truthy, A::Error> {
@@ -539,15 +513,12 @@ fn zero(v: Option<f64>) -> f64 {
 fn hours_since(v: Option<f64>) -> f64 {
     v.filter(|x| !x.is_nan()).unwrap_or(f64::INFINITY)
 }
-fn is_finite(v: Option<f64>) -> bool {
-    v.is_some_and(f64::is_finite)
-}
 /// Timed events with a known delta and hours (infinite hours: for good).
-fn events(list: Option<Vec<EventInput>>) -> Vec<TimedEvent> {
+fn events(list: Option<Vec<EventInput>>) -> Vec<ProductionEvent> {
     list.unwrap_or_default()
         .into_iter()
         .filter_map(|x| {
-            Some(TimedEvent {
+            Some(ProductionEvent {
                 delta: known(x.delta)?,
                 hours_left: x.hours.filter(|h| !h.is_nan())?,
             })
@@ -583,7 +554,8 @@ fn scouting_of(companies: &[Company], employees: &[Employee]) -> Scouting {
             && members[0].traits.iter().any(|t| t.id == Some(Trait::TalksToMachines));
         let days = members.iter().map(|r| working_days(r));
         let gain = c.scout_value.unwrap_or(0.0);
-        openings.extend(seat_openings(c.capacity, days, None, lone_machinist).map(|at| (at, gain)));
+        openings
+            .extend(seat_openings(c.record.capacity, days, lone_machinist).map(|at| (at, gain)));
         recruiters.extend(
             members
                 .iter()
@@ -606,7 +578,7 @@ impl From<SnapshotInput> for Snapshot {
             if vacant {
                 let core = c.record.core_country;
                 c.record.bonus = vacant_bonus(management_pct, c.manager_pct, owner_country, core);
-                c.valid_numbers |= COMPANY_BONUS;
+                c.bonus_known = true;
             }
             companies.push(c);
         }
@@ -624,7 +596,6 @@ impl From<SnapshotInput> for Snapshot {
         }
         Snapshot {
             days: required(input.days),
-            days_integer: input.days.is_some_and(|d| d.is_finite() && d.trunc() == d),
             hours: known(input.hours),
             training_quota: zero(input.training_quota),
             management: zero(input.management),
@@ -645,22 +616,15 @@ impl From<CompanyInput> for Company {
     fn from(c: CompanyInput) -> Company {
         let product = intern_optional(c.product.as_deref());
         let item_type = intern_optional(c.item_type.as_deref());
-        let bits = |finite: bool, bit: u8| if finite { bit } else { 0 };
-        let capacity_integer = c.capacity.is_some_and(|v| v.is_finite() && v.trunc() == v);
         let record = CompanyRecord {
             id: intern_optional(c.id.as_deref()),
             product,
             product_text: string(product),
             item_type_text: string(item_type),
-            tool_type: c
-                .product
-                .as_deref()
-                .and_then(crate::pricing::tool_type_of)
-                .map_or(0, intern),
+            tool_type: tool_type_id(product),
             margin: required(c.margin),
             disabled: c.disabled.0,
             engine_daily_prod: zero(c.engine_daily_prod),
-            engine_bonus: zero(c.engine_bonus),
             bonus: zero(c.bonus),
             tax: required(c.tax),
             tax_loss: known(c.tax_loss).unwrap_or_else(|| cfg::tax_happiness_loss(required(c.tax))),
@@ -676,18 +640,13 @@ impl From<CompanyInput> for Company {
         Company {
             item_type,
             excluded: c.excluded.0,
-            capacity: required(c.capacity),
             switched_age_hours: hours_since(c.switched_age_hours),
             switch_from: c.switch.as_ref().map_or(0, |s| intern_optional(s.from.as_deref())),
             switch_from_type: c
                 .switch
                 .as_ref()
                 .map_or(0, |s| intern_optional(s.from_type.as_deref())),
-            has_id: truthy_string(record.id),
-            valid_numbers: bits(is_finite(c.margin), COMPANY_MARGIN)
-                | bits(is_finite(c.bonus), COMPANY_BONUS)
-                | bits(is_finite(c.tax), COMPANY_TAX)
-                | bits(capacity_integer, COMPANY_CAPACITY),
+            bonus_known: c.bonus.is_some_and(f64::is_finite),
             manager_pct: zero(c.manager_pct),
             on_bonus: known(c.on_bonus),
             manager_pay: zero(c.manager_pay),
@@ -736,15 +695,7 @@ impl From<EmployeeInput> for Employee {
             nationality: intern_optional(e.nationality.as_deref()),
             observed_luck: observed_value(|o| o.luck),
             observed_trainings_per_day: observed_value(|o| o.trainings_per_day),
-            traits: traits
-                .iter()
-                .map(|t| {
-                    TraitRecord::new(
-                        t.code.as_deref().and_then(Trait::from_code),
-                        intern_optional(t.arg.as_deref()),
-                    )
-                })
-                .collect(),
+            traits: traits.iter().map(TraitInput::record).collect(),
             flags: 0,
             reported_team_luck: 0.0,
             reported_own_luck: 0.0,
@@ -759,26 +710,10 @@ impl From<EmployeeInput> for Employee {
         record.reported_team_luck = record.team_luck();
         record.reported_own_luck = record.reported_own_trait_luck();
         record.reported_trainer = record.flags & project::flag::TRAINER != 0;
-        let finite_bit = |v: Option<f64>, bit: u8| if is_finite(v) { 1 << bit } else { 0 };
         let equipped = e.equipped.as_ref().map_or(0, |x| intern_optional(x.id.as_deref()));
         let check = EmployeeCheck {
-            id: truthy_string(record.id),
-            finite: finite_bit(e.age, 0)
-                | finite_bit(e.production, 1)
-                | finite_bit(e.responsibility, 2)
-                | finite_bit(e.wage, 3)
-                | finite_bit(e.tenure, 4)
-                | finite_bit(e.employed_days, 5)
-                | finite_bit(e.climber_raise, 6),
             equipped: if truthy_string(equipped) { equipped } else { 0 },
-            traits: traits
-                .iter()
-                .zip(&record.traits)
-                .map(|(t, r)| TraitCheck {
-                    hidden: t.revealed == Some(false),
-                    has_arg: truthy_string(r.arg),
-                })
-                .collect(),
+            hidden: traits.iter().map(|t| t.revealed == Some(false)).collect(),
         };
         Employee {
             gender: e.gender.map(Rc::from),

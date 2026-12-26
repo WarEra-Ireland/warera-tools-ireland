@@ -17,6 +17,7 @@
  *                       { employee, context }
  *    rank(kind)         the pricer's priority for the 'selected' hand and
  *                       the other 'hands'
+ *    shown()            whether a page with the hands is open (left out: yes)
  *    onChange()         the hand on screen has new careers, or their run
  *                       started, ended or failed
  *    onPreview()        a hand's preview may have changed
@@ -25,18 +26,28 @@
 const EmployeeHandCareers = (() => {
   const node = typeof module !== 'undefined' && typeof require === 'function';
   const Summary = node ? require('./employee-summary.js') : EmployeeSummary;
+  const Career = node ? require('./employee-career.js') : EmployeeCareer;
   const model = () => (typeof EmployeeModel !== 'undefined' ? EmployeeModel : require('./employee-model.js')).api;
   const { objectId, pendingHand, CAREER_SEED, CAREER_AUTO } = Summary;
 
   const CAREER_FIRST = 64;
   // Past 4, workers redo too much of each other's work to gain.
   const CAREER_WORKERS = Math.max(2, Math.min(4, ((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4) - 1));
+  // The automatic run's: as many as price the cards, so one on a device with
+  // two cores, and one where the browser reports 2 GB of memory or less.
+  const autoWorkers = () => {
+    const { hardwareConcurrency = 2, deviceMemory = Infinity } = globalThis.navigator || {};
+    return deviceMemory <= 2 ? 1 : Math.max(1, Math.min(4, hardwareConcurrency - 1));
+  };
+  // A worker that says nothing for this many looks in a row (a minute of
+  // the page's own time; it reports about four times a second) is given up.
+  const LOOK_MS = 5000, SILENT_LOOKS = 12;
 
   function create(host) {
     const { actions } = host;
     const { findEmployee, actionEmployees, prepareCardPricing, pricingJob, plannedTools, careerArrangement, careerInputs, handRows, withQuotes, handCareer, feedRows, benched, awaitingPlan, loadKey } = actions;
-    // The cards in a hand's slots, with their traits chosen; null for one that couldn't be read.
-    const cardsOf = screen => (screen.hand?.slots || []).map(slot => Summary.slotCard(slot, screen.hand.rarity, screen));
+    // The cards in a hand's slots; null for one that couldn't be read.
+    const cardsOf = screen => (screen.hand?.slots || []).map(slot => Summary.slotCard(slot, screen.hand.rarity));
 
     // --- Prices ---
     let lastPriced = null;
@@ -51,7 +62,6 @@ const EmployeeHandCareers = (() => {
     }
     function selectedPricing(cards) {
       const { screen } = host, found = findEmployee(screen.pick);
-      if (host.taken.get(found.emp._id)?.rolled.length) return { status: 'fallback', reason: 'Reload to see how the card you took turned out.' };
       if (screen.hand?.missing) return { status: 'fallback', reason: 'The hand has a card this tool doesn\'t know. Reload to fetch it again.' };
       if (!cards.length) return { status: 'fallback', reason: 'No hand dealt.' };
       if (awaitingPlan()) { prefetch(); return { status: 'pending' }; }
@@ -80,7 +90,7 @@ const EmployeeHandCareers = (() => {
       // Careers wait for the plan too: they are played out where it puts people.
       if (!host.team || !host.market?.ppValue || host.taken.size || plan?.running) { stopAutoCareers(); return; }
       const pricer = prepareCardPricing();
-      const wanted = JSON.stringify([actions.revision, pricer.generation, plannedTools(), [...host.taken.keys()], careerArrangement()]);
+      const wanted = JSON.stringify([actions.revision, pricer.generation, plannedTools(), careerArrangement()]);
       if (prefetched === wanted) return;
       prefetched = wanted;
       previews.clear();
@@ -141,10 +151,7 @@ const EmployeeHandCareers = (() => {
     const previewChanged = () => { if (previews.size) host.onPreview(); };
     const careerRevision = (screen = host.screen) => JSON.stringify([screen, objectId(host.team), objectId(host.market), host.cardSettings(), host.taken.size, careerArrangement(), actions.planKey]);
     function stopCareer(job) {
-      for (const worker of job?.workers || []) {
-        worker.postMessage({ kind: 'career:cancel' });
-        worker.terminate();
-      }
+      for (const worker of job?.workers || []) worker.terminate();
       if (job) { job.workers = null; job.running = false; }
     }
     /** Runs careers for the hand on screen: the first ones, or three times as many more. */
@@ -159,7 +166,7 @@ const EmployeeHandCareers = (() => {
       // Consecutive pairs per worker, in order.
       const size = Math.ceil(count / CAREER_WORKERS);
       const parts = Array.from({ length: Math.ceil(count / size) }, (_, k) => ({ start: done + k * size, count: Math.min(size, count - k * size), completed: 0, result: null, ms: 0 }));
-      const job = careerJob = { ...previous, revision, id: ++careerSeq, start: done, count, completed: 0, parts, running: true, error: null, workers: [], started: performance.now() };
+      const job = careerJob = { ...previous, revision, id: ++careerSeq, start: done, count, completed: 0, parts, running: true, error: null, workers: [] };
       const fail = message => { if (careerJob !== job || !job.running) return; job.error = message; stopCareer(job); host.onChange(); previewChanged(); };
       try {
         // Where the cards are played: the last run's, or the hand's as priced.
@@ -181,8 +188,7 @@ const EmployeeHandCareers = (() => {
               if (parts.some(p => !p.result)) return;
               job.stats = parts.reduce((stats, p) => model().careerMerge(stats, p.result), job.stats);
               const wall = Math.max(...parts.map(p => p.ms));
-              Object.assign(job, { arms: data.arms, armPlans: data.armPlans, skipped: data.skipped, horizon: data.horizon, completed: count,
-                computeMs: (job.computeMs || 0) + wall, msPerCareer: wall / count });
+              Object.assign(job, { arms: data.arms, armPlans: data.armPlans, completed: count, msPerCareer: wall / count });
               job.running = false;
               host.onChange();
               previewChanged();
@@ -212,34 +218,43 @@ const EmployeeHandCareers = (() => {
 
     /* --- Dealt hands, simulated ---
      * Every dealt hand is played out over CAREER_AUTO careers as soon as it
-     * can be: one hand at a time on a worker of its own, the hand on screen
-     * first, each once its prices are in (they say on which plan each card
-     * is played). A result is start()'s first run made early: the
+     * can be: one hand at a time, shared out over workers of their own, the
+     * hand on screen first, each once its prices are in (they say on which
+     * plan each card is played). Nothing shows before the hand's careers are
+     * all in, and they add up as one worker's would (EmployeeCareer.gather).
+     * The part of a worker that fails, or stops answering, is played
+     * once more on another. A result is start()'s first run made early: the
      * panel shows it, the pick follows it (EmployeeSummary.handPick), and more
      * careers add to it. Results are kept by the hand's revision. */
-    const autoCareers = { done: new Map(), queue: [], running: null, worker: null, shared: null, seq: 0 };
+    const autoCareers = { done: new Map(), queue: [], running: null, workers: [], watch: null, shared: null, seq: 0 };
     // The careers a hand had when another employee was selected, more than its
     // automatic run once start() has added to them, by the
     // hand's revision: going back finds them, and the next run adds to them.
     const keptCareers = new Map();
     function keepCareer(job) {
       if (!job?.stats) return;
-      const { stats, arms, armPlans, skipped, horizon, computeMs, msPerCareer, spec, arrangement, cardParts, planKeys, arrangements } = job;
-      keptCareers.set(job.revision, { stats, arms, armPlans, skipped, horizon, computeMs, msPerCareer, spec, arrangement, cardParts, planKeys, arrangements });
+      const { stats, arms, armPlans, msPerCareer, spec, arrangement, cardParts, planKeys, arrangements } = job;
+      keptCareers.set(job.revision, { stats, arms, armPlans, msPerCareer, spec, arrangement, cardParts, planKeys, arrangements });
     }
     // A hand's careers by its revision: the run from here, then the kept ones,
     // then its automatic run.
     const careerOf = revision => careerJob?.revision === revision ? careerJob : keptCareers.get(revision) || autoCareers.done.get(revision);
-    function stopAutoCareers() {
-      autoCareers.worker?.terminate();
-      Object.assign(autoCareers, { queue: [], running: null, worker: null, shared: null });
+    function endAutoWorkers() {
+      clearInterval(autoCareers.watch);
+      for (const slot of autoCareers.workers) slot.worker.terminate();
+      autoCareers.workers = [];
     }
-    // `hands`: [{ revision, subjectId, hand }] in the order to run them.
+    function stopAutoCareers() {
+      endAutoWorkers();
+      Object.assign(autoCareers, { queue: [], running: null, shared: null });
+    }
+    // `hands`: [{ revision, subjectId, emp, dealt (pendingHand's), batch (its
+    // prices), hand (cardsOf's) }] in the order to run them.
     function queueAutoCareers(hands) {
       const wanted = new Set(hands.map(h => h.revision));
-      for (const key of [...autoCareers.done.keys()]) if (!wanted.has(key)) autoCareers.done.delete(key);
-      for (const key of [...keptCareers.keys()]) if (!wanted.has(key)) keptCareers.delete(key);
-      if (autoCareers.running && !wanted.has(autoCareers.running.revision)) { autoCareers.worker?.terminate(); autoCareers.worker = null; autoCareers.running = null; }
+      for (const key of autoCareers.done.keys()) if (!wanted.has(key)) autoCareers.done.delete(key);
+      for (const key of keptCareers.keys()) if (!wanted.has(key)) keptCareers.delete(key);
+      if (autoCareers.running && !wanted.has(autoCareers.running.revision)) { endAutoWorkers(); autoCareers.running = null; }
       autoCareers.queue = hands.filter(h => !autoCareers.done.has(h.revision) && h.revision !== autoCareers.running?.revision);
       autoCareers.shared = null;
       next();
@@ -253,15 +268,23 @@ const EmployeeHandCareers = (() => {
     /** Plays out the next dealt hand whose prices are in; to call when prices land. */
     function next() {
       if (autoCareers.running) return;
-      // Nothing left: the worker goes, and its memory with it.
-      if (!autoCareers.queue.length) { autoCareers.worker?.terminate(); autoCareers.worker = null; return; }
+      // They wait while no page shows them (next() is called again).
+      if (host.shown && !host.shown()) { endAutoWorkers(); return; }
+      // Nothing left: the workers go, and their memory with them.
+      if (!autoCareers.queue.length) { endAutoWorkers(); return; }
       // The next hand waits for its prices (next() is called again).
       if (autoCareers.queue[0].batch.status === 'pending') return;
       // The snapshot, energy and arrangement every hand of this line shares.
       if (!autoCareers.shared) {
         try {
           autoCareers.shared = careerInputs();
-        } catch { autoCareers.queue = []; return; }
+        } catch (error) {
+          // No hand of this line can be played: each says why.
+          for (const h of autoCareers.queue.splice(0)) autoCareers.done.set(h.revision, { error: error.message });
+          if (careerJob?.revision !== careerRevision() && autoCareers.done.has(careerRevision())) host.onChange();
+          previewChanged();
+          return;
+        }
       }
       const run = autoCareers.running = { ...autoCareers.queue.shift(), id: ++autoCareers.seq };
       let spec;
@@ -270,6 +293,7 @@ const EmployeeHandCareers = (() => {
       } catch (error) { spec = { error: error.message }; }
       const settle = result => {
         if (autoCareers.running !== run) return;
+        clearInterval(autoCareers.watch);
         autoCareers.done.set(run.revision, result);
         autoCareers.running = null;
         // The hand on screen takes it up, unless a run started here has it.
@@ -277,35 +301,83 @@ const EmployeeHandCareers = (() => {
         previewChanged();
         next();
       };
-      try {
-        const worker = autoCareers.worker ||= host.workerFactory();
-        worker.onmessage = ({ data }) => {
-          if (data.id !== run.id) return;
-          if (data.type === 'career:done') settle({ stats: model().careerMerge(undefined, data.result), arms: data.arms, armPlans: data.armPlans, skipped: data.skipped, horizon: data.horizon,
-            computeMs: data.computeMs, ...careerFields(spec) });
-          else if (data.type === 'career:error' || data.type === 'career:cancelled') settle({ error: data.error || 'The simulation was cancelled.' });
+      if (spec.error) settle({ error: spec.error }); else playOut(run, spec, settle);
+    }
+    // Plays out `run`'s careers on the line's workers, consecutive ones on
+    // each, and settles it with them all, or with the error that a part's
+    // second worker met too.
+    function playOut(run, spec, settle) {
+      const live = () => autoCareers.running === run;
+      const start = () => { const slot = { worker: host.workerFactory(), part: null, silent: 0 }; autoCareers.workers.push(slot); return slot; };
+      // The line's first hand starts them. One lost on the way isn't replaced
+      // while others are left: they do its part.
+      if (!autoCareers.workers.length) {
+        try { for (let n = autoWorkers(); n > 0; n--) start(); }
+        catch (error) { if (!autoCareers.workers.length) { settle({ error: error.message }); return; } }
+      }
+      const pool = autoCareers.workers, size = Math.ceil(CAREER_AUTO / pool.length);
+      const parts = Array.from({ length: Math.ceil(CAREER_AUTO / size) }, (_, k) => ({ start: k * size, count: Math.min(size, CAREER_AUTO - k * size), lost: false, careers: null, ms: 0 }));
+      const waiting = [...parts];
+      function give(slot) {
+        const part = slot.part = waiting.shift() || null;
+        if (!part) return;
+        slot.silent = 0;
+        slot.worker.onmessage = ({ data }) => {
+          if (!live() || data.id !== run.id || slot.part !== part) return;
+          slot.silent = 0;
+          if (data.type === 'career:done') {
+            Object.assign(part, { careers: data.result, ms: data.computeMs });
+            slot.part = null;
+            if (parts.some(p => !p.careers)) { give(slot); return; }
+            settle({ stats: Career.gather(parts.flatMap(p => p.careers)), arms: data.arms, armPlans: data.armPlans,
+              computeMs: parts.reduce((ms, p) => ms + p.ms, 0), ...careerFields(spec) });
+          } else if (data.type === 'career:error') lose(slot, data.error || 'The simulation failed.');
         };
-        worker.onerror = event => { autoCareers.worker?.terminate(); autoCareers.worker = null; settle({ error: event.message || 'The simulation worker failed.' }); };
-        // By revision, so the worker frees each hand's simulation when the next arrives.
-        if (spec.error) throw Error(spec.error);
-        worker.postMessage({ kind: 'career', id: run.id, revision: run.revision, subjectId: run.subjectId, hand: run.hand, snapshot: spec.snapshot,
-          options: { seed: CAREER_SEED, start: 0, count: CAREER_AUTO, energyValue: spec.energyValue, arrangement: spec.arrangement, plans: spec.plans } });
-      } catch (error) { settle({ error: error.message }); }
+        slot.worker.onerror = event => lose(slot, event.message || 'The simulation worker failed.');
+        slot.worker.onmessageerror = () => lose(slot, 'The simulation worker returned an unreadable result.');
+        try {
+          // By revision, so the worker frees each hand's simulation when the next arrives.
+          slot.worker.postMessage({ kind: 'career', id: run.id, revision: run.revision, subjectId: run.subjectId, hand: run.hand, snapshot: spec.snapshot, apart: true,
+            options: { seed: CAREER_SEED, start: part.start, count: part.count, energyValue: spec.energyValue, arrangement: spec.arrangement, plans: spec.plans } });
+        } catch (error) { lose(slot, error.message); }
+      }
+      function lose(slot, error) {
+        const { part } = slot, at = pool.indexOf(slot);
+        if (at < 0) return;
+        slot.worker.terminate();
+        pool.splice(at, 1);
+        // Between hands, or done with its part: the others carry on.
+        if (!live() || !part) return;
+        if (part.lost) { endAutoWorkers(); settle({ error }); return; }
+        part.lost = true;
+        waiting.push(part);
+        try {
+          const free = pool.length ? pool.find(s => !s.part) : start();
+          if (free) give(free);
+        } catch (failure) { settle({ error: failure.message }); }
+      }
+      clearInterval(autoCareers.watch);
+      autoCareers.watch = setInterval(() => {
+        for (const slot of [...pool]) if (slot.part && ++slot.silent >= SILENT_LOOKS) lose(slot, 'The simulation stopped answering.');
+      }, LOOK_MS);
+      for (const slot of [...pool]) if (live() && !slot.part) give(slot);
     }
 
     // --- The hand on screen ---
     /** The simulation of the hand on screen: the one run from here, or the
-     * dealt hand's automatic run, which becomes it. Null without careers. */
+     * dealt hand's automatic run, which becomes it, its `error` when it
+     * failed. Null without either. */
     function current() {
       const revision = careerRevision();
       if (careerJob?.revision === revision) return careerJob;
       const done = careerOf(revision);
-      if (!done?.stats) return null;
+      if (!done?.stats && !done?.error) return null;
       stopCareer(careerJob);
       keepCareer(careerJob);
-      // The automatic run had one worker; the next run splits over CAREER_WORKERS.
-      return careerJob = { revision, id: ++careerSeq, start: 0, count: done.stats.n, completed: done.stats.n, parts: [], running: false, error: null, workers: null,
-        msPerCareer: done.computeMs / done.stats.n / CAREER_WORKERS, ...done };
+      // `computeMs` is all its workers' time together; the next run splits over CAREER_WORKERS.
+      const n = done.stats?.n || 0;
+      return careerJob = { revision, id: ++careerSeq, start: 0, count: n, completed: n, parts: [], running: false, error: null, workers: null,
+        ...(n ? { msPerCareer: done.computeMs / n / CAREER_WORKERS } : {}), ...done };
     }
     /** Whether the hand on screen waits for its first careers. */
     const waiting = () => !current()?.stats && (autoCareerPending(careerRevision()) || (careerJob?.revision === careerRevision() && !!careerJob.running));

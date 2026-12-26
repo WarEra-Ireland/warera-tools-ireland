@@ -19,8 +19,10 @@
  *  mount(el), shown(), hidden() }. What every view is made of is drawn
  *  here, so the same thing looks the same in each: a section (.sec) under
  *  its heading (.sec-head), a verb to act on as an edged badge (.verb with
- *  .go, .hold, .stop or .mind), a fact as a flat one (.tag), and a bar's
- *  track (.track).
+ *  .go, .hold, .stop or .mind), a fact as a flat one (.tag), a bar's
+ *  track (.track), a headline figure (.figure), what a bar's colours stand
+ *  for (.legend), a link to the rest on the site (.more), and what is being
+ *  read or when it was (.status and .steps, both progress()'s).
  */
 const Dock = (() => {
   const SITE = 'https://we.hawtre.net/';
@@ -84,11 +86,10 @@ const Dock = (() => {
     .head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--page); box-shadow: 0 1px 0 var(--edge); z-index: 1; }
     .head h2 { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; margin: 0; font-size: 1rem; white-space: nowrap; ${GameLook.titleFont} }
     .head h2 span { overflow: hidden; text-overflow: ellipsis; }
-    .head .key { cursor: pointer; }
     .full { padding: 3px 8px; font-size: .75rem; white-space: nowrap; }
     .icon { width: 26px; height: 26px; display: grid; place-items: center; padding: 0; }
-    .note { padding: 6px 12px; font-size: .8rem; line-height: 1.35; box-shadow: 0 1px 0 var(--edge); }
-    .note a { color: inherit; text-decoration: underline; }
+    .drawer > .note { padding: 6px 12px; font-size: .8rem; color: var(--text); box-shadow: 0 1px 0 var(--edge); }
+    .note a { text-decoration: underline; }
     .body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 8px; }
     .view { display: flex; flex-direction: column; gap: 8px; }
     .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 12px; background: var(--page); box-shadow: 0 -1px 0 var(--edge);
@@ -108,9 +109,9 @@ const Dock = (() => {
         border:1px solid var(--line); border-radius:8px; box-shadow:0 6px 16px #0009; }
       .foot button { flex:none; text-align:left; font-size:.875rem; min-height:40px; }
       .foot button[aria-pressed=true]::after { content:'✓'; float:right; color:var(--go); }
-      .foot span { margin:2px 8px; color:var(--muted); }
+      .foot span { margin:2px 8px; }
     }
-    .note { margin: 0; padding: 4px; font-size: .75rem; color: var(--muted); }
+    .note { margin: 0; padding: 4px; font-size: .75rem; line-height: 1.35; color: var(--muted); }
     .warn { color: var(--warn); }
     .sec { padding: 10px 12px; background: var(--page); border-radius: 6px; box-shadow: 0 0 0 1px var(--edge); }
     .sec-head { display: flex; align-items: center; gap: 8px; }
@@ -126,6 +127,20 @@ const Dock = (() => {
     .tag.up { ${GameLook.badge('green')} }
     .tag.down { ${GameLook.badge('red')} }
     .tag.warn { ${GameLook.badge('amber')} }
+    .status { display: flex; align-items: center; gap: 8px; min-height: 22px; padding: 0 4px; font-size: .75rem; color: var(--muted); }
+    .status button { margin-left: auto; padding: 0 8px; }
+    .steps { display: flex; gap: 3px; padding: 0 4px; }
+    .steps i { flex: 1; height: 6px; border-radius: 99px; background: rgb(0 0 0 / .5); overflow: hidden; }
+    .steps i.done { background: ${GameLook.bar('green')}; }
+    .steps i.on b { display: block; width: 45%; height: 100%; border-radius: 99px; background: ${GameLook.bar('green')}; animation: slide 1s ease-in-out infinite alternate; }
+    @keyframes slide { from { transform: translateX(0); } to { transform: translateX(122%); } }
+    @media (prefers-reduced-motion: reduce) { .steps i.on b { animation: none; width: 100%; opacity: .5; } }
+    .figure { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; color: var(--muted); }
+    .figure b { font-size: 1.5rem; line-height: 1.1; color: var(--text); font-variant-numeric: tabular-nums; ${GameLook.titleFont} ${GameLook.stroke} }
+    .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: .75rem; color: var(--muted); }
+    .legend > * { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+    .more { display: block; padding-top: 6px; border-top: 1px solid var(--line); font-size: .75rem; color: var(--muted); }
+    .more:hover { color: var(--text); }
     .track { display: flex; height: 8px; border-radius: 99px; background: rgb(0 0 0 / .5); overflow: hidden; }
   `;
   const FLAG = `<svg class="flag" viewBox="0 0 3 2" aria-hidden="true"><rect width="1" height="2" fill="#009A49"/><rect x="1" width="1" height="2" fill="#fff"/><rect x="2" width="1" height="2" fill="#FF7900"/></svg>`;
@@ -182,7 +197,7 @@ const Dock = (() => {
     // The game draws its page after the script has started: look for a free place once it has.
     setTimeout(settle, 1500);
     setTimeout(settle, 5000);
-    if (Bridge.get('open', false)) open(Bridge.get('view', null) || views.keys().next().value);
+    if (Bridge.get('open', false)) open(Bridge.get('view', null));
   }
 
   /** Puts the dock back if the game's page dropped it. */
@@ -192,7 +207,7 @@ const Dock = (() => {
 
   /** A line at the top of the drawer, over every view: markup of the script's own, or null for none. The tab carries a dot while there is one. */
   function note(html) {
-    const el = $?.('.note');
+    const el = $?.('.drawer > .note');
     if (!el || el.dataset.html === (html || '')) return;
     el.dataset.html = html || '';
     el.innerHTML = html || '';
@@ -356,6 +371,7 @@ const Dock = (() => {
     else button.focus({ preventScroll: true });
   }
 
+  /** Opens the drawer on a view, the first when `name` is none of them. */
   function open(name) {
     flyout(false);
     const view = views.get(name) || views.values().next().value;
@@ -381,9 +397,9 @@ const Dock = (() => {
     view.shown?.();
   }
 
-  /** Opens the drawer on the view the page calls for, else the one last shown. */
+  /** Opens the drawer on the view the page calls for, else the one last shown, else the first. */
   function show() {
-    open(routed || current || views.keys().next().value);
+    open(routed || current);
   }
 
   function close() {
@@ -401,6 +417,25 @@ const Dock = (() => {
     routed = views.has(name) ? name : null;
     label();
     if (routed && !$('.drawer').hidden && current !== routed) open(routed);
+  }
+
+  /** The time of day, as the views write it. */
+
+  /**
+   * The top of a view that reads and works something out: what is being
+   * done with a bar of its stages, else what went wrong, else when it was
+   * read, beside the button that reads again. `stages` are the stages in
+   * order, each [name, words]; `busy` the one under way ({ stage (its name),
+   * note }) or null; `again` the button's title; `empty` whether the view
+   * has nothing else to show.
+   */
+  function progress({ stages, busy, error, readAt, again, empty }) {
+    const at = busy ? stages.findIndex(([name]) => name === busy.stage) : -1, doing = stages[at]?.[1];
+    const status = busy ? `${doing}${busy.note ? ` · ${escapeHtml(busy.note)}` : ''}…` : error ? `<span class="warn">${escapeHtml(error)}</span>` : `Read at ${Figures.time(readAt)}`;
+    return `<div class="status"><span role="status">${status}</span>
+        <button type="button" class="key" data-refresh ${busy ? 'disabled' : ''} title="${again}">${error && empty ? 'Try again' : '↻'}</button></div>
+      ${busy ? `<div class="steps" role="progressbar" aria-valuemin="0" aria-valuemax="${stages.length}" aria-valuenow="${at}" aria-valuetext="${doing}">${
+        stages.map((_, i) => i === at ? '<i class="on"><b></b></i>' : `<i${i < at ? ' class="done"' : ''}></i>`).join('')}</div>` : ''}`;
   }
 
   /** Adds a view. Call before mount(). */
@@ -422,7 +457,7 @@ const Dock = (() => {
   }
 
   /** Whether an element is the dock itself: what the page finds at a point the tab or the open drawer lies over. */
-  function holds(el) { return !!host && el === host; }
+  function holds(el) { return el === host; }
 
-  return { add, mount, keep, note, route, open, show, close, over, covers, holds, site: SITE };
+  return { add, mount, keep, note, route, open, close, over, covers, holds, progress, site: SITE };
 })();

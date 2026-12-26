@@ -9,25 +9,20 @@
 <script>
 (function () {
   var d = document.documentElement;
-  var mq = window.matchMedia ? matchMedia('(prefers-color-scheme: light)') : null;
+  var mq = matchMedia('(prefers-color-scheme: light)');
   var pref = null;
   try { pref = localStorage.getItem('we-theme'); } catch (e) {}
   if (pref !== 'light' && pref !== 'dark') pref = 'auto';
   function apply() {
-    d.dataset.theme = pref === 'auto' ? (mq && mq.matches ? 'light' : 'dark') : pref;
+    d.dataset.theme = pref === 'auto' ? (mq.matches ? 'light' : 'dark') : pref;
     var btns = document.querySelectorAll('#theme-switch [data-theme-pref]');
     for (var i = 0; i < btns.length; i++) btns[i].setAttribute('aria-pressed', String(btns[i].getAttribute('data-theme-pref') === pref));
   }
   apply();
-  if (mq) {
-    var onOsChange = function () { if (pref === 'auto') apply(); };
-    if (mq.addEventListener) mq.addEventListener('change', onOsChange); else if (mq.addListener) mq.addListener(onOsChange);
-  }
+  mq.addEventListener('change', function () { if (pref === 'auto') apply(); });
   document.addEventListener('DOMContentLoaded', function () {
-    var box = document.getElementById('theme-switch');
-    if (!box) return;
     apply();
-    box.addEventListener('click', function (e) {
+    document.getElementById('theme-switch').addEventListener('click', function (e) {
       var btn = e.target.closest('[data-theme-pref]');
       if (!btn) return;
       pref = btn.getAttribute('data-theme-pref');
@@ -68,9 +63,6 @@
 
 <main>
   <!-- --- Home view: the Tools tab --- -->
-  <!-- This is the former "staging" shell, now the Tools tab's
-       landing. The title block is gone so it opens straight on the
-       username bar, like a home page. Powered by StagingTool. -->
   <section class="view" data-view="home">
     <div class="stg">
       <!-- Username bar lives in normal flow so it scrolls away; only the
@@ -99,7 +91,7 @@
         <div class="stg-main">
           <div class="stg-empty home" id="stg-empty">
             <div class="community-note">
-              Enter your War Era username above and hit <strong>Load</strong> for personal tools. Military Units, Battle Intel and the Donation Draw open without one: with no name, Military Units and the Donation Draw show Ireland's.
+              Enter your War Era username above and hit <strong>Load</strong> for personal tools. Military Units, Battle Intel, the Loot Advisor and the Donation Draw open without one: with no name, Military Units and the Donation Draw show Ireland's.
             </div>
             <a class="tool-card ingame-card" href="extension/">
               <div class="tool-card-icon">🧩</div>
@@ -171,7 +163,7 @@
         <span>End</span>
         <input id="dd-end" type="datetime-local" step="1" required />
       </label>
-      <label class="dd-minimum-field">
+      <label>
         <span>Minimum aggregate donation</span>
         <span class="dd-money-input"><b>₿</b><input id="dd-minimum" type="number" min="1" step="0.01" value="1" required /></span>
       </label>
@@ -179,26 +171,7 @@
       <div id="dd-timezone" class="dd-timezone"></div>
     </form>
 
-    <div id="dd-steps" class="steps hidden">
-      <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div><div class="step-body"><div class="step-title">Finding the player's country</div><div class="step-sub"></div></div><div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div><div class="step-body"><div class="step-title">Reading cached donations</div><div class="step-sub"></div></div><div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="3">
-        <div class="step-icon"></div><div class="step-body"><div class="step-title">Fetching latest donation pages</div><div class="step-sub"></div></div><div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="4">
-        <div class="step-icon"></div><div class="step-body"><div class="step-title">Resolving donor profiles and citizenship</div><div class="step-sub"></div></div><div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="5">
-        <div class="step-icon"></div><div class="step-body"><div class="step-title">Aggregating donations and applying eligibility</div><div class="step-sub"></div></div><div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="6">
-        <div class="step-icon"></div><div class="step-body"><div class="step-title">Rendering the draw pool</div><div class="step-sub"></div></div><div class="step-count"></div>
-      </div>
-    </div>
+    <div id="dd-steps" class="steps hidden"></div>
 
     <div id="dd-status" class="status hidden" role="status"></div>
     <div id="dd-warning" class="dd-warning hidden" role="alert"></div>
@@ -420,40 +393,7 @@
       </div>
     </div>
 
-    <div id="mu-steps" class="steps hidden">
-      <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Finding the player's country</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Fetching military units</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="3">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Loading member profiles</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="4">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Loading the unit league</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-    </div>
+    <div id="mu-steps" class="steps hidden"></div>
     <div id="mu-status" class="status hidden"></div>
     <div id="mu-grid" class="mu-grid"></div>
     <details class="howto">
@@ -487,42 +427,8 @@
 
   <!-- ─── Migration Advisor view ────────────────────────────────── -->
   <section class="view" data-view="advisor">
-    <div class="stg-idbar">
-      <div class="stg-idbar-row">
-        <input id="adv-username" type="text" placeholder="Your War Era username" autocomplete="off" spellcheck="false" />
-        <button id="adv-go" class="btn-primary">Load</button>
-      </div>
-      <div class="stg-recent hidden" id="adv-recent"></div>
-    </div>
-
-    <div id="adv-steps" class="steps hidden">
-      <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Finding user</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Loading user's companies</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="3">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Loading regions and taxes</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-    </div>
+    <div id="adv-steps" class="steps hidden"></div>
     <div id="adv-status" class="status hidden"></div>
-    <div id="adv-hint" class="hint">Enter your War Era username above to begin.</div>
     <div id="adv-grid" class="adv-grid"></div>
     <details class="howto hidden" id="adv-howto">
       <summary>How this works</summary>
@@ -532,7 +438,7 @@
           <li><strong>Core region:</strong> one of the regions your country started with, even while another country holds it. A region your country took from another isn't core for you: Northern Ireland started out as a UK region, so it isn't core for Ireland even though Ireland holds it.</li>
           <li><strong>Employee tax</strong> is charged on your employees' wages and paid to the country that controls the region. A company abroad funds that country, not your own. It costs employees happiness: the tax rate squared, divided by 60 (17% costs 4.82), and each happiness point is worth 1% of their output.</li>
           <li><strong>Employee output from location</strong> is the core bonus minus the happiness the employee tax costs. Both only affect employee output, not automated engines or your own work.</li>
-          <li><strong>The percentage a move gains</strong> is the change in your employees' output once all their other bonuses (Management, manager, tool, happiness…) are counted: 2 more points on a +60% total is about +1.25%. For a company with no employees it uses your Management, its manager and its location. Automated engines and your own work don't change.</li>
+          <li><strong>The percentage a move gains</strong> is the change in your employees' output once all their other bonuses (Management, manager, tool, happiness…) are counted: 8 more points on a +60% total is +5%. For a company with no employees it uses your Management, its manager and its location. Automated engines and your own work don't change.</li>
           <li><strong>Tax sent abroad</strong> is the company's wages over the last 7 days (<code>work.getStatsByCompany</code>) times the employee tax rate, counting only what doesn't reach your own country. In a conquered region 10% of the employee tax goes to the country the region started in and the rest to the country that holds it, so a region your country took from another sends that country 10%. It's an estimate.</li>
           <li><strong>Moving</strong> costs 5 concrete. Companies that still have the one-off v0.27 free move show a "Free move" badge. Only core regions your country holds are suggested, since a core region another country has taken pays its employee tax to that country.</li>
         </ul>
@@ -542,33 +448,8 @@
 
   <!-- ─── Top products view ──────────────────────────────────── -->
   <section class="view" data-view="products">
-    <div class="stg-idbar">
-      <div class="stg-idbar-row">
-        <input id="pp-username" type="text" placeholder="Your War Era username" autocomplete="off" spellcheck="false" />
-        <button id="pp-go" class="btn-primary">Load</button>
-      </div>
-      <div class="stg-recent hidden" id="pp-recent"></div>
-    </div>
-
-    <div id="pp-steps" class="steps hidden">
-      <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div>
-        <div class="step-body"><div class="step-title">Finding user</div><div class="step-sub"></div></div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div>
-        <div class="step-body"><div class="step-title">Loading companies and output</div><div class="step-sub"></div></div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="3">
-        <div class="step-icon"></div>
-        <div class="step-body"><div class="step-title">Pricing from recent trades</div><div class="step-sub"></div></div>
-        <div class="step-count"></div>
-      </div>
-    </div>
+    <div id="pp-steps" class="steps hidden"></div>
     <div id="pp-status" class="status hidden"></div>
-    <div id="pp-hint" class="hint">Enter your War Era username above to begin.</div>
 
     <div class="dp-card hidden" id="pp-income-card">
       <h3 id="pp-income-head">Projected income</h3>
@@ -589,7 +470,7 @@
       <div class="dp-table-wrap"><table class="dp-table" id="pp-companies"></table></div>
     </div>
 
-    <!-- Phone layout: shown instead of the three cards above below 720px. -->
+    <!-- Phone layout: shown instead of the cards above below 720px. -->
     <div class="hidden" id="pp-mobile"></div>
 
   </section>
@@ -603,42 +484,8 @@
       <p>Employee Training is still in development. Check close calls in the game before acting on them.</p>
     </details>
 
-    <div class="stg-idbar">
-      <div class="stg-idbar-row">
-        <input id="tr-username" type="text" placeholder="Your War Era username" aria-label="Your War Era username" autocomplete="off" spellcheck="false" />
-        <button id="tr-load" class="btn-primary">Load</button>
-      </div>
-      <div class="stg-recent hidden" id="tr-recent"></div>
-    </div>
-    <div id="tr-steps" class="steps hidden" role="status" aria-live="polite">
-      <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div>
-        <div class="step-body"><div class="step-title">Finding user</div><div class="step-sub"></div></div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div>
-        <div class="step-body"><div class="step-title">Loading companies</div><div class="step-sub"></div></div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="3">
-        <div class="step-icon"></div>
-        <div class="step-body"><div class="step-title">Loading employees</div><div class="step-sub"></div></div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="4">
-        <div class="step-icon"></div>
-        <div class="step-body"><div class="step-title">Calculating total profit</div><div class="step-sub"></div></div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="5">
-        <div class="step-icon"></div>
-        <div class="step-body"><div class="step-title">Preparing overview</div><div class="step-sub"></div></div>
-        <div class="step-count"></div>
-      </div>
-    </div>
+    <div id="tr-steps" class="steps hidden" role="status" aria-live="polite"></div>
     <div id="tr-status" class="status hidden"></div>
-    <div id="tr-hint" class="hint">Enter your War Era username above to load your employees and companies.</div>
 
     <div class="tr-shell hidden" id="tr-shell">
     <div class="tr-pane" id="tr-pane-overview" data-pane="overview">
@@ -646,8 +493,8 @@
     </div>
     <dialog id="tr-inspector" aria-labelledby="tr-inspector-title">
       <header><h2 id="tr-inspector-title"></h2><button type="button" data-dismiss aria-label="Close details" autofocus>Close ×</button></header>
-    <div class="tr-pane" id="tr-pane-employees" data-pane="employees" hidden>
-      <span class="section-help tr-section-help"><button type="button" class="section-help-trigger" aria-expanded="false" aria-label="What the numbers mean"><span aria-hidden="true">ⓘ</span></button><span class="section-help-content" role="tooltip" hidden><p><strong>Profit/day</strong> is 24 hours of output at current product margins, minus wages. Prices use recent market trades. The buyer pays market tax on top of the price, so a sale keeps its full price. The game uses a slower price average, so its profit figures can differ.</p><p> Stats show hired and trained points, then the change from traits (Production from traits costs no extra wages). <strong>Next training</strong> is the average best card of their next hand, in PP over their working life. Happiness changes output by 1% a point away from 50, and below 30 an employee may quit.</p></span></span>
+    <div class="tr-pane" data-pane="employees" hidden>
+      <span id="tr-emp-help"></span>
       <div id="tr-roster"></div>
     </div>
     <div class="tr-work" id="tr-work" hidden>
@@ -658,21 +505,21 @@
     <div class="tr-pane" id="tr-pane-train" data-pane="train" hidden>
       <div id="tr-calc-body" aria-live="polite"></div>
     </div>
-    <div class="tr-pane" id="tr-pane-keep" data-pane="keep" hidden>
+    <div class="tr-pane" data-pane="keep" hidden>
       <div id="tr-fire-body"></div>
     </div>
     </div>
     </div>
-    <div class="tr-pane" id="tr-pane-hire" data-pane="hire" hidden>
+    <div class="tr-pane" data-pane="hire" hidden>
       <div id="tr-recruit-body"></div>
     </div>
     <div class="tr-pane" id="tr-pane-assignments" data-pane="assignments" hidden>
       <div id="tr-assignments-body" data-worker="js/employee-planner-worker.js?v=20261112b"></div>
     </div>
-    <div class="tr-pane" id="tr-pane-products" data-pane="products" hidden>
+    <div class="tr-pane" data-pane="products" hidden>
       <div id="tr-products-body"></div>
     </div>
-    <div class="tr-pane" id="tr-pane-managers" data-pane="managers" hidden>
+    <div class="tr-pane" data-pane="managers" hidden>
       <div id="tr-managers-body"></div>
     </div>
     </dialog>
@@ -684,14 +531,6 @@
        the chest, pants and boots slots buy nothing once they land above
        the bottom of a rounding band. This tool finds that bottom. -->
   <section class="view" data-view="softcap">
-    <div class="stg-idbar">
-      <div class="stg-idbar-row">
-        <input id="sc-username" type="text" placeholder="Your War Era username" autocomplete="off" spellcheck="false" />
-        <button id="sc-go" class="btn-primary">Load</button>
-      </div>
-      <div class="stg-recent hidden" id="sc-recent"></div>
-    </div>
-
     <details class="howto sc-howto">
       <summary>How to use</summary>
       <div class="howto-body">
@@ -707,49 +546,15 @@
           <li>Expand <strong>All armor bands</strong> or <strong>All dodge bands</strong> to see the minimum total
               and gear points needed for each percentage.</li>
           <li>Use the suggested rolls and estimated cost as a shopping guide. Prices come from recent completed sales,
-              not current listings; rolls without sales are marked <em>estimated</em>. If prices are unavailable,
+              not current listings; rolls with too few sales of their own are priced on the nearest ones and marked <em>estimated</em>. If prices are unavailable,
               recommendations use rarity instead.</li>
         </ul>
         <div class="sc-credit">💡 Tool idea by <strong>Commodore_BigDag</strong>.</div>
       </div>
     </details>
 
-    <div id="sc-steps" class="steps hidden">
-      <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Finding user</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Loading game config</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="3">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Reading gear stats</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="4">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Pricing gear</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-    </div>
+    <div id="sc-steps" class="steps hidden"></div>
     <div id="sc-status" class="status hidden"></div>
-    <div id="sc-hint" class="hint">Enter your War Era username above to begin.</div>
     <div id="sc-out" class="sc-out"></div>
     <details class="howto hidden" id="sc-howto">
       <summary>How this works</summary>
@@ -762,9 +567,8 @@
           <li><strong>Armor is split over two slots.</strong> The tool tells you the combined chest + pants total you need and works out the cheapest chest/pants pair that reaches it — you're free to split it differently between the two.</li>
           <li><strong>The numbers are checked against the game.</strong> The API returns its own <code>totalAfterSoftCap</code> for each stat; the tool recomputes it locally and warns you if the two ever disagree, rather than trusting a formula that has gone stale.</li>
           <li><strong>One caveat.</strong> The rounded percentage is the only value the game's API exposes and the only one its client uses, but combat itself is resolved on the server. If the server rolled against an unrounded value, the bottom of a band would be a hair worse than the top. Nothing observable suggests it does.</li>
-          <li><strong>"Cheapest" means cheapest in coins,</strong> priced from the market. The game doesn't let tools read the gear offers, so there are no asking prices to go on — but every completed sale records both the price and the item's rolled stat, so the tool reads the last 100 sales of each of the 18 chest/pants/boots tiers and builds a price for every individual roll. It then finds the loadout that reaches your target for the least money, which may mean leaving a slot empty.</li>
+          <li><strong>"Cheapest" means cheapest in coins,</strong> priced from the market. The game doesn't let tools read the gear offers, so there are no asking prices to go on — but every completed sale records both the price and the item's rolled stat, so the tool reads the last 100 sales of each of the 18 chest/pants/boots tiers (a few hours of trading for most gear, about a day for mythic) and works out a price for every individual roll, as the Loot Advisor does: the median of its sales over the last day (or the newest 50, when fewer sold). A roll with fewer than three takes the nearest sales instead, marked <em>estimated</em>, and a better roll is never priced below a worse one. Tiers with few sales are noisier. It then finds the loadout that reaches your target for the least money, which may mean leaving a slot empty.</li>
           <li><strong>Why the roll matters more than the rarity.</strong> Price climbs steeply <em>inside</em> a rarity: an epic chest rolled at 25 goes for around a third less than the same item rolled at 30. Ranking by rarity alone missed that and could recommend a loadout costing up to 27% more than necessary. A mid-roll epic plus an uncommon routinely beats a max-roll epic plus a common.</li>
-          <li><strong>These are sale prices, not asking prices.</strong> Tools can't read the gear offers, so the tool quotes the median of what people actually paid in each tier's last 100 sales: a few hours of trading for most gear, about a day for mythic. Thin tiers are noisier, and a roll with no recent sales is interpolated from its neighbours and labelled <em>estimated</em>. If market data can't be loaded the tool falls back to ranking by rarity and says so.</li>
         </ul>
       </div>
     </details>
@@ -778,82 +582,8 @@
       <p>The Fighting Build Optimiser is still in development. Check close calls in the game before acting on them.</p>
     </details>
 
-    <div class="stg-idbar">
-      <div class="stg-idbar-row">
-        <input id="fb-username" type="text" placeholder="Your War Era username" autocomplete="off" spellcheck="false" />
-        <button id="fb-go" class="btn-primary">Load</button>
-      </div>
-      <div class="stg-recent hidden" id="fb-recent"></div>
-    </div>
-
-    <div id="fb-steps" class="steps hidden">
-      <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Finding user</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Loading profile and game config</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="3">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Loading companies, employees and managers</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="4">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Pricing products, consumables and equipment</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="5">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Planning your companies</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-    </div>
-    <div id="fb-restore-steps" class="steps hidden">
-      <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Reading your saved search</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Restoring each search</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="3">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Combining the results</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-    </div>
+    <div id="fb-steps" class="steps hidden"></div>
+    <div id="fb-restore-steps" class="steps hidden"></div>
     <div id="fb-replay" class="fb-replay hidden" role="status"></div>
     <div id="fb-status" class="status hidden"></div>
     <div id="fb-hint" class="hint">Enter your War Era username above to begin, or
@@ -863,14 +593,6 @@
 
     <!-- ─── SP advisor view ────────────────────────── -->
 <section class="view" data-view="sp-advisor">
-    <div class="stg-idbar">
-      <div class="stg-idbar-row">
-        <input id="spa-username" type="text" placeholder="Your War Era username" autocomplete="off" spellcheck="false" />
-        <button id="spa-go" class="btn-primary">Load</button>
-      </div>
-      <div class="stg-recent hidden" id="spa-recent"></div>
-    </div>
-
     <details class="howto">
       <summary>How to use</summary>
       <div class="howto-body">
@@ -886,35 +608,9 @@
       </div>
     </details>
 
-    <div id="spa-steps" class="steps hidden">
-      <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Finding player</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Valuing your companies</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="3">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Planning your companies</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-    </div>
+    <div id="spa-steps" class="steps hidden"></div>
     <div id="spa-status" class="status hidden"></div>
-    <div id="spa-hint" class="hint">Enter your War Era username above to begin.</div>
-    <div id="spa-out" class="spa-out"></div>
+    <div id="spa-out"></div>
   </section>
 
   <section class="view" data-view="loot">
@@ -922,24 +618,7 @@
       🧪 <strong>Work in progress.</strong> This tool is experimental and still being built. Expect rough edges, and check close calls against the game before you act on them.
     </div>
 
-    <div id="loot-steps" class="steps hidden">
-      <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Reading scrap, steel and case prices</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Reading recent gear sales</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-    </div>
+    <div id="loot-steps" class="steps hidden"></div>
     <div id="loot-status" class="status hidden"></div>
     <div id="loot-out" class="loot-out"></div>
   </section>
@@ -949,92 +628,16 @@
       🧪 <strong>Work in progress.</strong> This tool is experimental and still being built. Expect rough edges, and check close calls against the game before you act on them.
     </div>
 
-    <div id="bl-steps" class="steps hidden">
-      <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Looking up player</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Reading the battles</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="3">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Reading the damage rankings</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="4">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Pricing the loot</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-    </div>
+    <div id="bl-steps" class="steps hidden"></div>
     <div id="bl-status" class="status hidden"></div>
-    <div id="bl-hint" class="hint hidden">Enter your War Era username above to begin.</div>
-    <div id="bl-out" class="bl-out"></div>
+    <div id="bl-out"></div>
   </section>
 
   <!-- ─── Managers view ────────────────────────── -->
   <section class="view" data-view="clockin">
-    <div class="stg-idbar">
-      <div class="stg-idbar-row">
-        <input id="clockin-username" type="text" placeholder="Your War Era username" autocomplete="off" spellcheck="false" />
-        <button id="clockin-go" class="btn-primary">Load</button>
-      </div>
-      <div class="stg-recent hidden" id="clockin-recent"></div>
-    </div>
-
-    <div id="clockin-steps" class="steps hidden">
-      <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Resolve username</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Load companies &amp; managers</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="3">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Resolve manager profiles</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="4">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Check activity &amp; payroll</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-    </div>
+    <div id="clockin-steps" class="steps hidden"></div>
 
     <div id="clockin-status" class="status hidden"></div>
-    <div id="clockin-hint" class="hint">Enter your War Era username above to begin.</div>
 
     <div id="clockin-plan" hidden>
       <div id="clockin-totals"></div>
@@ -1073,33 +676,7 @@
 
   <!-- ─── Wealth Tracker view (powered by WealthMonitorTool) ────────── -->
   <section class="view" data-view="wealth">
-    <!-- Look up a player — same input bar + recent chips as the rest of the tools -->
-    <div class="stg-idbar">
-      <div class="stg-idbar-row">
-        <input type="text" id="wm-username" placeholder="Your War Era username" autocomplete="off" spellcheck="false" />
-        <button id="wm-submit" class="btn-primary">Load</button>
-      </div>
-      <div class="stg-recent hidden" id="wm-recent"></div>
-    </div>
-
-    <div id="wm-steps" class="steps hidden">
-      <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Find player</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-      <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div>
-        <div class="step-body">
-          <div class="step-title">Load wealth &amp; history</div>
-          <div class="step-sub"></div>
-        </div>
-        <div class="step-count"></div>
-      </div>
-    </div>
+    <div id="wm-steps" class="steps hidden"></div>
 
     <div id="wm-status" class="wm-inline-status hidden"></div>
 
@@ -1123,19 +700,19 @@
         <div class="wm-control">
           <label>Range</label>
           <div class="wm-seg" id="wm-range-seg">
-            <button data-range="day" title="Latest daily snapshot to now" class="active">1D</button>
-            <button data-range="week" title="Last week">1W</button>
-            <button data-range="month" title="Last month">1M</button>
-            <button data-range="3months" title="Last 3 months">3M</button>
-            <button data-range="all" title="All time">All</button>
+            <button data-val="day" title="Latest daily snapshot to now" class="active">1D</button>
+            <button data-val="week" title="Last week">1W</button>
+            <button data-val="month" title="Last month">1M</button>
+            <button data-val="3months" title="Last 3 months">3M</button>
+            <button data-val="all" title="All time">All</button>
           </div>
         </div>
         <div class="wm-control">
           <label>Bucket</label>
           <div class="wm-seg" id="wm-bucket-seg">
-            <button data-bucket="day" class="active">Day</button>
-            <button data-bucket="week">Week</button>
-            <button data-bucket="month">Month</button>
+            <button data-val="day" class="active">Day</button>
+            <button data-val="week">Week</button>
+            <button data-val="month">Month</button>
           </div>
         </div>
       </div>
@@ -1154,8 +731,8 @@
               Action into a per-player history file. A player's history starts on the first snapshot
               that includes them, so a newly joined country's citizens show "no history yet" until
               the next daily run. The chart buckets those daily snapshots by day, week or month in your browser; the
-              live value is plotted as the final point. Periods with no snapshots show as
-              <strong>real gaps</strong> in the line.</li>
+              live value is plotted as the final point. A day without a snapshot keeps its width, and the line
+              runs straight across it.</li>
           <li>Only <strong>citizens of The Emerald Accord's member countries</strong> can be looked up. Append <code>?bypass=1</code> to the
               URL to lift that gate for admin or debugging.</li>
         </ul>
@@ -1250,11 +827,11 @@
               <button type="button" class="tp-quiet" id="tp-cancel" hidden>Cancel</button>
             </div>
           </form>
-          <label class="tp-opt" id="tp-opt"><input type="checkbox" id="tp-listed"><span>Show my name on this list. Leave it off and you're counted without being named.</span></label>
+          <label class="tp-opt"><input type="checkbox" id="tp-listed"><span>Show my name on this list. Leave it off and you're counted without being named.</span></label>
           <p class="tp-hint" id="tp-hint">No token yet? In War Era open <b>Settings</b>, then <b>API Tokens</b>, then <b>Create API Token</b>, and give it a <b>Token Name</b> you'll recognise. Copy the token straight away: the game shows it only once. <a href="https://app.warera.io/user/settings" target="_blank" rel="noopener">Open War Era settings</a></p>
         </li>
       </ul>
-      <div class="tp-result" id="tp-result"></div>
+      <div id="tp-result"></div>
 
       <div class="tp-facts">
         <div><h3>What your token is used for</h3><p>The tools' requests for game data, such as prices, regions, companies and players, each go out on one of the pool's tokens, picked at random. They count against your token's limit in War Era, so create one just for these tools.</p></div>
@@ -1276,66 +853,74 @@
   </details>
 </footer>
 
-<script src="js/footer-credits.js?v=20261106"></script>
-
-<!-- Load order matters: shared first, tools next, router last. -->
+<!-- Load order matters: shared first, the router last. -->
+<script src="js/figures.js?v=20261226"></script>
 <script src="js/shared.js?v=20261108"></script>
-<script src="js/skill-rules.js?v=20261119"></script>
-<script src="js/economy-core.js?v=20261119"></script>
+<script src="js/footer-credits.js?v=20261106"></script>
 <script src="js/section-help.js?v=20261030"></script>
-<script src="js/mu.js?v=20261030"></script>
-<script src="js/manager-core.js?v=20261108"></script>
-<script src="js/advisor.js?v=20261116"></script>
-<script src="js/clockin.js?v=20261108"></script>
-<script src="js/wealth.js?v=20261108"></script>
-<script src="js/product-picker.js?v=20261108d"></script>
-<script src="js/wasm/employee_model.js?v=20261116"></script>
-<script src="js/employee-model.js?v=20261116"></script>
-<script src="js/employee-traits.js?v=20261107"></script>
-<script src="js/employee-core.js?v=20261112"></script>
-<script src="js/employee-planner.js?v=20261112d"></script>
-<script src="js/employee-career.js?v=20261108"></script>
-<script src="js/employee-kept-plan.js?v=20261221a"></script>
-<script src="js/employee-assignments.js?v=20261213a"></script>
-<script src="js/economy-inputs.js?v=20261124"></script>
-<script src="js/economy-snapshot.js?v=20261124"></script>
-<script src="js/economy-plans.js?v=20261222"></script>
-<script src="js/employee-team.js?v=20261123"></script>
-<script src="js/employee-summary.js?v=20261123"></script>
-<script src="js/employee-summary-card.js?v=20261123"></script>
-<script src="js/employee-products.js?v=20261108"></script>
-<script src="js/employee-trait-icons.js?v=20261103a"></script>
-<script src="js/employee-plan-view.js?v=20261213a"></script>
-<script src="js/employee-hand-view.js?v=20261221"></script>
-<script src="js/employee-hand-careers.js?v=20261221"></script>
-<script src="js/employee-live-sync.js?v=20261221"></script>
-<script src="js/employee-priorities.js?v=20261221"></script>
-<script src="js/employee-hire-form.js?v=20261221"></script>
-<script src="js/employee-training.js?v=20261213a"></script>
-<script src="js/dashboard.js?v=20261113a"></script>
-<script src="js/donation-draw.js?v=20261108"></script>
-<script src="js/battle-orders.js?v=20261108"></script>
-<script src="js/roster.js?v=20261113"></script>
-<script src="js/sp-advisor-core.js?v=20261112"></script>
-<script src="js/fighting-core.js?v=20261112"></script>
-<script src="js/fighting-inputs.js?v=20261124"></script>
-<script src="js/fighting-snapshot.js?v=20261124"></script>
-<script src="js/fighting-search.js?v=20261112"></script>
-<script src="js/fighting-store.js?v=20261112"></script>
-<script src="js/fighting-compare.js?v=20261112"></script>
-<script src="js/fighting-progress.js?v=20261021-compat"></script>
-<script src="js/fighting-replay.js?v=20261112"></script>
-<script src="js/fighting-build.js?v=20261112"></script>
-<script src="js/sp-advisor.js?v=20261103"></script>
-<script src="js/loot-core.js?v=20261121"></script>
-<script src="js/loot-market.js?v=20261122"></script>
-<script src="js/loot.js?v=20261121"></script>
-<script src="js/battle-loot-core.js?v=20261122"></script>
-<script src="js/battle-loot.js?v=20261122"></script>
-<script src="js/token-pool-core.js?v=20261120"></script>
-<script src="js/token-pool.js?v=20261120"></script>
-<script src="js/softcap.js?v=20261108"></script>
 <script src="js/toolkit.js?v=20261113h"></script>
-<script src="js/router.js?v=20261113b"></script>
+
+<!-- The tools' scripts, which the router loads in this order: first the ones
+     the open view needs (data-views names the views that use each), then the
+     rest. A script goes below the scripts it uses, and lists no view that
+     theirs lack: the deploy stops otherwise. -->
+<script type="text/plain" data-views="mu dashboard" src="js/mu.js?v=20261030"></script>
+<script type="text/plain" data-views="wealth" src="js/wealth.js?v=20261108"></script>
+<script type="text/plain" data-views="roster" src="js/roster.js?v=20261113"></script>
+<script type="text/plain" data-views="loot battle-loot softcap" src="js/loot-core.js?v=20261121"></script>
+<script type="text/plain" data-views="loot" src="js/loot-market.js?v=20261122"></script>
+<script type="text/plain" data-views="loot" src="js/loot.js?v=20261121"></script>
+<script type="text/plain" data-views="battle-loot" src="js/battle-loot-core.js?v=20261122"></script>
+<script type="text/plain" data-views="battle-loot" src="js/battle-loot.js?v=20261122"></script>
+<script type="text/plain" data-views="lend-token" src="js/token-pool-core.js?v=20261120"></script>
+<script type="text/plain" data-views="lend-token" src="js/token-pool.js?v=20261120"></script>
+<script type="text/plain" data-views="donation-draw" src="js/donation-draw.js?v=20261108"></script>
+<script type="text/plain" data-views="softcap clockin products training fighting-build dashboard sp-advisor" src="js/skill-rules.js?v=20261119"></script>
+<script type="text/plain" data-views="softcap" src="js/softcap.js?v=20261108"></script>
+<script type="text/plain" data-views="advisor clockin products training fighting-build dashboard sp-advisor" src="js/economy-core.js?v=20261119"></script>
+<script type="text/plain" data-views="clockin products training fighting-build dashboard sp-advisor" src="js/manager-core.js?v=20261108"></script>
+<script type="text/plain" data-views="advisor clockin products training fighting-build dashboard sp-advisor" src="js/wasm/employee_model.js?v=20261116"></script>
+<script type="text/plain" data-views="advisor clockin products training fighting-build dashboard sp-advisor" src="js/employee-model.js?v=20261116"></script>
+<script type="text/plain" data-views="clockin products training fighting-build dashboard sp-advisor" src="js/employee-traits.js?v=20261107"></script>
+<script type="text/plain" data-views="clockin products training fighting-build dashboard sp-advisor" src="js/employee-core.js?v=20261112"></script>
+<script type="text/plain" data-views="clockin products training fighting-build dashboard sp-advisor" src="js/employee-planner.js?v=20261112d"></script>
+<script type="text/plain" data-views="clockin products training fighting-build dashboard sp-advisor" src="js/employee-career.js?v=20261108"></script>
+<script type="text/plain" data-views="clockin products training fighting-build dashboard sp-advisor" src="js/employee-kept-plan.js?v=20261221a"></script>
+<script type="text/plain" data-views="clockin products training fighting-build dashboard sp-advisor" src="js/employee-assignments.js?v=20261213a"></script>
+<script type="text/plain" data-views="products training fighting-build dashboard sp-advisor" src="js/employee-kept-values.js?v=20261223"></script>
+<script type="text/plain" data-views="clockin products training fighting-build dashboard sp-advisor" src="js/economy-inputs.js?v=20261124"></script>
+<script type="text/plain" data-views="clockin products training fighting-build dashboard sp-advisor" src="js/economy-snapshot.js?v=20261124"></script>
+<script type="text/plain" data-views="fighting-build dashboard sp-advisor" src="js/economy-plans.js?v=20261222"></script>
+<script type="text/plain" data-views="advisor clockin products training fighting-build dashboard sp-advisor" src="js/employee-team.js?v=20261123"></script>
+<script type="text/plain" data-views="clockin products training fighting-build dashboard sp-advisor" src="js/employee-summary.js?v=20261123"></script>
+<script type="text/plain" data-views="advisor clockin products training fighting-build dashboard sp-advisor" src="js/employee-summary-card.js?v=20261123"></script>
+<script type="text/plain" data-views="products training fighting-build dashboard sp-advisor" src="js/employee-products.js?v=20261108"></script>
+<script type="text/plain" data-views="products training fighting-build dashboard sp-advisor" src="js/employee-trait-icons.js?v=20261103a"></script>
+<script type="text/plain" data-views="products training fighting-build dashboard sp-advisor" src="js/employee-plan-view.js?v=20261213a"></script>
+<script type="text/plain" data-views="products training fighting-build dashboard sp-advisor" src="js/employee-hand-view.js?v=20261221"></script>
+<script type="text/plain" data-views="products training fighting-build dashboard sp-advisor" src="js/employee-hand-careers.js?v=20261221"></script>
+<script type="text/plain" data-views="products training fighting-build dashboard sp-advisor" src="js/employee-live-sync.js?v=20261221"></script>
+<script type="text/plain" data-views="products training fighting-build dashboard sp-advisor" src="js/employee-priorities.js?v=20261221"></script>
+<script type="text/plain" data-views="products training fighting-build dashboard sp-advisor" src="js/employee-hire-form.js?v=20261221"></script>
+<script type="text/plain" data-views="products training fighting-build dashboard sp-advisor" src="js/product-picker.js?v=20261108d"></script>
+<script type="text/plain" data-views="products training fighting-build dashboard sp-advisor" src="js/employee-training.js?v=20261213a"></script>
+<script type="text/plain" data-views="advisor dashboard" src="js/advisor.js?v=20261116"></script>
+<script type="text/plain" data-views="clockin dashboard" src="js/clockin.js?v=20261108"></script>
+<script type="text/plain" data-views="fighting-build dashboard sp-advisor" src="js/fighting-core.js?v=20261112"></script>
+<script type="text/plain" data-views="fighting-build dashboard sp-advisor" src="js/fighting-inputs.js?v=20261124"></script>
+<script type="text/plain" data-views="fighting-build dashboard sp-advisor" src="js/fighting-snapshot.js?v=20261124"></script>
+<script type="text/plain" data-views="fighting-build dashboard sp-advisor" src="js/fighting-numbers.js?v=20261225"></script>
+<script type="text/plain" data-views="fighting-build dashboard sp-advisor" src="js/fighting-search.js?v=20261112"></script>
+<script type="text/plain" data-views="fighting-build dashboard" src="js/fighting-store.js?v=20261112"></script>
+<script type="text/plain" data-views="fighting-build dashboard sp-advisor" src="js/fighting-compare.js?v=20261112"></script>
+<script type="text/plain" data-views="fighting-build dashboard" src="js/fighting-progress.js?v=20261021-compat"></script>
+<script type="text/plain" data-views="fighting-build dashboard" src="js/fighting-replay.js?v=20261112"></script>
+<script type="text/plain" data-views="fighting-build dashboard" src="js/fighting-build.js?v=20261112"></script>
+<script type="text/plain" data-views="sp-advisor" src="js/sp-advisor-core.js?v=20261112"></script>
+<script type="text/plain" data-views="sp-advisor" src="js/sp-advisor.js?v=20261103"></script>
+<script type="text/plain" data-views="dashboard" src="js/dashboard.js?v=20261113a"></script>
+<script type="text/plain" data-views="battle-orders" src="js/battle-orders.js?v=20261108"></script>
+
+<script src="js/view-router.js?v=20261113b"></script>
 </body>
 </html>

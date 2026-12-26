@@ -19,6 +19,11 @@ const LootMarket = (() => {
   // The cases a player can sell or open: their names in the game.
   const CASES = [{ code: 'case1', one: 'Case', many: 'Cases' }, { code: 'case2', one: 'Elite Case', many: 'Elite Cases' }];
 
+  // An item's name, safe to put in markup.
+  const itemName = (item) => escapeHtml(cap(item.slot === 'weapon' ? item.code : item.slot));
+  // A sum of money: whole from a thousand up.
+  const sum = (x) => money(x, Math.abs(x) >= 1000 ? 0 : 2);
+
   const listOf = (data) => Array.isArray(data) ? data : (data?.items || []);
 
   // Each item's last sales, a page at a time: every item's next page goes
@@ -96,7 +101,7 @@ const LootMarket = (() => {
     const p = { scrapPrice: scrapPrice ?? market.scrapPrice, steelPrice: steelPrice ?? market.steelPrice };
     if (!(p.scrapPrice > 0) || !(p.steelPrice > 0)) return null;
     const opts = LC.options({ gear: market.gear, grids: market.grids, ...p, reroll });
-    const paces = new Map(opts.map(o => [o, LC.pace(o, market.items, market.grids)]));
+    const paces = new Map(opts.map(o => [o, LC.pace(o, market.grids)]));
     const paceOf = (o) => paces.get(o);
     const choice = LC.pick(opts, paceOf);
     const top = choice.value > p.scrapPrice ? choice : null;
@@ -138,6 +143,6 @@ const LootMarket = (() => {
     return { item, gear, roll, worn, price, line, sell: price != null && price >= line };
   }
 
-  return { CASES, SALE_PAGES, PAGE, load, figures, lineFor, held };
+  return { CASES, itemName, sum, load, figures, lineFor, held };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = LootMarket;

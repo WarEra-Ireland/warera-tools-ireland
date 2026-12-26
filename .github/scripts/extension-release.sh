@@ -22,7 +22,9 @@ set -euo pipefail
 (( $# == 1 )) || { echo "extension-release: give the folder to write" >&2; exit 2; }
 out=$1
 
-tag=$(gh release list --limit 100 --exclude-drafts --json tagName --jq '.[].tagName' | grep '^extension-v' | sort -V | tail -n 1 || true)
+# By itself, so that a lookup that fails stops the run: read as "no release", it would take the extension off the site.
+tags=$(gh release list --limit 100 --exclude-drafts --json tagName --jq '.[].tagName')
+tag=$({ grep '^extension-v' <<< "$tags" || true; } | sort -V | tail -n 1)
 if [[ -z $tag ]]; then
   echo "extension-release: no extension-v release yet"
   exit 0

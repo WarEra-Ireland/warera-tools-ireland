@@ -18,49 +18,30 @@
  */
 const CandidateCards = (() => {
   const MARK = 'data-irish-hire';
-  // The last look, for the diagnostics.
-  let last = 'not looked for';
 
   /**
-   * The Recruit window, when the game has it open with a hand: { dialog,
+   * `clear` takes the marks off the page. `look` gives the Recruit window,
+   * when the game has it open with a hand: { dialog,
    * cards ([{ index, el, candidate }] by slot), company (its id, or null
    * when it could not be read), boost (the hand's Recruiter boost, 0
    * without one, null when the odds bar was not found) }. Null otherwise.
    */
-  function look() {
-    try {
-      for (const dialog of document.querySelectorAll('[role="dialog"]')) {
-        // The cards' components and the odds bar's, and above the window the one given the company.
-        const { data: { cards: read, boost, company }, els } = PageProbes.read('recruit', dialog, '*');
-        if (!read.length) continue;
-        const cards = read.map(({ index, at, candidate }) => ({ index, el: els[at], candidate })).sort((a, b) => a.index - b.index);
-        last = `open: ${cards.length} candidates, company ${company ? 'read' : 'not read'}, ${boost == null ? 'odds bar not found' : boost > 0 ? `scouted (+${boost})` : 'not scouted'}`;
-        return { dialog, cards, company, boost };
-      }
-      last = 'not open';
-    } catch (error) {
-      last = `could not look: ${String(error?.message || error).slice(0, 120)}`;
-    }
-    return null;
-  }
-
-  // One mark on an element, kept as it is while what it says has not changed.
-  function put(host, key, sign, make) {
-    let el = host.querySelector(`:scope > [${MARK}^="${key}|"]`);
-    if (el?.getAttribute(MARK) === `${key}|${sign}`) return;
-    el?.remove();
-    el = make();
-    el.setAttribute(MARK, `${key}|${sign}`);
-    host.append(el);
-  }
+  const { put, clear, look, report } = GameLook.windowMarks(MARK, dialog => {
+    // The cards' components and the odds bar's, and above the window the one given the company.
+    const { data: { cards: read, boost, company }, els } = PageProbes.read('recruit', dialog, '*');
+    if (!read.length) return null;
+    const cards = read.map(({ index, at, candidate }) => ({ index, el: els[at], candidate })).sort((a, b) => a.index - b.index);
+    return [{ dialog, cards, company, boost },
+      `${cards.length} candidates, company ${company ? 'read' : 'not read'}, ${boost == null ? 'odds bar not found' : boost > 0 ? `scouted (+${boost})` : 'not scouted'}`];
+  });
 
   // Elements of a card holding nothing but `test`ed text, outermost first.
-  const leaves = (el, test) => [...el.querySelectorAll('*')].filter(x => !x.hasAttribute(MARK) && !x.closest(`[${MARK}]`) && !x.children.length && test(x.textContent.trim()));
+  const leaves = (el, test) => [...el.querySelectorAll('*')].filter(x => !x.closest(`[${MARK}]`) && !x.children.length && test(x.textContent.trim()));
 
   // Where in a card its head's gap is, from the card's top left corner:
   // { x, y } between the rarity's name and the slot number, level with the
   // number; null when either can't be found, or a mark `width` wide has no room between.
-  function headOf(el, { index, candidate }, width) {
+  function headOf({ el, index, candidate }, width) {
     const number = leaves(el, t => t === String(index + 1))[0];
     const rarity = leaves(el, t => t.toLowerCase() === String(candidate.rarity).toLowerCase())[0];
     if (!number || !rarity) return null;
@@ -76,8 +57,8 @@ const CandidateCards = (() => {
    * none, the bar of `progress` (HandBar.progress).
    */
   function mark(found, marks, legend, progress = null) {
-    for (const { index, el } of found.cards) {
-      const m = marks.get(index);
+    for (const card of found.cards) {
+      const { el } = card, m = marks.get(card.index);
       if (!m || getComputedStyle(el).position === 'static') { el.querySelector(`:scope > [${MARK}]`)?.remove(); continue; }
       put(el, 'card', `${m.scheme}|${m.text}`, () => {
         const badge = document.createElement('span');
@@ -86,7 +67,7 @@ const CandidateCards = (() => {
         return badge;
       });
       // Placed on every look: the card's layout changes with the window's width.
-      const badge = el.querySelector(`:scope > [${MARK}^="card|"]`), at = headOf(el, found.cards.find(c => c.index === index), badge.offsetWidth);
+      const badge = el.querySelector(`:scope > [${MARK}^="card|"]`), at = headOf(card, badge.offsetWidth);
       Object.assign(badge.style, at ? { left: `${at.x}px`, top: `${at.y}px`, transform: 'translate(-50%,-50%)' }
         : { left: '50%', top: '-8px', transform: 'translateX(-50%)' });
     }
@@ -94,26 +75,13 @@ const CandidateCards = (() => {
     const row = found.cards[0].el.parentElement, holder = row?.parentElement;
     if (!holder || !found.dialog.contains(holder) || !found.cards.every(c => row.contains(c.el))) return;
     if (legend != null) {
-      put(holder, 'legend', legend, () => {
-        const line = document.createElement('div');
-        line.style.cssText = 'margin-top:6px;pointer-events:none;font-size:.75rem;line-height:1.35;color:#7AA1A9;text-align:center;';
-        line.textContent = legend;
-        return line;
-      });
+      put(holder, 'legend', legend, () => GameLook.line(legend));
       return;
     }
     if (!progress) return;
     put(holder, 'legend', 'progress', HandBar.make);
     HandBar.set(holder.querySelector(`:scope > [${MARK}="legend|progress"]`), progress);
   }
-
-  /** Takes the marks off the page. */
-  function clear() {
-    for (const el of document.querySelectorAll(`[${MARK}]`)) el.remove();
-  }
-
-  /** The last look in a few words, and how many marks the window carries. */
-  const report = () => `${last} · ${document.querySelectorAll(`[${MARK}]`).length} marks on it`;
 
   return { look, mark, clear, report };
 })();

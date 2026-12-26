@@ -1,7 +1,7 @@
 /*
  *  START
- *  Listens to the game's data from the first moment, then mounts the dock
- *  once the page has a body. The game changes pages without loading a new
+ *  Takes the game's first answers, then mounts the dock once the page has a
+ *  body. The game changes pages without loading a new
  *  document, so its address is watched: each page names the view that
  *  belongs beside it. The player's bars can be on any page, and are marked
  *  wherever they are.
@@ -31,9 +31,6 @@
     return null;
   }
 
-  // Without a way to hand the page a function there is no listening: a
-  // function of the script's put on the page as it is would break the game.
-  if (Bridge.tap) GameData.listen(Bridge.tap);
   // Every tool has said what it wants by now: what the extension held while it read its settings is taken.
   GameData.settle();
 

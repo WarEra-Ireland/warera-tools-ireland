@@ -21,14 +21,14 @@ const EmployeeHandView = (() => {
   const node = typeof module !== 'undefined' && typeof require === 'function';
   const EC = node ? require('./employee-core.js') : EmployeeCore;
   const Summary = node ? require('./employee-summary.js') : EmployeeSummary;
-  const { cardTitle, traitName, signedPP, RARITY_NAME, countedText } = Summary;
+  const { num } = node ? require('./figures.js') : Figures;
+  const { cardTitle, traitName, signedPP, RARITY_NAME, namesOf, countedText } = Summary;
 
   const STAT = { production: 'Production', responsibility: 'Happiness', luck: 'Luck' };
   const STAT_SHORT = { production: 'Prod', responsibility: 'Happiness', luck: 'Luck' };
   // The game shows Responsibility as the lasting happiness it gives (its
   // Personal morale), not as a stat: 3 happiness a point.
   const statGainText = (k, n) => k === 'responsibility' ? `+${Summary.respHappiness(n)} happiness` : `+${n} ${STAT[k] || k}`;
-  const listed = names => names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
 
   // --- What a card does ---
   const longShotPct = subject => Math.round(100 * EC.longShotChance(subject));
@@ -112,7 +112,7 @@ const EmployeeHandView = (() => {
     // The outcomes are compared price to price: the careers give a card's average alone.
     if (gamble) notes.push(`${name(best)} has the highest average, but it's a gamble: by price, ${Math.round(100 * gamble.worse)}% of its outcomes are worth less than ${name(next)}.`);
     const names = [...new Set(unpriced.map(traitName))];
-    if (names.length) notes.push(`Its outcomes include ${listed(names)}, which count as zero because this tool can't price their effects.`);
+    if (names.length) notes.push(`Its outcomes include ${namesOf(names)}, which count as zero because this tool can't price their effects.`);
     for (const x of pick.leftOut) {
       const kept = x.c.codes.find(code => code !== x.leftOut), effect = EC.TRAIT[x.leftOut]?.when;
       notes.push(`${name(x)} counts only ${traitName(kept)}. ${traitName(x.leftOut)}${effect ? ` (${effect})` : ''} would add to that${x === best ? '' : ', so weigh it yourself if the cards are close'}.`);
@@ -163,7 +163,7 @@ const EmployeeHandView = (() => {
   function perDayText(value, days, ppValue) {
     if (!(ppValue > 0) || !(days > 0)) return null;
     const v = value * ppValue / days;
-    return `${v < 0 ? '−' : '+'}₿${Math.abs(v).toLocaleString('en', { maximumFractionDigits: 3 })}/day`;
+    return `${v < 0 ? '−' : '+'}₿${num(Math.abs(v))}/day`;
   }
 
   // Long shot's hit: the model deals the hit first and the miss after,
@@ -171,7 +171,7 @@ const EmployeeHandView = (() => {
   // another card or before the quotes are in.
   const longShotHit = x => x.c.card === 'longShot' ? x.outcomes[0] || null : null;
 
-  const ARG_SHORT = { production: 'Prod', responsibility: 'Happiness', luck: 'Luck', match: 'its product', other: 'other good' };
+  const ARG_SHORT = { ...STAT_SHORT, match: 'its product' };
   const POLARITY_NAME = { negative: 'Bad', mixed: 'Mixed', positive: 'Good' };
   const rollName = arg => ARG_SHORT[arg] || POLARITY_NAME[arg] || (EC.TRAIT[arg] ? traitName(arg) : arg);
   // A card's outcomes merged by what was rolled (a Wild card lists each
@@ -227,7 +227,7 @@ const EmployeeHandView = (() => {
         `<span class="tr-arg-${g.arg}" style="flex:${g.p}" title="${esc(`${rollName(g.arg)}: ${Math.round(g.p * 100)}% chance`)}">${g.p >= 0.2 ? `${Math.round(g.p * 100)}%` : ''}</span>`).join('')}</div>
         ${x.c.card === 'wildCard' || groups.length > ROLLS_LISTED ? '' : `<div class="tr-gc-note">${groups.map(g => `${esc(rollName(g.arg))} ${Math.round(g.p * 100)}%`).join(' · ')}</div>`}` : '';
       const title = !f ? '' : f.careers
-        ? `Average over ${pick.careers.toLocaleString()} careers against taking nothing${f.ci == null ? '' : `; 95% sampling range ${signedPP(f.value - f.ci)} to ${signedPP(f.value + f.ci)} PP`}.`
+        ? `Average over ${num(pick.careers)} careers against taking nothing${f.ci == null ? '' : `; 95% sampling range ${signedPP(f.value - f.ci)} to ${signedPP(f.value + f.ci)} PP`}.`
         : `${x.detail ? `${x.detail} ` : ''}The price: today's change over the working days left. ${f.priceKept
           ? 'Reroll keeps it: each card of a new hand would be played with its own moves, which the careers can\'t do.'
           : f.unseen ? `The careers found that no card of this hand changes anything for ${on.who} where ${hand.kept && !hand.counted ? 'they work now' : 'the plan puts them'}, so the price stands.`

@@ -15,6 +15,10 @@
  *    countries        [{ _id, name }] by name, or null until loaded
  *    rank('swaps')    the pricer's priority for the swaps into full companies
  *    onRerolls()      the count of today's rerolls changed
+ *    inSteps(steps)   goes through a generator's steps with the page
+ *                     answering in between, and onPlaces() what hires are
+ *                     worth is in: placesLanded(). Without them it is worked
+ *                     out as the form draws
  *    ui               how the page shows things: esc, help, productName,
  *                     productIcon, companyColour, disabledTag, gameIcon,
  *                     argText, moneyOf, pricesNote, toolboxHelp
@@ -23,22 +27,21 @@ const EmployeeHireForm = (() => {
   const node = typeof module !== 'undefined' && typeof require === 'function';
   const EC = node ? require('./employee-core.js') : EmployeeCore;
   const Summary = node ? require('./employee-summary.js') : EmployeeSummary;
-  const { timedBar } = node ? require('./employee-assignments.js') : EmployeeAssignments;
+  const { busyBar, timedBar, isWhole } = node ? require('./employee-assignments.js') : EmployeeAssignments;
   const { STAT } = node ? require('./employee-hand-view.js') : EmployeeHandView;
-  const { RARITY_NAME, RARITIES, NEW_HIRE_HAPPINESS, respHappiness, candResponsibility, numOrNull, tierOf, maxStat, candMissing,
-    traitName, todayUtc, objectId, canAct, headcountCap, plural, signedPP, keepVerdict, keepWhy, overDays, nextPrice } = Summary;
+  const { num: figure } = node ? require('./figures.js') : Figures;
+  const { RARITY_NAME, NEW_HIRE_HAPPINESS, respHappiness, candResponsibility, numOrNull, tierOf, stat, maxStat, candMissing,
+    traitName, namesOf, todayUtc, objectId, canAct, headcountCap, plural, signedPP, keepVerdict, keepWhy, overDays, nextPrice } = Summary;
 
   // Typed cards are kept for the browser session only: a hand is decided on
   // within the day, and an old draft read back later would look like game data.
   // The game deals a paid hand per company, so each company has its own typed
-  // hand; the rerolls count is the account's, as its energy is.
-  const RECRUIT_KEY = 'tr-recruit-v2';
+  // hand; the rerolls count is the account's, as its energy is, and so is
+  // the whole record: looking at another player leaves it alone.
+  const recruitKey = account => `tr-recruit-v2:${account}`;
   const SLOTS = 3;   // a paid hand deals 3 candidates
   const LETTERS = 'ABC';
-  // The hire card shows the happiness Responsibility gives a newcomer
-  // (50 + 3 a point), not the stat, so that is what's typed. `expect` is
-  // the card's coloured %: the wage against the market for their Production.
-  // `traitArg` is Specialist's good or Diamond in the Rough's stat.
+  // A candidate's fields, as EmployeeSummary reads them (its dealt candidate).
   // Gender starts unset, so a candidate isn't priced as a man by default.
   const CAND_FIELDS = ['rarity', 'age', 'gender', 'nat', 'wage', 'expect', 'production', 'happiness', 'luck', 'potential', 'trait', 'traitArg'];
   const blankCand = () => Object.fromEntries(CAND_FIELDS.map(k => [k, '']));
@@ -50,7 +53,6 @@ const EmployeeHireForm = (() => {
     return cands;
   }
 
-  const stat = n => Number.isInteger(n) && n >= 1 && n <= maxStat();
   const CAND_STATS = ['production', 'luck', 'happiness'];
   const candStatPoints = c => {
     const [p, l, r] = [numOrNull(c.production), numOrNull(c.luck), candResponsibility(numOrNull(c.happiness))];
@@ -69,8 +71,8 @@ const EmployeeHireForm = (() => {
   // on a focused group, which also moves on to the next field. Getters: the
   // model's CFG is only there once its .wasm has loaded.
   const CAND_PICKS = {
-    rarity: { label: 'Rarity', opts: RARITIES.map(r => [r, RARITY_NAME[r][0], RARITY_NAME[r]]),
-      keys: Object.fromEntries(RARITIES.map(r => [r[0], r])) },
+    rarity: { label: 'Rarity', opts: EC.RARITIES.map(r => [r, RARITY_NAME[r][0], RARITY_NAME[r]]),
+      keys: Object.fromEntries(EC.RARITIES.map(r => [r[0], r])) },
     gender: { label: 'Gender', opts: [['male', '♂ Male'], ['female', '♀ Female']], keys: { m: 'male', f: 'female' } },
     potential: { label: 'Potential', icon: 'potential',
       get opts() {
@@ -120,19 +122,19 @@ const EmployeeHireForm = (() => {
 
   function create($body, host) {
     const { actions } = host;
-    const { newcomerImpact, hireImpact, plannedStaff, roomPlanned, onceOf, onceText, closes, energyValue, prepareCardPricing, plannerSettings, keepRows, placements, companyName, scoutsLeft, hirePlaces, handVerdict, isOff, actsHere } = actions;
+    const { newcomerImpact, hireImpact, plannedStaff, roomPlanned, onceOf, onceText, closes, energyValue, prepareCardPricing, plannerSettings, keepRows, placements, companyName, scoutsLeft, hirePlaces, handVerdict, benchVerdict, isOff, actsHere } = actions;
     const { esc, help, productName, productIcon, companyColour, disabledTag, gameIcon, argText, moneyOf, pricesNote, toolboxHelp } = host.ui;
 
+    // The account's record: the company the form is on, its typed hands, the
+    // day's rerolls, and who worked for it at the last load (`seen`).
     function loadRecruit() {
       const fresh = { company: '', day: todayUtc(), rerolls: 0, hands: {}, seen: null };
       // Drafts once kept across days in localStorage are dropped.
       try { localStorage.removeItem('tr-recruit-v1'); } catch { /* storage blocked */ }
       try {
-        const saved = JSON.parse(sessionStorage.getItem(RECRUIT_KEY) || 'null');
+        const saved = JSON.parse(sessionStorage.getItem(recruitKey(account)) || 'null');
         if (!saved) return fresh;
         const hands = Object.fromEntries(Object.entries(saved.hands && typeof saved.hands === 'object' ? saved.hands : {}).map(([id, list]) => [id, savedHand(list)]));
-        // A single hand, as once saved, belongs to the company it was typed for.
-        if (Array.isArray(saved.cands) && saved.company && !hands[saved.company]) hands[saved.company] = savedHand(saved.cands);
         // Rerolls restart at 00:00 UTC; the typed hands stay (a paid hand doesn't expire).
         return { ...fresh, company: saved.company || '', seen: Array.isArray(saved.seen) ? saved.seen : null, hands, rerolls: saved.day === fresh.day ? saved.rerolls || 0 : 0 };
       } catch { return fresh; }
@@ -140,8 +142,10 @@ const EmployeeHireForm = (() => {
     // The hand typed for a company, blank until something is typed.
     const handOf = id => (recruit.hands[id] ??= blankHand());
     const isBlank = cands => cands.every(c => CAND_FIELDS.every(k => c[k] === ''));
+    let account = host.team?.userId ?? '';
     let recruit = loadRecruit();
-    function syncDay(day = todayUtc()) {
+    function syncDay() {
+      const day = todayUtc();
       if (recruit.day === day) return false;
       recruit.day = day;
       recruit.rerolls = 0;
@@ -151,7 +155,7 @@ const EmployeeHireForm = (() => {
     }
     const saveRecruit = () => {
       const hands = Object.fromEntries(Object.entries(recruit.hands).filter(([, h]) => !isBlank(h)));
-      try { sessionStorage.setItem(RECRUIT_KEY, JSON.stringify({ ...recruit, hands })); } catch { /* storage blocked */ }
+      try { sessionStorage.setItem(recruitKey(account), JSON.stringify({ ...recruit, hands })); } catch { /* storage blocked */ }
     };
 
     const countryName = id => host.countries?.find(c => c._id === id)?.name || 'Unknown';
@@ -388,9 +392,30 @@ const EmployeeHireForm = (() => {
       const cap = headcountCap(x.company), n = Math.min(cap, x.employees.length);
       return `<span class="tr-into-pips" role="img" aria-label="${n} of ${cap} slots filled">${Array.from({ length: cap }, (_, k) => `<i class="${k < n ? 'on' : ''}"></i>`).join('')}</span>`;
     };
-    const listed = names => names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+    // Where hires go and what they are worth there (hirePlaces'): `pending`,
+    // with no values yet, while the tables behind them are built.
+    let inSteps = !!host.inSteps, building = false;
+    function placesNow() {
+      if (!inSteps || actions.placesKnown()) return hirePlaces();
+      if (!building) {
+        building = true;
+        host.inSteps(actions.placesSteps()).catch(error => { console.warn('[hire] what hires are worth is worked out in one go', error); inSteps = false; })
+          .finally(() => { building = false; host.onPlaces(); });
+      }
+      return Object.assign(actions.placesUnvalued(), { pending: true });
+    }
+    // They are in: what the cards hold and the focus stay as they are.
+    function placesLanded() {
+      const $into = $body.querySelector('.tr-into');
+      if (!$into) return;
+      const focused = $into.contains(document.activeElement);
+      $into.outerHTML = hiringIntoHtml(recruitEntry(), placesNow());
+      if (focused) $body.querySelector('[data-r-toggle]')?.focus();
+      renderResult();
+    }
+
     // Whom the plan moves into the last free slot of a place (hirePlaces'), as text.
-    const takersText = p => listed(p.takers.map(emp => esc(emp.name)));
+    const takersText = p => namesOf(p.takers.map(emp => esc(emp.name)));
     const intoName = x => `<span class="tr-into-name"><i class="tr-into-dot" style="--co:${companyColour(x.company)}" aria-hidden="true"></i><span>${esc(companyName(x.company))}</span></span>`;
     const intoSub = (x, free = true) => `<span class="tr-into-sub">${productIcon(x.company.itemCode)}${intoPips(x)}${free ? `<span>${headcountCap(x.company) - x.employees.length} free</span>` : ''}${disabledTag(x.company)}</span>`;
     function hiringIntoHtml(entry, places) {
@@ -400,6 +425,7 @@ const EmployeeHireForm = (() => {
         : '<span class="tr-badge" title="Your Recruiters have scouted today\'s hands. Scouts refill at 00:00 UTC.">No scout left today</span>';
       const full = entry.employees.length >= headcountCap(entry.company);
       const value = full ? '<span class="tr-into-val tr-muted">Full</span>'
+        : places.pending ? '<span class="tr-into-val tr-muted">Working out what a hire is worth…</span>'
         : best ? `<span class="tr-into-val"><strong>${signedPP(best.value)} PP</strong><small>${best.scout != null ? 'scouted, ' : ''}rerolled to the bar, after its energy</small></span>` : '';
       const home = places.find(p => p.entry === entry), trade = best?.once?.leaves.find(x => x.to === entry.company._id)?.emp;
       const once = best?.once ? ` ${esc(onceText(best.once))}` : '';
@@ -407,7 +433,7 @@ const EmployeeHireForm = (() => {
         : closes(entry.company._id) ? 'The plan disables this company. ' : '';
       const where = full ? '' : best ? `<p class="tr-into-best">${taken}A new hire is worth most ${best.entry === entry ? `in this company${once}`
         : `in ${intoName(best.entry)}${trade ? `: hire them here, then swap them with ${esc(trade.name)}` : `${once}: hire them here, then move them there`}`}.</p>`
-        : taken ? `<p class="tr-into-best">${taken}It leaves no other slot free for a hire.</p>` : '';
+        : taken && !places.pending ? `<p class="tr-into-best">${taken}It leaves no other slot free for a hire.</p>` : '';
       const head = `<div class="tr-into-head">
           <span class="tr-into-label" id="tr-into-l">Recruiting in</span>
           <span class="tr-into-who">${intoName(entry)}${intoSub(entry, !full)}${scout ? `<span class="tr-into-tags">${scout}</span>` : ''}</span>
@@ -423,7 +449,7 @@ const EmployeeHireForm = (() => {
           <span class="tr-into-rank">${p.value == null ? '' : i + 1}</span>
           <span class="tr-into-who">${intoName(p.entry)}${intoSub(p.entry, !isFull(p.entry))}${p.once ? `<span class="tr-into-sub">${esc(onceText(p.once))}</span>` : ''}</span>
           <span class="tr-into-bar${p.value == null ? ' tr-into-none' : ''}" aria-hidden="true">${p.value == null ? '' : `<i style="width:${Math.max(2, Math.max(0, p.value) / max * 100).toFixed(1)}%"></i>`}</span>
-          <span class="tr-into-num${p.value == null ? ' tr-into-note' : ''}">${p.value != null ? `${signedPP(p.value)} PP` : p.takers.length ? `the plan moves ${takersText(p)} here` : closes(p.entry.company._id) ? 'the plan disables it' : 'nobody works there'}</span>
+          <span class="tr-into-num${p.value == null ? ' tr-into-note' : ''}">${p.value != null ? `${signedPP(p.value)} PP` : p.takers.length ? `the plan moves ${takersText(p)} here` : closes(p.entry.company._id) ? 'the plan disables it' : places.pending ? 'Working out…' : 'nobody works there'}</span>
         </${isFull(p.entry) ? 'div' : 'button'}>`).join('');
       const keep = keepRows();
       const fullRows = host.team.companies.filter(x => !x.rosterMissing && isFull(x) && !places.some(p => p.entry === x)).map(x => {
@@ -447,7 +473,7 @@ const EmployeeHireForm = (() => {
     // so it waits for the team.
     let drawnFor = null;
     function render() {
-      if (!$body || !host.team) return;
+      if (!host.team) return;
       drawnFor = actions.hireKey;
       const entry = recruitEntry();
       if (recruit.company !== entry.company._id) {
@@ -476,7 +502,7 @@ const EmployeeHireForm = (() => {
         </div>
         <p class="tr-muted tr-recruit-tip">Tip: you can type the card in with the keyboard. Tab moves between fields; C, U, R, E or L picks the rarity, M or F the gender, 5–9 or 0 (for 10) the Potential, and the arrow keys change a stat.</p>`;
       }
-      const places = hirePlaces();
+      const places = placesNow();
       // Nothing to look for where the plan leaves no slot: a hire goes elsewhere.
       const prefs = prefsHtml(places.find(p => p.entry === entry)?.takers.length || closes(entry.company._id) ? [] : hirePrefs(entry), 'Look for', ' tr-look-for');
       $body.innerHTML = `
@@ -494,6 +520,15 @@ const EmployeeHireForm = (() => {
       if (focus) document.getElementById(focus)?.focus();
     }
 
+    function missingHtml(c) {
+      const need = candMissing(c);
+      return need.length ? `<small class="tr-muted">Still to enter: ${esc(need.join(', '))}.</small>` : '';
+    }
+    const pct = p => `${Math.round(p * 100)}%`;
+    // Where a candidate sits among new hands' best, `at`, against the `bar`
+    // (null when no hand reaches one), both 0 to 1.
+    const meterHtml = (at, bar, clears, rarity) => `<div class="tr-meter" role="img" aria-label="Better than the best of ${pct(at)} of new hands${bar == null ? '' : `; the bar is at ${pct(bar)}`}"${bar == null ? '' : ` style="--bar:${(bar * 100).toFixed(1)}%"`}>${bar == null ? '' : '<b></b>'}<i style="left:${(at * 100).toFixed(1)}%" data-rarity="${rarity}"></i></div>
+          <div class="tr-meter-cap"><span>Better than the best of ${pct(at)} of new hands</span>${bar == null ? '' : clears ? '<span class="tr-pos">clears the bar</span>' : '<span>below the bar</span>'}</div>`;
     function renderResult() {
       const $verdict = document.getElementById('tr-recruit-verdict');
       if (!$verdict) return;
@@ -502,35 +537,39 @@ const EmployeeHireForm = (() => {
       const cands = handOf(entry.company._id);
       if (!entry.rosterMissing && isOff(entry.company._id)) { renderBench(entry, cands, $verdict); return; }
       const alt = energyValue();
-      const places = hirePlaces();
+      const places = placesNow();
+      if (places.pending && cands.some(c => !candMissing(c).length)) {
+        cands.forEach((c, i) => {
+          document.getElementById(`tr-cand-${i}`).classList.remove('best');
+          document.getElementById(`tr-cand-res-${i}`).innerHTML = missingHtml(c);
+        });
+        $verdict.innerHTML = `<div class="tr-verdict muted"><span class="tr-verdict-take">Working out what new hands are worth…</span>${busyBar()}</div>`;
+        return;
+      }
       const sides = swapSides(entry.company._id);
       const options = cands.map(c => candMissing(c).length ? [] : placementsOf(c, entry, alt.value, places, sides));
       // Candidates compare by surplus against new hands, and the best against
       // the bar to reroll to (handVerdict).
-      const hand = handVerdict(cands, entry, { alt: alt.value, places, sides, options });
+      const hand = handVerdict(cands, entry, { options });
       const { ready, fresh, run, prices, reachable } = hand;
-      // Where a pick sits among new hands' best candidates, 0 to 1.
-      const rankOf = s => hand.rank(s);
-      const pct = p => `${Math.round(p * 100)}%`;
       const part = (label, x, note = '') => Math.abs(x) < 0.5 && !note ? '' : `<li><span>${label}${note ? ` <em>${esc(note)}</em>` : ''}</span><strong>${signedPP(x)}</strong></li>`;
       cands.forEach((c, i) => {
         const $card = document.getElementById(`tr-cand-${i}`);
         const $res = document.getElementById(`tr-cand-res-${i}`);
         $card.classList.remove('best');
         const x = ready.find(r => r.i === i);
-        if (!x || !fresh) { const need = candMissing(c); $res.innerHTML = need.length ? `<small class="tr-muted">Still to enter: ${esc(need.join(', '))}.</small>` : ''; return; }
+        if (!x || !fresh) { $res.innerHTML = missingHtml(c); return; }
         const { p } = x, v = p.v;
         const days = EC.workingDays({ age: numOrNull(c.age) });
         const wagePct = Math.round((v.reading - 1) * 1000) / 10;
-        const wageText = `Wage expectation ${wagePct > 0 ? '+' : wagePct < 0 ? '−' : ''}${Math.abs(wagePct)}%`;
+        const wageText = `Wage expectation ${wagePct > 0 ? '+' : wagePct < 0 ? '−' : ''}${figure(Math.abs(wagePct))}%`;
         // The card's happiness, less what everyone in the company loses for good.
         const shown = +c.happiness, loss = Math.round(shown - v.happiness);
         const there = p.kind === 'here' ? 'this' : 'that';
         const happyText = loss >= 1 ? `happiness ${Math.round(v.happiness)} there (${shown} on the card, less ${loss} that everyone in ${there} company loses, such as to Employee tax)` : `happiness ${Math.round(v.happiness)}`;
         const money = moneyOf(v.total);
-        const at = rankOf(x.s), bar = reachable ? rankOf(run.bar) : null;
-        const meter = `<div class="tr-meter" role="img" aria-label="Better than the best of ${pct(at)} of new hands${bar == null ? '' : `; the bar is at ${pct(bar)}`}"${bar == null ? '' : ` style="--bar:${(bar * 100).toFixed(1)}%"`}>${bar == null ? '' : '<b></b>'}<i style="left:${(at * 100).toFixed(1)}%" data-rarity="${c.rarity}"></i></div>
-          <div class="tr-meter-cap"><span>Better than the best of ${pct(at)} of new hands</span>${bar == null ? '' : x.s >= run.bar ? '<span class="tr-pos">clears the bar</span>' : '<span>below the bar</span>'}</div>`;
+        const at = hand.rank(x.s), bar = reachable ? hand.rank(run.bar) : null;
+        const meter = meterHtml(at, bar, x.s >= run.bar, c.rarity);
         const gain = x.here ? p.s - x.here.s : 0;
         const where = p.kind === 'here' ? '' : `<div class="tr-cand-place">Worth most ${placeText(p, entry)}${gain >= 0.5 ? ` (<span class="tr-pos">${signedPP(gain)} PP</span> over keeping them in ${esc(companyName(entry.company))})` : ''}.</div>`;
         const arg = c.trait && c.traitArg ? argText({ code: c.trait, arg: c.traitArg }) : '';
@@ -558,7 +597,7 @@ const EmployeeHireForm = (() => {
       if (hand.take === 'reroll') {
         const n = hand.n;
         take = 'Reroll (10 energy)';
-        why = `${ready.length > 1 ? 'None of these candidates clears' : `${name} doesn't clear`} the bar, a candidate better than the best of ${pct(rankOf(run.bar))} of new hands. Reroll until one does: about ${plural(n, 'reroll')}${overDays(run.empty)} (${n * 10} energy).`;
+        why = `${ready.length > 1 ? 'None of these candidates clears' : `${name} doesn't clear`} the bar, a candidate better than the best of ${pct(hand.rank(run.bar))} of new hands. Reroll until one does: about ${plural(n, 'reroll')}${overDays(run.empty)} (${n * 10} energy).`;
       } else if (hand.take === 'noslot') {
         const home = places.find(p => p.entry === entry);
         take = 'No slot to hire into';
@@ -572,7 +611,7 @@ const EmployeeHireForm = (() => {
           : best.p.kind === 'move' ? `, then move them to ${esc(companyName(best.p.entry.company))}${once}`
           : best.p.kind === 'swap' ? `, then swap them with ${esc(best.p.emp.name)} in ${esc(companyName(best.p.entry.company))}` : '';
         take = `Hire ${name}${then}`;
-        why = `${ready.length > 1 ? `${name} is the best of these candidates and clears` : `${name} clears`} the bar: better than the best of ${pct(rankOf(best.s))} of new hands, against ${pct(rankOf(run.bar))} to clear it.`;
+        why = `${ready.length > 1 ? `${name} is the best of these candidates and clears` : `${name} clears`} the bar: better than the best of ${pct(hand.rank(best.s))} of new hands, against ${pct(hand.rank(run.bar))} to clear it.`;
         if (best.p.kind !== 'here' && best.here) why += ` They're worth ${signedPP(best.p.s - best.here.s)} PP more there than kept in ${esc(companyName(entry.company))}.`;
       }
       const gender = best.p.kind === 'here' && hand.take !== 'noslot' && hirePrefs(entry).find(x => x.want === 'a woman' || x.want === 'a man');
@@ -598,35 +637,52 @@ const EmployeeHireForm = (() => {
     // candidate by what the plan makes of them, against new hands judged
     // the same way (benchVerdict), which take a few seconds the first time.
     function renderBench(entry, cands, $verdict) {
-      const hand = handVerdict(cands, entry);
-      const pct = p => `${Math.round(p * 100)}%`, here = esc(companyName(entry.company));
+      const hand = benchVerdict(cands, entry);
+      const here = esc(companyName(entry.company));
       const over = hand.days ? ` over ${plural(hand.days, 'day')}` : '';
       const bar = hand.reachable ? hand.rank(hand.run.bar) : null;
+      // A card just changed is weighed again elsewhere, in a moment for most
+      // teams: what it said before stays till then, dimmed, and so does the verdict.
+      const again = hand.asked.length && hand.judged.done === hand.judged.of;
+      const dim = $el => { for (const $x of $el.children) $x.classList.add('tr-judging'); };
+      const held = again && $verdict.querySelector('[data-benched]');
       cands.forEach((c, i) => {
         const $card = document.getElementById(`tr-cand-${i}`), $res = document.getElementById(`tr-cand-res-${i}`);
-        $card.classList.remove('best');
+        if (!held) $card.classList.remove('best');
         const x = hand.ready.find(r => r.i === i);
-        if (!x) { const need = candMissing(c); $res.innerHTML = need.length ? `<small class="tr-muted">Still to enter: ${esc(need.join(', '))}.</small>` : ''; return; }
+        if (!x && hand.asked.includes(i)) {
+          if (!$res.querySelector('.tr-cand-total')) { $res.innerHTML = '<div class="tr-meter-cap"><span>Judging…</span></div>'; return; }
+          dim($res);
+          // It takes seconds for the largest teams: then the card says so.
+          setTimeout(() => { const $says = $res.querySelector('.tr-meter-cap.tr-judging > span'); if ($says) $says.textContent = 'Judging…'; }, 800);
+          return;
+        }
+        if (!x) { $res.innerHTML = missingHtml(c); return; }
         const { p } = x, money = moneyOf(x.s), there = esc(companyName(p.entry.company));
         const where = x.s <= 0 ? 'Your plan has no use for them: they would wait on the bench.'
           : p.entry === entry ? `Your plan would put them to work here, with ${here} turned on.`
           : p.emp ? `Your plan would swap them with ${esc(p.emp.name)} in ${there}.` : `Your plan would move them to ${there}${p.full ? ', full today, once others have moved' : ''}.`;
-        const at = hand.pending ? null : hand.rank(x.s);
+        const at = hand.rank ? hand.rank(x.s) : null;
         const meter = at == null ? '<div class="tr-meter-cap"><span>Judging new hands…</span></div>'
-          : `<div class="tr-meter" role="img" aria-label="Better than the best of ${pct(at)} of new hands${bar == null ? '' : `; the bar is at ${pct(bar)}`}"${bar == null ? '' : ` style="--bar:${(bar * 100).toFixed(1)}%"`}>${bar == null ? '' : '<b></b>'}<i style="left:${(at * 100).toFixed(1)}%" data-rarity="${c.rarity}"></i></div>
-          <div class="tr-meter-cap"><span>Better than the best of ${pct(at)} of new hands</span>${bar == null ? '' : x.s > 0 && x.s >= hand.run.bar ? '<span class="tr-pos">clears the bar</span>' : '<span>below the bar</span>'}</div>`;
+          : meterHtml(at, bar, x.s > 0 && x.s >= hand.run.bar, c.rarity);
         $res.innerHTML = `
           <div class="tr-cand-total"><strong>${signedPP(x.s)} PP</strong>${money ? ` <span class="tr-muted">≈ ${money}</span>` : ''} <span class="tr-muted">to your plan${over}</span></div>
           <div class="tr-cand-place">${where}</div>
           ${meter}`;
       });
-      if (!hand.ready.length) {
-        $verdict.innerHTML = `<div class="tr-verdict muted">${hand.fresh || hand.pending ? 'Enter each candidate\'s rarity, age, wage, nationality and stats to compare them.' : 'Your team could not be planned, so this hand can\'t be judged.'}</div>`;
+      // Whole candidates are weighed once the plan is there.
+      if (!hand.ready.length && !(hand.pending && cands.some(c => !candMissing(c).length))) {
+        $verdict.innerHTML = `<div class="tr-verdict muted">${hand.planned || hand.pending ? 'Enter each candidate\'s rarity, age, wage, nationality and stats to compare them.' : 'Your team could not be planned, so this hand can\'t be judged.'}</div>`;
         return;
       }
       const note = `${Summary.companyOff(entry) ? `${here} is disabled` : `Your plan disables ${here}`}: a hire there waits on the bench, paid nothing and not ageing, until your plan swaps them into a working company. So each candidate is worth what your plan gains with them on the bench${over}, moved or swapped for anyone, working or benched, and rerolling is judged against new hands worked out the same way.`;
+      if (held) { dim($verdict); return; }
+      if (again) {
+        $verdict.innerHTML = `<div class="tr-verdict muted"><span class="tr-verdict-take">Judging ${hand.asked.length > 1 ? 'the candidates' : `Candidate ${LETTERS[hand.asked[0]]}`}…</span>${busyBar()}<small>Your plan is worked out again with ${hand.asked.length > 1 ? 'each of them' : 'them'}.</small></div><p class="tr-calc-sub">${note}</p>`;
+        return;
+      }
       if (hand.pending) {
-        $verdict.innerHTML = `<div class="tr-verdict muted"><span class="tr-verdict-take">Judging new hands<span data-judged>${judgedText(hand.judged)}</span>…</span>${timedBar(hand.judged.done / hand.judged.of)}<small>Your plan is worked out again with each of ${Summary.BENCH_DEALT * 5} candidates the game could deal, a few seconds the first time today.</small></div><p class="tr-calc-sub">${note}</p>`;
+        $verdict.innerHTML = `<div class="tr-verdict muted"><span class="tr-verdict-take">Judging new hands<span data-judged>${judgedText(hand.judged)}</span>…</span>${timedBar(hand.judged.done / hand.judged.of)}<small>Your plan is worked out again with each of ${Summary.BENCH_DEALT * EC.RARITIES.length} candidates the game could deal, a few seconds the first time today.</small></div><p class="tr-calc-sub">${note}</p>`;
         return;
       }
       const best = hand.best, name = `Candidate ${LETTERS[best.i]}`, { p } = best;
@@ -643,17 +699,12 @@ const EmployeeHireForm = (() => {
         take = 'Leave the slot empty';
         why = 'Your plan has no use for any of these candidates, and a reroll is unlikely to find one it has by enough to pay for it.';
       }
-      $verdict.innerHTML = `<div class="tr-verdict${hand.take === 'hire' ? '' : ' muted'}"><span class="tr-verdict-take">${take}</span><small>${why}</small></div>
+      $verdict.innerHTML = `<div class="tr-verdict${hand.take === 'hire' ? '' : ' muted'}" data-benched><span class="tr-verdict-take">${take}</span><small>${why}</small></div>
         <p class="tr-calc-sub">${note} Each reroll is priced at what its 10 energy would earn otherwise (the next reroll's ${signedPP(nextPrice(hand.prices))} PP).</p>`;
     }
 
-    if ($body) {
     $body.addEventListener('input', ev => {
       const t = ev.target;
-      if (t.dataset.c !== undefined) {
-        recruit.company = recruitEntry().company._id;
-      }
-      if (!t.dataset.k) return;
       const i = +t.dataset.c, k = t.dataset.k, c = handOf(recruit.company)[i];
       c[k] = t.value;
       if (k === 'rarity' || k === 'gender' || k === 'trait') {
@@ -717,16 +768,14 @@ const EmployeeHireForm = (() => {
       else if (t.dataset.rClear !== undefined) delete recruit.hands[recruit.company];
       else return;
       saveRecruit(); render();
-      // The reroll count prices Next actions' Recruit rows and Keep or replace too.
       if (t.dataset.rClear === undefined) host.onRerolls();
       // Keep the focus on the button pressed (Undo goes with the count: then "I rerolled").
       const again = ['rRerolled', 'rClear', 'rUndo'].find(k => t.dataset[k] !== undefined);
       const attr = again.replace(/[A-Z]/g, ch => `-${ch.toLowerCase()}`);
       ($body.querySelector(`[data-${attr}]`) || $body.querySelector('[data-r-rerolled]'))?.focus();
     });
-    }
 
-    return { render, renderResult, judged, hirePrefs, prefsHtml, typicalHireHarm,
+    return { render, renderResult, placesLanded, judged, hirePrefs, prefsHtml, typicalHireHarm,
       get rerolls() { return recruit.rerolls; },
       syncDay,
       /** The form for another company's hand. */
@@ -744,11 +793,15 @@ const EmployeeHireForm = (() => {
         if (!movesJob || movesJob.batch.status === 'pending' || movesJob.drawn) return false;
         return movesJob.drawn = true;
       },
-      /** An account loaded. A hire since the last load clears the hand they
-       * came from, so its typed cards go: their company's, or, once they have
-       * moved on, the hand typed last. The day's rerolls stay counted: their
-       * energy is spent. */
+      /** An account loaded: the form takes up its record. A hire since its
+       * last load clears the hand they came from, so its typed cards go: their
+       * company's, or, once they have moved on, the hand typed last. The day's
+       * rerolls stay counted: their energy is spent. */
       loaded() {
+        if (host.team.userId !== account) {
+          account = host.team.userId;
+          recruit = loadRecruit();
+        }
         if (recruit.seen) {
           const was = new Set(recruit.seen);
           for (const x of host.team.companies) for (const emp of x.employees) {
@@ -757,7 +810,11 @@ const EmployeeHireForm = (() => {
             delete recruit.hands[moved ? recruit.company : x.company._id];
           }
         }
-        recruit.seen = host.team.companies.flatMap(x => x.employees.map(emp => emp._id));
+        // With a company or an employee list missing, who works there is still
+        // who did: they are no hires on the load that has them again.
+        const here = host.team.companies.flatMap(x => x.employees.map(emp => emp._id));
+        if (isWhole(host.team)) recruit.seen = here;
+        else if (recruit.seen) recruit.seen = [...new Set([...recruit.seen, ...here])];
         saveRecruit();
       } };
   }

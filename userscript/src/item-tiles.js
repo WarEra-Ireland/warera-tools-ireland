@@ -10,6 +10,8 @@
  */
 const ItemTiles = (() => {
   const MARK = 'data-irish-mark';
+  // `clear` takes every mark off the page, `marks` counts them.
+  const { clear, count: marks } = GameLook.marks(MARK);
   const ICONS = {
     Craft: 'M4 20 15 9l-2-2L2 18zm5-17 1-2q11 3 13 14l-2 1-5-7-1 1-3-3 1-1z',
     Open: 'M2 10h20v11H2Zm9 2v3h2v-3ZM2 9V7a4 4 0 0 1 4-4h12a4 4 0 0 1 4 4v2Z',
@@ -57,9 +59,10 @@ const ItemTiles = (() => {
     el.setAttribute(MARK, sign);
     const corner = 'position:absolute;top:0;left:0;z-index:3;pointer-events:none;';
     if (m.action) {
-      const colors = m.action === 'Dismantle' ? 'color:#ACC4C9;background:linear-gradient(115deg,#203033,#172225);'
-        : 'color:#9FCCAA;background:linear-gradient(115deg,#20462D,#102616);';
-      el.style.cssText = corner + colors + 'display:grid;place-items:center;width:18px;height:18px;border-radius:50%;box-shadow:0 0 0 1px #090E0F;';
+      const { gray, green } = GameLook.schemes;
+      const colors = m.action === 'Dismantle' ? `color:${gray.text};background:linear-gradient(115deg,${gray.flat},${gray.deep});`
+        : `color:${green.text};background:linear-gradient(115deg,#20462D,${green.deep});`;
+      el.style.cssText = corner + colors + `display:grid;place-items:center;width:18px;height:18px;border-radius:50%;box-shadow:0 0 0 1px ${GameLook.colour.edge};`;
       el.append(actionIcon(m.action));
     } else {
       el.style.cssText = corner + GameLook.badge(m.go ? 'green' : 'gray', true);
@@ -67,13 +70,6 @@ const ItemTiles = (() => {
     }
     box.append(el);
   }
-
-  /** Takes every mark off the page. */
-  function clear() {
-    for (const el of document.querySelectorAll(`[${MARK}]`)) el.remove();
-  }
-
-  const marks = () => document.querySelectorAll(`[${MARK}]`).length;
 
   return { all, mark, clear, marks };
 })();

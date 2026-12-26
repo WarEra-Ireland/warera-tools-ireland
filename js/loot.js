@@ -14,9 +14,9 @@
  */
 const LootAdvisorTool = (() => {
   const LC = LootCore, LM = LootMarket;
-  const { CASES } = LM;
+  const { CASES, itemName, sum } = LM;
   const $out = document.getElementById('loot-out');
-  const steps = makeSteps(document.getElementById('loot-steps'));
+  const steps = makeSteps(document.getElementById('loot-steps'), ['Reading scrap, steel and case prices', 'Reading recent gear sales']);
   const setStatus = makeStatus(document.getElementById('loot-status'));
 
   const STORE_KEY = 'warera:loot-advisor';
@@ -32,31 +32,20 @@ const LootAdvisorTool = (() => {
   const MAP_ACROSS = 10;
   // A sell order this far above the buy orders is worth pointing out.
   const ASK_GAP = 0.02;
-  const STAT_LABEL = { attack: 'Attack', criticalChance: 'Critical chance', criticalDamages: 'Critical damage',
-                       armor: 'Armor', dodge: 'Dodge', precision: 'Precision' };
 
-  const cap = (x) => x ? x[0].toUpperCase() + x.slice(1) : x;
-  const statLabel = (k) => STAT_LABEL[k] || escapeHtml(cap(k));
-  // An item's name, safe to put in markup.
-  const itemName = (item) => escapeHtml(cap(item.slot === 'weapon' ? item.code : item.slot));
-  const money = (x, d = 2) => x == null ? '—' : `${x < 0 ? '−' : ''}₿${Math.abs(x).toLocaleString('en', { minimumFractionDigits: d, maximumFractionDigits: d })}`;
-  // A sum of money: whole from a thousand up.
-  const sum = (x) => money(x, Math.abs(x) >= 1000 ? 0 : 2);
-  const count = (x) => Math.round(x).toLocaleString('en');
-  const pct = (x) => `${(x * 100).toFixed(0)}%`;
+  const statLabel = (k) => SKILL_LABEL[k] || escapeHtml(cap(k));
+  const pct = (x) => `${Figures.num(x * 100, 0)}%`;
   // A drop chance: whole percent from 10%, finer below.
-  const chance = (x) => { const v = x * 100; return `${v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1) : v.toFixed(2)}%`; };
+  const chance = (x) => { const v = x * 100; return `${Figures.num(v, v >= 10 ? 0 : v >= 1 ? 1 : 2)}%`; };
   // A value against the one it is compared with, coloured by its sign.
   const versus = (value, base) => {
     const x = value / base - 1;
-    return `<span class="${x >= 0 ? 'loot-up' : 'loot-down'}">${x < 0 ? '−' : '+'}${(Math.abs(x) * 100).toFixed(1)}%</span>`;
+    return `<span class="${x >= 0 ? 'loot-up' : 'loot-down'}">${x < 0 ? '−' : '+'}${Figures.num(Math.abs(x) * 100, 1)}%</span>`;
   };
   // What a scrap is worth in a craft, against selling it. Past -100% the
   // craft's steel costs more than its rolls sell for.
   const worth = (value, scrapPrice, unit = '') => `${money(value, 3)}${unit} ${versus(value, scrapPrice)}`;
   const andList = (xs) => xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}` : xs.join('');
-  // Rolls' chances are summed, so every roll sold is 1 within rounding.
-  const sellsAll = (o) => o.sellShare > 1 - 1e-9;
   const rarityName = (r, text = cap(r)) => `<span class="loot-rarity" style="color:${rarityColour(r)}">${text}</span>`;
   // The action a tile or readout settles on: filled when it is the one that beats selling.
   const verb = (text, go) => `<b class="loot-verb ${go ? 'loot-go' : 'loot-hold'}">${text}</b>`;
@@ -93,7 +82,7 @@ const LootAdvisorTool = (() => {
   }
   // A typed field as a number, null when blank or not one.
   function typedNumber(k) {
-    const s = view.typed[k].trim(), v = s === '' ? NaN : Number(s.replace(/,/g, ''));
+    const v = Figures.read(view.typed[k]);
     return Number.isFinite(v) && v >= 0 ? v : null;
   }
 
@@ -137,7 +126,6 @@ const LootAdvisorTool = (() => {
     return f;
   }
 
-  const lineFor = LM.lineFor;
   // What the squares and meters of a roll map stand for.
   const KEY = '<span class="loot-key"><span><i class="loot-sell"></i>Sell it</span><span><i></i>Dismantle</span><span><i class="loot-key-pace"></i>sold a day</span></span>';
 
@@ -152,13 +140,13 @@ const LootAdvisorTool = (() => {
   // bought at.
   function tickerRow() {
     const buying = view.mode === 'buy';
-    const chip = (k, label, live) => `<label class="loot-chip">${label} ₿${field(k, '', `${label} price`, live, 'decimal')}</label>`;
+    const chip = (k, label, live) => `<label class="loot-chip">${label} ₿${field(k, '', `${label} price`, Figures.num(live), 'decimal')}</label>`;
     return `<div class="loot-ticker">
       ${buying ? chip('bscrap', 'Scrap', market.scrapBuy) : chip('scrap', 'Scrap', market.scrapPrice)}${chip('steel', 'Steel', market.steelPrice)}
       ${CASES.map(c => buying ? chip('b' + c.code, c.one, market.cases[c.code].buy) : chip('p' + c.code, c.one, market.cases[c.code].sell)).join('')}
       <label class="loot-chip loot-check" title="Dismantle the rolls below the line and craft again with their scraps"><input type="checkbox" data-loot-reroll ${view.reroll ? 'checked' : ''}> Re-craft weak rolls</label>
       <span class="loot-ticker-end">
-        <button type="button" class="loot-refresh" data-loot-refresh title="Read the prices again">↻ ${market.at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</button>
+        <button type="button" class="loot-refresh" data-loot-refresh title="Read the prices again">↻ ${Figures.time(market.at)}</button>
         ${sectionHelp('How the Loot Advisor counts', helpText())}
       </span>
     </div>`;
@@ -233,17 +221,17 @@ const LootAdvisorTool = (() => {
   }
 
   // A case: sell or open, for the count typed (one case when blank).
-  function caseTile(c, f) {
+  function caseTile(c) {
     const own = `<span class="loot-own">${field(c.code, 'loot-n', c.many, '0')} ${c.many}</span>`;
     if (c.price == null) return `<section class="loot-tile"><div class="loot-tile-head">${own}</div><div class="loot-none">No buy orders now. Type a ${c.one} price above.</div></section>`;
     const chips = [];
     if (c.opens) {
       chips.push(c.plan.listed >= 1 ? `Sell <b>~${count(c.plan.listed)}</b> drops` : `Sell <b>${pct(c.open.sellShare)}</b> of drops`,
-                 `Dismantle the rest: <b>${c.n ? count(c.plan.scraps) : c.open.scraps.toFixed(1)}</b> scraps`);
+                 `Dismantle the rest: <b>${c.n ? count(c.plan.scraps) : Figures.num(c.open.scraps, 1)}</b> scraps`);
       // The item most over what the market takes in a day.
       const deep = c.open.rarities.flatMap(r => market.gear.find(g => g.rarity === r.rarity).items.map(item => {
         const grid = market.grids[item.code];
-        return { r, item, grid, listed: c.n * r.share * item.chance * LC.sellRule(item, grid, r.keep).share };
+        return { r, item, grid, listed: c.n * r.share * item.chance * LC.sellShare(grid, r.keep) };
       })).filter(x => x.grid?.perDay && x.listed > DEPTH_SHARE * x.grid.perDay).sort((x, y) => y.listed / y.grid.perDay - x.listed / x.grid.perDay)[0];
       if (deep) chips.push(warn(`~${count(deep.listed)} ${cap(deep.r.rarity)} ${itemName(deep.item)} to sell, ${count(deep.grid.perDay)} sold a day`, 'Expect a slow sale or lower prices.'));
     } else {
@@ -307,7 +295,7 @@ const LootAdvisorTool = (() => {
   // what choosing it brings (`chosenFigure(option)`: for loot held, what a
   // scrap is worth in it), its roll map, and the roll tapped.
   function mapsBlock(f, g, chosenFigure) {
-    const line = lineFor(f, g), mine = f.opts.filter(o => o.rarity === g.rarity);
+    const line = LM.lineFor(f, g), mine = f.opts.filter(o => o.rarity === g.rarity);
     const goFor = f.groups[market.gear.indexOf(g)][0];
     const figure = chosenFigure || ((o) => `<b>${worth(o.value, f.p.scrapPrice, ' a scrap')}</b>${
       o === goFor && o.value > f.p.scrapPrice ? ` <span class="loot-tag loot-tag-best" title="The ${cap(g.rarity)} craft to go for">best</span>` : ''}`);
@@ -360,7 +348,7 @@ const LootAdvisorTool = (() => {
       // The gear a case ends as is mostly its scraps crafted, so it sells at that craft's pace.
       const b = LC.buyCase(c.open, { ask, craft: f.top, steelPrice }), pace = f.top ? f.paceOf(f.top) : null;
       routes.push({
-        label: `Open ${c.many}`, needs: `1 ${c.one} + ${(b.steel / steelPrice).toFixed(1)} steel · ${money(b.outlay)}`,
+        label: `Open ${c.many}`, needs: `1 ${c.one} + ${Figures.num(b.steel / steelPrice, 1)} steel · ${money(b.outlay)}`,
         ret: b.ret, profit: b.profit, unit: 'case', pace,
       });
     }
@@ -405,7 +393,7 @@ const LootAdvisorTool = (() => {
     const modes = `<div class="loot-seg loot-mode" role="group">${MODES.map(([k, label]) =>
       `<button type="button" data-loot-mode="${k}" aria-pressed="${view.mode === k}">${label}</button>`).join('')}</div>`;
     $out.innerHTML = modes + tickerRow() + (f
-      ? view.mode === 'buy' ? buyPanel(f) : `${scrapPanel(f)}<div class="loot-tiles">${f.cases.map(c => caseTile(c, f)).join('')}</div>`
+      ? view.mode === 'buy' ? buyPanel(f) : `${scrapPanel(f)}<div class="loot-tiles">${f.cases.map(c => caseTile(c)).join('')}</div>`
       : '<section class="loot-panel"><div class="loot-none">Type a scrap price and a steel price to compare.</div></section>');
     if (key) {
       const el = $out.querySelector(`[data-loot-k="${key}"]`);
@@ -445,7 +433,6 @@ const LootAdvisorTool = (() => {
   // --- Wiring ---
 
   $out.addEventListener('input', e => {
-    if (!market) return;
     const k = e.target.dataset.lootK;
     if (k) view.typed[k] = e.target.value;
     else if (e.target.matches('[data-loot-reroll]')) view.reroll = e.target.checked;
@@ -460,7 +447,6 @@ const LootAdvisorTool = (() => {
       load({ fresh: true });
       return;
     }
-    if (!market) return;
     const mode = hit('[data-loot-mode]'), buy = hit('[data-loot-buy]');
     const roll = hit('[data-loot-roll]'), rarity = hit('[data-loot-rarity]');
     if (mode) {
@@ -481,7 +467,6 @@ const LootAdvisorTool = (() => {
     }
     else if (roll) view.pick = view.pick === roll.dataset.lootRoll ? null : roll.dataset.lootRoll;
     else if (rarity) {
-      // A rarity's row opens its rolls; the open one's row closes them.
       const r = rarity.dataset.lootRarity;
       view.closed = r === view.rarity ? !view.closed : false;
       view.rarity = r;

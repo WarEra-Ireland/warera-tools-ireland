@@ -10,17 +10,14 @@ const TrainingCard = (() => {
   const SOURCE = { asg: 'green', train: 'amber', hire: 'gray' };
   const CSS = `
     .tv-head { flex-wrap: wrap; row-gap: 4px; }
-    .tv-figure { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; color: var(--muted); }
-    .tv-figure b { font-size: 1.5rem; line-height: 1.1; color: var(--go); font-variant-numeric: tabular-nums; ${GameLook.titleFont} ${GameLook.stroke} }
-    .tv-figure.flat b { font-size: 1rem; color: var(--text); }
+    .tv-gain b { color: var(--go); }
+    .tv-flat b { font-size: 1rem; }
     .tv-split { margin-top: 9px; gap: 2px; }
-    .tv-split i, .tv-key i { background: ${GameLook.bar('gray')}; }
-    .tv-split i.green, .tv-key i.green { background: ${GameLook.bar('green')}; }
-    .tv-split i.amber, .tv-key i.amber, .tv-fill.amber { background: ${GameLook.bar('amber')}; }
-    .tv-keys { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 7px; font-size: .75rem; color: var(--muted); }
-    .tv-key { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-    .tv-key i { width: 8px; height: 8px; border-radius: 2px; }
-    .tv-key b { color: var(--text); font-weight: inherit; font-variant-numeric: tabular-nums; }
+    .tv-split i, .legend i { background: ${GameLook.bar('gray')}; }
+    .tv-split i.green, .legend i.green { background: ${GameLook.bar('green')}; }
+    .tv-split i.amber, .legend i.amber, .tv-fill.amber { background: ${GameLook.bar('amber')}; }
+    .legend i { width: 8px; height: 8px; border-radius: 2px; }
+    .legend b { color: var(--text); font-weight: inherit; font-variant-numeric: tabular-nums; }
     .tv-meters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
     .tv-meter .track { margin-top: 7px; }
     .tv-meter .tags { margin-top: 7px; }
@@ -39,17 +36,14 @@ const TrainingCard = (() => {
     .tv-val.neg { color: var(--bad); }
     .tv-val small { font-size: .75rem; color: var(--muted); }
     .tv-worth { grid-column: 2 / -1; height: 3px; }
-    .tv-more { display: block; padding-top: 5px; border-top: 1px solid var(--line); font-size: .75rem; color: var(--muted); }
-    .tv-more:hover { color: var(--text); }
   `;
 
   const esc = escapeHtml;
   const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
   const money = (n, dp = 3) => `${n < 0 ? '−' : '+'}₿${Math.abs(n).toFixed(dp)}`;
-  const productName = (code, fallback) => ITEMS[code]?.name || fallback || code;
 
   const tag = (text, tone = '') => `<span class="tag${tone ? ` ${tone}` : ''}">${text}</span>`;
-  const more = ({ n, href }, word, many = `${word}s`) => n > 0 ? `<a class="tv-more" href="${Dock.site}${href}" target="_blank" rel="noopener">${plural(n, `more ${word}`, `more ${many}`)} ↗</a>` : '';
+  const more = ({ n, href }, word, many = `${word}s`) => n > 0 ? `<a class="more" href="${Dock.site}${href}" target="_blank" rel="noopener">${plural(n, `more ${word}`, `more ${many}`)} ↗</a>` : '';
   const section = (title, meta, rows, tail = '') => !rows && !tail ? '' : `<section class="sec">
       <div class="sec-head tv-head"><h3>${title}</h3><span class="grow"></span>${meta}</div>
       <div class="tv-acts">${rows}</div>${tail}</section>`;
@@ -89,7 +83,7 @@ const TrainingCard = (() => {
   const PART = { move: 'Move', swap: 'Swap', switch: 'Switch', give: 'Give tool', remove: 'Remove tool' };
   // A step's part: the verb, who or what it is about, and where to or how.
   const partOf = p => p.kind === 'run' ? { verb: p.disable ? 'Disable' : 'Enable', who: p.disable || p.enable, more: p.disable && p.enable ? `then enable ${p.enable}` : '' }
-    : { verb: PART[p.kind], who: p.who, more: p.swaps || (p.kind === 'move' ? `to ${p.to}` : p.kind === 'switch' ? `to ${productName(p.product, p.to)}` : p.tool || '') };
+    : { verb: PART[p.kind], who: p.who, more: p.swaps || (p.kind === 'move' ? `to ${p.to}` : p.kind === 'switch' ? `to ${ITEMS[p.product]?.name || p.to}` : p.tool || '') };
   const partText = p => { const { verb, who, more } = partOf(p); return `${verb} ${who}${!more ? '' : p.swaps ? ` (${more})` : p.tool ? `: ${more}` : p.kind === 'run' ? `, ${more}` : ` ${more}`}`; };
   function stepRow(x, best) {
     const p = x.parts.find(part => part.kind === 'run') || x.parts[0], rest = x.parts.filter(part => part !== p);
@@ -105,13 +99,13 @@ const TrainingCard = (() => {
 
   function gainSection({ gain }) {
     const head = `<div class="sec-head tv-head"><h3>Profit to gain</h3><span class="grow"></span>${gain.earning == null ? '' : tag(`Earning ₿${gain.earning.toFixed(2)} a day`)}</div>`;
-    if (!gain.priced) return `<section class="sec">${head}<div class="tv-figure flat"><b>No prices</b></div></section>`;
-    if (!gain.total) return `<section class="sec">${head}<div class="tv-figure flat"><b>${gain.waiting ? 'Working it out' : 'Nothing to gain now'}</b></div></section>`;
+    if (!gain.priced) return `<section class="sec">${head}<div class="figure tv-flat"><b>No prices</b></div></section>`;
+    if (!gain.total) return `<section class="sec">${head}<div class="figure tv-flat"><b>${gain.waiting ? 'Working it out' : 'Nothing to gain now'}</b></div></section>`;
     const { sources, total } = gain;
     return `<section class="sec">${head}
-      <div class="tv-figure"><b>${money(total, 2)}</b><span>a day</span></div>
+      <div class="figure tv-gain"><b>${money(total, 2)}</b><span>a day</span></div>
       <div class="track tv-split" aria-hidden="true">${sources.map(x => `<i class="${SOURCE[x.key]}" style="flex:${(x.value / total).toFixed(4)}"></i>`).join('')}</div>
-      <div class="tv-keys">${sources.map(x => `<a class="tv-key" href="${Dock.site}${x.href}" target="_blank" rel="noopener"><i class="${SOURCE[x.key]}"></i>${x.label} <b>${money(x.value, 2)}</b></a>`).join('')}</div>
+      <div class="legend">${sources.map(x => `<a href="${Dock.site}${x.href}" target="_blank" rel="noopener"><i class="${SOURCE[x.key]}"></i>${x.label} <b>${money(x.value, 2)}</b></a>`).join('')}</div>
     </section>`;
   }
 
@@ -133,7 +127,8 @@ const TrainingCard = (() => {
   /** The summary as HTML. `steps`: the guide's list as HTML, in place of the rows it takes in: all but what to check. */
   function card(summary, steps = '') {
     const c = EmployeeSummaryCard.of(summary);
-    if (!c.employees) return '<p class="note">No employees. Hire into one of your companies to start training.</p>';
+    const missing = c.missing ? `<p class="note warn">${esc(EmployeeSummaryCard.missingText(c.missing))}</p>` : '';
+    if (!c.employees) return missing || '<p class="note">No employees. Hire into one of your companies to start training.</p>';
     const spendBest = bestOf(c.spend.rows), planBest = bestOf(c.plan.rows);
     const covers = (!c.spend.covers ? '' : c.spend.covers.actions > 0 ? tag(`Energy for ${c.spend.covers.actions} of ${c.spend.covers.of}`, 'up') : tag('No energy yet'))
       // Each Recruiter at work scouts one hand a day; the game's own words.
@@ -144,7 +139,7 @@ const TrainingCard = (() => {
       + section('Spend energy', covers, c.spend.rows.map(a => spendRow(a, spendBest)).join(''), more(c.spend.more, 'action'))
       + section('Assignments', planMeta, c.plan.rows.map(x => stepRow(x, planBest)).join(''), more(c.plan.more, 'step')))
       + section('Check', '', c.check.rows.map(a => act(checkRow(a))).join(''), more(c.check.more, 'to check', 'to check'));
-    return (steps ? '' : gainSection(c) + meterSection(c)) + (list || (c.plan.running ? '' : '<p class="note">Nothing to do right now.</p>')) + (steps ? gainSection(c) + meterSection(c) : '');
+    return missing + (steps ? '' : gainSection(c) + meterSection(c)) + (list || (c.plan.running ? '' : '<p class="note">Nothing to do right now.</p>')) + (steps ? gainSection(c) + meterSection(c) : '');
   }
 
   return { card, CSS };

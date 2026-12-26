@@ -1,35 +1,23 @@
 /* Management points and manager pricing. */
 const ManagerCore = (() => {
+  const Skills = typeof SkillRules !== 'undefined' ? SkillRules : require('./skill-rules.js');
   /*
    *  Management points are the skill's value at a level: gameConfig
    *  skills.management.levels[n].value, 1-11 for levels 0-10. Mastery
    *  and strategic-resource bonuses add levels on top, and past the table
    *  the game carries on by its last step (its skill value lookup), so a
    *  manager contract's `managementLevel` of 11 is 12 points and nothing
+   *  here is capped. A profile's management total already counts them.
    *  `levels` is that config object; without it, the game's own table.
    */
-  const GAME_LEVELS = Object.fromEntries(Array.from({ length: 11 }, (_, n) => [n, { value: n + 1 }]));
-  const topLevel = levels => Math.max(...Object.keys(levels).map(Number));
-  function levelPoints(level, levels) {
-    if (levels[level] !== undefined) return levels[level].value;
-    const top = topLevel(levels);
-    if (level <= 0 || top < 1) return levels[0]?.value ?? 0;
-    return levels[top].value + (level - top) * (levels[top].value - levels[top - 1].value);
-  }
+  const GAME_POINTS = Array.from({ length: 11 }, (_, n) => n + 1);
+  const pointsByLevel = levels => levels ? Object.values(levels).map(l => l.value) : GAME_POINTS;
   function pointsFromLevel(level, levels) {
-    return levelPoints(Number.isFinite(level) ? Math.max(0, Math.round(level)) : 0, levels || GAME_LEVELS);
-  }
-  // The game's inverse (module 86436 fw): nearest level, from 0 up to the
-  // table's top level, the range an offer's minimum can take.
-  function levelFromPoints(pts, levels) {
-    const table = levels || GAME_LEVELS;
-    const zero = levelPoints(0, table), step = levelPoints(1, table) - zero;
-    const n = Math.round((pts - zero) / step);
-    return Number.isFinite(n) ? Math.min(topLevel(table), Math.max(0, n)) : 0;
+    return Skills.skillValueAtLevel(pointsByLevel(levels), Number.isFinite(level) ? Math.max(0, Math.round(level)) : 0);
   }
   // The points of the top ordinary level (11): the market quotes manager
   // pay for a manager with this many (the client divides by it).
-  const ordinaryMaxPoints = levels => levelPoints(topLevel(levels || GAME_LEVELS), levels || GAME_LEVELS);
+  const ordinaryMaxPoints = levels => pointsByLevel(levels).at(-1);
 
   // Money in the game has 6 decimals (module 88445 yL).
   const round6 = x => Number.isFinite(x) ? Math.round(x * 1e6) / 1e6 : 0;
@@ -40,7 +28,7 @@ const ManagerCore = (() => {
    *
    *  productionPerPoint (employee.getManagerPointValue) is the PP per hour
    *  one Management point adds there: 2 % of the employees' unboosted
-   *  output. marginPerPP is money per PP of the company's product. The
+   *  output, floored to 0.01. marginPerPP is money per PP of the company's product. The
    *  owner pays hourlyWage = rate × points every hour the company is
    *  enabled. An inactive manager (isInactive, 3 days offline) gives no
    *  bonus and accrues no pay, so both sides are zero.
@@ -97,23 +85,23 @@ const ManagerCore = (() => {
    *  points, so 8 keeps the 1-point managers out and still fills.
    */
   const SUGGESTED_MIN_POINTS = 8;
-  const topRate = band => Math.max(band.max, Math.min(band.top ?? band.max, band.cap ?? band.max));
+  const topRate = band => Math.max(band.max, Math.min(band.top ?? band.max, band.cap));
   const profitAt = (breakEvenRate, rate, pts) => rate == null ? null : HOURS * pts * (breakEvenRate - rate);
 
   // The highest 4-decimal rate strictly under break-even.
   const stepUnder = breakEvenRate => round6(Math.ceil(round6(breakEvenRate * 1e4)) / 1e4 - 1e-4);
 
   /*
-   *  The churn floor (in the spirit of planner-churn ticket 02). A change
-   *  must gain at least MIN_GAIN a day after a price allowance: margins
-   *  move, so PRICE_U of the change in value a manager adds doesn't count.
-   *  A pay cut changes no value, so only the floor applies to it.
+   *  The churn floor. A change must gain at least MIN_GAIN a day after a
+   *  price allowance: margins move, so PRICE_U of the change in value a
+   *  manager adds doesn't count. A pay cut changes no value, so only the
+   *  floor applies to it.
    */
   const CHURN = { minGain: 0.05, priceU: 0.05 };
   const robustGain = (gain, valueChange) => gain - CHURN.priceU * Math.abs(valueChange);
   const clears = (gain, valueChange) => robustGain(gain, valueChange) >= CHURN.minGain;
 
-  function hireAdvice({ breakEvenRate, band, minPoints = SUGGESTED_MIN_POINTS }) {
+  function hireAdvice({ breakEvenRate, band }) {
     if (!band) return null;
     const top = topRate(band);
     let verdict, rate = null;
@@ -123,12 +111,12 @@ const ManagerCore = (() => {
       const under = stepUnder(breakEvenRate);
       if (under >= band.min) { verdict = 'slow'; rate = under; } else verdict = 'lose';
     }
-    const profitMin = profitAt(breakEvenRate, rate, minPoints);
+    const profitMin = profitAt(breakEvenRate, rate, SUGGESTED_MIN_POINTS);
     // Posting undoes nothing, so a vacancy needs less than a change: the
     // floor, and still a profit after the price allowance.
-    const worth = profitMin != null && profitMin >= CHURN.minGain && robustGain(profitMin, HOURS * minPoints * breakEvenRate) >= 0;
-    return { verdict, rate, top, minPoints, minLevel: levelFromPoints(minPoints), worth,
-      profitMin, profitMax: profitAt(breakEvenRate, rate, band.points ?? ordinaryMaxPoints()) };
+    const worth = profitMin != null && profitMin >= CHURN.minGain && robustGain(profitMin, HOURS * SUGGESTED_MIN_POINTS * breakEvenRate) >= 0;
+    return { verdict, rate, top, minPoints: SUGGESTED_MIN_POINTS, worth,
+      profitMin, profitMax: profitAt(breakEvenRate, rate, band.points) };
   }
 
   /*
@@ -168,7 +156,7 @@ const ManagerCore = (() => {
       const target = round6(Math.min(stepUnder(be), topRate(band)));
       if (target >= band.min && target < contract.rateManagement) {
         const gain = HOURS * pts * (contract.rateManagement - target);
-        cut = { rate: target, gain, profit: row.profitDay + gain, worth: clears(gain, 0) };
+        cut = { rate: target, gain, worth: clears(gain, 0) };
       }
     }
 
@@ -180,7 +168,7 @@ const ManagerCore = (() => {
       const gapCost = Math.max(0, row.profitDay) * gapHours / HOURS;
       const valueChange = HOURS * hire.minPoints * be - row.valueDay;
       replace = { rate: hire.rate, minPoints: hire.minPoints, verdict: hire.verdict, profit: hire.profitMin, gain,
-        gapHours, gapCost, availableAt, worth: clears(gain, valueChange) && gapCost <= PAYBACK_DAYS * gain };
+        gapHours, availableAt, worth: clears(gain, valueChange) && gapCost <= PAYBACK_DAYS * gain };
     }
 
     const fire = row.profitDay < 0 && !cut && !replace
@@ -188,9 +176,9 @@ const ManagerCore = (() => {
 
     const options = [cut, replace].filter(o => o?.worth);
     const best = options.sort((a, b) => b.gain - a.gain)[0];
-    const verdict = best === cut && cut ? 'cut' : best ? 'replace'
+    const verdict = best === cut ? 'cut' : best ? 'replace'
       : fire?.worth ? 'fire' : 'keep';
-    return { verdict, cut, replace, fire, availableAt };
+    return { verdict, cut, replace, fire };
   }
 
   /*
@@ -260,15 +248,14 @@ const ManagerCore = (() => {
     // a small move doesn't ride along with a big one.
     const to = bestAssignment(ms.map(m => be.map((_, j) => profit(m, j) - (j === index.get(m.company) ? 0 : CHURN.minGain))));
     const holder = new Map(ms.map((m, i) => [index.get(m.company), i])); // company → manager index
-    const target = new Map(ms.map((m, i) => [i, to[i]]));
     const seen = new Set(), out = [];
     for (let i = 0; i < ms.length; i++) {
       if (seen.has(i) || to[i] === index.get(ms[i].company)) continue;
       // Walk back to the head of a chain (a company nobody moves into), or around a cycle.
       let head = i;
       for (let k = 0; k < ms.length; k++) {
-        const from = [...target].find(([, j]) => j === index.get(ms[head].company))?.[0];
-        if (from == null || from === i) break;
+        const from = to.indexOf(index.get(ms[head].company));
+        if (from < 0 || from === i) break;
         head = from;
       }
       const group = [];
@@ -380,7 +367,7 @@ const ManagerCore = (() => {
     return total;
   }
 
-  return { payrollTotals, payrollOptions, payrollGain, changesByManager, pointsFromLevel, levelFromPoints, companyValue, rateBand,
-    hireAdvice, offerCheck, managerAdvice, bestAssignment, placementAdvice, clears, robustGain, SUGGESTED_MIN_POINTS, CHURN, GAP_HOURS, PAYBACK_DAYS };
+  return { payrollTotals, payrollOptions, payrollGain, changesByManager, pointsFromLevel, companyValue, rateBand,
+    hireAdvice, offerCheck, managerAdvice, bestAssignment, placementAdvice, SUGGESTED_MIN_POINTS, CHURN, GAP_HOURS, PAYBACK_DAYS };
 })();
 if (typeof module !== 'undefined') module.exports = ManagerCore;

@@ -33,7 +33,7 @@
   }
   html[data-theme="light"] {
     --bg: #f4f6f9; --panel: #fff; --line: #c9cfd8; --text: #131822; --soft: #4c5767;
-    --go: #166534; --link: #1d4ed8; --focus: #1d4ed8; --press: #1f7a4d; --press-lit: #186640; --shade: 0 18px 44px rgb(19 40 45 / .22);
+    --go: #166534; --link: #1d4ed8; --focus: #1d4ed8; --press-lit: #186640; --shade: 0 18px 44px rgb(19 40 45 / .22);
     color-scheme: light;
   }
   * { box-sizing: border-box; }
@@ -110,14 +110,14 @@
   .face footer { min-height: 26px; margin-top: auto; padding: 5px 2px; border-top: 1px solid #293D41; color: #9FCCAA; font-size: 12px; }
   .card .m { margin-top: 6px; }
 
-  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .stats { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .stat { position: relative; overflow: hidden; height: 20px; border-radius: 5px; background: #172225; box-shadow: 0 0 0 1px #090E0F; font-size: 12.5px; line-height: 20px; text-shadow: 1px 1px 0 #000; color: #E4EEF0; }
   .stat > i { position: absolute; inset: 0 auto 0 0; }
   .stat > span { position: relative; padding-left: 7px; }
   .stat .waste { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, rgb(0 0 0 / .7) 0 2px, transparent 2px 4px); box-shadow: inset 2px 0 0 #fff; }
   .stat .b { position: absolute; top: 0; right: 0; height: 100%; }
   .clock { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 13px; }
-  .plan { width: min(270px, 100%); margin-top: 12px; padding: 12px; border: 1px solid #405F65; border-radius: 7px; background: #131C1E; font-size: 13px; line-height: 1.5; }
+  .plan { width: min(270px, 100%); padding: 12px; border: 1px solid #405F65; border-radius: 7px; background: #131C1E; font-size: 13px; line-height: 1.5; }
   .plan > div { display: flex; align-items: center; gap: 6px; }
   .plan strong { min-width: 44px; text-align: center; }
   .plan .b { min-width: 34px; height: 30px; font-size: 13px; }
@@ -125,20 +125,17 @@
   .plan .picks { margin-top: 9px; gap: 4px; }
   .plan .picks .b { flex: 1; min-width: 0; font-size: 12px; }
   .bars { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 14px; align-items: start; }
-  .bars .plan { margin: 0; }
-  .bars .stats { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 
   .tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
   .tile { position: relative; border-radius: 6px; background: linear-gradient(to top, var(--tint, #203033), #0D1416); box-shadow: 0 0 0 1px #090E0F; text-align: center; }
   .tile img { display: block; width: 100%; aspect-ratio: 1; padding: 5px; object-fit: contain; }
   .tile span { display: block; padding-bottom: 3px; font-size: 13px; color: #8BADB4; text-shadow: 1px 1px 0 #000; }
-  .tile .act { position: absolute; top: 0; left: 0; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: #9FCCAA; background: linear-gradient(115deg, #20462D, #102616); box-shadow: 0 0 0 1px #090E0F; }
-  .tile .act.dism { color: #ACC4C9; background: linear-gradient(115deg, #203033, #172225); }
+  .act { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: #9FCCAA; background: linear-gradient(115deg, #20462D, #102616); }
+  .act.dism { color: #ACC4C9; background: linear-gradient(115deg, #203033, #172225); }
+  .tile .act { position: absolute; top: 0; left: 0; box-shadow: 0 0 0 1px #090E0F; }
   .act svg { width: 14px; height: 14px; fill: currentColor; fill-rule: evenodd; }
   .means { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 16px; margin-top: 14px; font-size: 13px; }
   .means span { display: inline-flex; align-items: center; gap: 6px; }
-  .means .act { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: #9FCCAA; background: linear-gradient(115deg, #20462D, #102616); }
-  .means .act.dism { color: #ACC4C9; background: linear-gradient(115deg, #203033, #172225); }
   .rarities { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 6px; }
   .rarity { position: relative; padding: 9px; border-radius: 6px; background: #131C1E; box-shadow: 0 0 0 1px #090E0F; }
   .rarity.on { box-shadow: 0 0 0 1px #537B83; }
@@ -147,8 +144,7 @@
   .rarity .b { position: absolute; top: -7px; right: -2px; }
   .crafts { display: grid; grid-template-columns: repeat(7, minmax(0, 50px)); justify-content: center; gap: 5px; margin-top: 16px; }
   .crafts .tile { aspect-ratio: 1; }
-  .crafts .tile img { position: absolute; inset: 0; height: 100%; }
-  .crafts .tile img, .crafts .tile em { opacity: .55; }
+  .crafts .tile img { position: absolute; inset: 0; height: 100%; opacity: .55; }
   .crafts .tile .b { position: absolute; top: 0; left: 0; padding: 0 1px; font-size: 11px; color: #ACC4C9; }
   .crafts .tile.any { display: grid; place-items: center; font-size: 22px; }
 
@@ -170,7 +166,6 @@
   .vital.food i { background: linear-gradient(45deg, #8A3F35, #B15242); }
   .vital svg, .pill svg { width: 12px; height: 12px; fill: currentColor; flex: none; }
   .pill { display: inline-flex; align-items: center; gap: 2px; color: #9FCCAA; } .pill.down { color: #F6A7A4; }
-  .fit { display: block; }
 
   /* --- The drawer --- */
   .tools { display: grid; gap: 8px; margin-top: 28px; }
@@ -253,10 +248,10 @@
     <div>
       <h1>The Irish tools, inside the game</h1>
       <p class="soft">A free browser extension for War Era. It marks the training card, craft and candidate worth taking, right where you pick them.</p>
-      <div class="get"><a class="button" id="get" href="#install">Install the extension</a><a href="#bars" id="look">See what it does</a></div>
-      <p class="small" id="fits">For Firefox on a computer or an Android phone, and Chrome or Brave on a computer.</p>
+      <div class="get"><a class="button" id="get" href="#install">Install the extension</a><a href="#bars">See what it does</a></div>
+      <p class="small">For Firefox on a computer or an Android phone, and Chrome or Brave on a computer.</p>
     </div>
-    <figure class="game" data-window>
+    <figure class="game">
       <header>Train <button type="button" class="switch" role="switch" aria-checked="true"><svg class="flag" aria-hidden="true"><use href="#flag"/></svg>Irish tools<i aria-hidden="true"></i></button></header>
       <div class="in" inert>
         <div class="who"><span>Nora Whelan</span><span class="dim">Age 26</span><span>+₿4.20 /day</span></div>
@@ -278,7 +273,7 @@
       <p>Stripes on your bars show what the next refill would waste, or what a pill's debuff holds back.</p>
       <p>Going to bed or to work? Set when you'll be back, and it says how many hits to land and how much to eat so you return full.</p>
     </div>
-    <figure class="game" data-window>
+    <figure class="game">
       <header>Your bars <button type="button" class="switch" role="switch" aria-checked="true"><svg class="flag" aria-hidden="true"><use href="#flag"/></svg>Irish tools<i aria-hidden="true"></i></button></header>
       <div class="in" inert>
         <div class="clock"><span class="dim">23m 14s</span><span class="b green m">◷ 3h · 5 hits · Eat 3 ▾</span></div>
@@ -307,7 +302,7 @@
       <p>Every rarity and item shows what a scrap earns crafted there, against selling it. The items you hold carry the best thing to do with them, at today's prices.</p>
     </div>
     <div class="row two">
-      <figure class="game" data-window>
+      <figure class="game">
         <header>Craft Items <button type="button" class="switch" role="switch" aria-checked="true"><svg class="flag" aria-hidden="true"><use href="#flag"/></svg>Irish tools<i aria-hidden="true"></i></button></header>
         <div class="in" inert>
           <div class="rarities"><div class="rarity"><span style="color:#F6A7A4">Mythic</span><small><img src="art/scraps.webp" alt="" width="18" height="18" loading="lazy">1.46k <img src="art/steel.webp" alt="" width="18" height="18" loading="lazy">32</small><span class="b green m">+3.4%</span></div>
@@ -321,7 +316,7 @@
         </div>
         <figcaption class="unseen">The game's craft window. Mythic is marked green at 3.4% over selling the scraps, and Common loses 132%.</figcaption>
       </figure>
-      <figure class="game" data-window>
+      <figure class="game">
         <header>Inventory <button type="button" class="switch" role="switch" aria-checked="true"><svg class="flag" aria-hidden="true"><use href="#flag"/></svg>Irish tools<i aria-hidden="true"></i></button></header>
         <div class="in">
           <div class="tiles" inert><div class="tile"><img src="art/scraps.webp" alt="" width="72" height="72" loading="lazy"><span>1,904</span><i class="act m"><svg><use href="#craft"/></svg></i></div>
@@ -348,7 +343,7 @@
       <h2>Know a good hire when you're dealt one</h2>
       <p>Each candidate is ranked against the hands you could still draw. The line under them says whether to hire, reroll or leave the slot empty, and which company they'd do best in.</p>
     </div>
-    <figure class="game" data-window>
+    <figure class="game">
       <header>Recruit <button type="button" class="switch" role="switch" aria-checked="true"><svg class="flag" aria-hidden="true"><use href="#flag"/></svg>Irish tools<i aria-hidden="true"></i></button></header>
       <div class="in" inert>
         <div class="cards" style="text-align:left">
@@ -368,7 +363,7 @@
       <p>Every fighter's health, food and pill timer, in their row. Press <b>Check damage left</b> to add up both sides, in what they wear, own and could buy. On a profile, see it for one player, with what the gear would cost.</p>
     </div>
     <div class="row three">
-      <figure class="game" data-window>
+      <figure class="game">
         <header>Attackers <button type="button" class="switch" role="switch" aria-checked="true"><svg class="flag" aria-hidden="true"><use href="#flag"/></svg>Irish tools<i aria-hidden="true"></i></button></header>
         <div class="in" inert style="padding-block:6px"><div class="fighter"><i>V</i><div><p><span>Volkharrow</span><b>1.92M</b></p><div class="vitals m"><span class="vital"><i style="width:88%"></i><svg><use href="#heart"/></svg>114</span><span class="vital food"><i style="width:74%"></i><svg><use href="#food"/></svg>7</span><span class="pill"><svg><use href="#pill"/></svg>5h12m</span></div></div></div>
 <div class="fighter"><i>M</i><div><p><span>Mirelle</span><b>1.4M</b></p><div class="vitals m"><span class="vital"><i style="width:41%"></i><svg><use href="#heart"/></svg>53</span><span class="vital food"><i style="width:90%"></i><svg><use href="#food"/></svg>9</span><span class="pill"><svg><use href="#pill"/></svg>2h40m</span></div></div></div>
@@ -380,47 +375,77 @@
       </figure>
       <figure class="game">
         <header>Damage left</header>
-        <div class="in" inert><div class="fit"><template shadowrootmode="open"><style>
-    :host { --page:#0D1416;--card:#131C1E;--field:#172225;--edge:#090E0F;--line:#293D41; --text:#B5CBCF;--muted:#7AA1A9;--faint:#4A6D74;--go:#9FCCAA;--bad:#F6A7A4;--warn:#D1BD97;--focus:#368651; --tr-common:#ACC4C9;--tr-uncommon:#98CEB1;--tr-rare:#9EBFFF;--tr-epic:#C9AFFD;--tr-legendary:#C1C397;--tr-mythic:#F6A7A4; display: block; width: min(420px, 100%); margin: 6px auto; flex-shrink: 0; text-align: left; letter-spacing: normal; text-transform: none; }
+        <div class="in" inert><div><template shadowrootmode="open"><style>
+    :host { --card:#131C1E;--field:#172225;--line:#293D41;--text:#B5CBCF;--muted:#7AA1A9;--faint:#4A6D74;--focus:#368651; display: block; text-align: left; letter-spacing: normal; text-transform: none; }
     * { box-sizing: border-box; }
-    .buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
-    .buttons > span { display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;padding:0 4px;border-radius:2px;font-weight:var(--app-font-weight,600);font-size:.75rem;line-height:14px;white-space:nowrap;color:#ACC4C9;text-shadow:1px 1px 0 #000;background:linear-gradient(115deg,#172225,#0D1416);border:1px solid #405F65;border-bottom-width:2px; display: flex; max-width: 100%; padding: 4px 8px; line-height: 1.4; white-space: normal; cursor: pointer; }
-    .box { margin-top: 6px; padding: 8px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font-size: 12px; line-height: 1.35; font-weight: var(--app-font-weight, 600); font-variant-numeric: tabular-nums; }
-    .key { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-bottom: 7px; font-size: 11px; color: var(--muted); }
-    .key i { display: inline-block; width: 9px; height: 9px; margin-right: 4px; border-radius: 2px; }
-    .worn { background: #F0A35E; }
-    .owned { background: #B0672E; }
-    .most { background: repeating-linear-gradient(135deg,#6F4522 0 3px,#0D1416 3px 5px); }
+    .buttons, .periods { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
+    button { display: flex; align-items: center; justify-content: center; max-width: 100%; padding: 4px 8px; border: 1px solid #405F65; border-bottom-width: 2px; border-radius: 2px; background: linear-gradient(115deg,#172225,#0D1416);
+      color: #ACC4C9; font-size: .75rem; line-height: 1.4; font-weight: var(--app-font-weight, 600); white-space: normal; text-shadow: 1px 1px 0 #000; cursor: pointer; }
+    button:disabled { cursor: default; }
+    button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+    .periods button[aria-pressed="true"] { display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;padding:0 4px;border-radius:2px;font-weight:var(--app-font-weight,600);font-size:.75rem;line-height:14px;white-space:nowrap;color:#9FCCAA;text-shadow:1px 1px 0 #000;background:linear-gradient(115deg,#102616,#0D1416);border:1px solid #2A683E;border-bottom-width:2px; display: flex; padding: 4px 8px; line-height: 1.4; }
+    .box { margin-top: 6px; padding: 8px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font-size: 12px; line-height: 1.35;
+      font-weight: var(--app-font-weight, 600); font-variant-numeric: tabular-nums; }
+    .key { display: flex; flex-wrap: wrap; gap: 4px; margin: 7px 0; }
+    .key button { align-items: center; padding: 3px 7px; font-size: 11px; background: none; border: 1px solid transparent; color: var(--muted); }
+    .key button[aria-pressed="true"] { border-color: var(--faint); background: var(--field); color: #E4EEF0; }
+    .key i, .name i { display: inline-block; flex: none; width: 9px; height: 9px; margin-right: 5px; border-radius: 2px; }
+    .worn { background: #F0A35E; } .owned { background: #B0672E; } .most { background: repeating-linear-gradient(135deg,#6F4522 0 3px,#0D1416 3px 5px); }
     .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px; }
     .two > .left { text-align: right; }
+    .when { display: flex; justify-content: space-between; gap: 8px; color: #E4EEF0; }
+    .when span { color: var(--muted); }
     .big { font-size: 22px; line-height: 1.2; color: #E4EEF0; }
     .under, .note { font-size: 11px; color: var(--muted); }
     .bar { display: flex; gap: 1px; height: 7px; background: var(--field); border-radius: 0 3px 3px 0; overflow: hidden; }
     .left .bar { flex-direction: row-reverse; border-radius: 3px 0 0 3px; }
     .bar i { flex: none; height: 100%; }
-    .total .bar { height: 14px; margin-top: 5px; }
-    .total { padding-bottom: 8px; }
+    .total .bar { height: 10px; margin: 4px 0 3px; }
+    .total { padding: 5px 0 8px; }
+    .plot { position: relative; height: 104px; margin: 0 2px; }
+    .plot svg, .leaving svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+    .plot path, .plot line { vector-effect: non-scaling-stroke; fill: none; }
+    .grid { stroke: var(--line); stroke-width: 1; } .refill { stroke: var(--field); stroke-width: 1; }
+    .ends { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; } .picked { stroke: #E4EEF0; stroke-width: 1; }
+    .line { stroke-width: 2; stroke-linejoin: round; }
+    .plot b { position: absolute; left: 0; padding-right: 3px; font-size: 10px; font-weight: inherit; line-height: 1; color: var(--muted); background: var(--card); }
+    .dot { position: absolute; width: 10px; height: 10px; margin: -5px; border: 2px solid var(--card); border-radius: 50%; }
+    .axis { position: relative; height: 15px; margin: 3px 2px 0; font-size: 10px; color: var(--muted); }
+    .axis span { position: absolute; transform: translateX(-50%); }
+    .leaving { position: relative; height: 18px; margin: 2px 2px 0; }
     .one { padding: 4px 0; border-top: 1px solid var(--line); min-width: 0; }
     .who { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 2px; color: #E4EEF0; }
     .who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .left .who { flex-direction: row-reverse; }
+    .tops { margin-top: 7px; }
     .note { padding-top: 6px; border-top: 1px solid var(--line); }
-    :host { width: 100% !important; margin: 0 !important; }
-  </style><div class="inside"><div class="buttons"><span>Damage left ↻</span><span>Show HP and food in rows</span></div><div class="box"><div class="key"><span><i class="worn"></i>wearing</span><span><i class="owned"></i>gear they own</span><span><i class="most"></i>gear they could buy</span></div>
-<div class="total two"><div class="left"><div>Defenders</div><div class="big">2.2M</div>
-<div class="under">830k as worn · 3.1M if they buy</div><div class="bar" aria-hidden="true"><i class="worn" style="width:25.94%"></i><i class="owned" style="width:43.13%"></i><i class="most" style="width:27.81%"></i></div></div><div class="right"><div>Attackers</div><div class="big">1.6M</div>
-<div class="under">810k as worn · 3.2M if they buy</div><div class="bar" aria-hidden="true"><i class="worn" style="width:25.31%"></i><i class="owned" style="width:24.69%"></i><i class="most" style="width:50.00%"></i></div></div></div><div class="two"><div class="left"><div class="one"><div class="who"><span>Bramblefoot</span><b>1.2M</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:19.52%"></i><i class="owned" style="width:37.62%"></i><i class="most" style="width:19.05%"></i></div></div></div><div class="right"><div class="one"><div class="who"><span>Volkharrow</span><b>900k</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:23.81%"></i><i class="owned" style="width:19.05%"></i><i class="most" style="width:57.14%"></i></div></div></div></div><div class="two"><div class="left"><div class="one"><div class="who"><span>Osk</span><b>700k</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:14.29%"></i><i class="owned" style="width:19.05%"></i><i class="most" style="width:9.52%"></i></div></div></div><div class="right"><div class="one"><div class="who"><span>Mirelle</span><b>500k</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:10.48%"></i><i class="owned" style="width:13.33%"></i><i class="most" style="width:14.29%"></i></div></div></div></div><div class="two"><div class="left"><div class="one"><div class="who"><span>Kestrel Nine</span><b>310k</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:5.71%"></i><i class="owned" style="width:9.05%"></i><i class="most" style="width:13.81%"></i></div></div></div><div class="right"><div class="one"><div class="who"><span>Tam Lin</span><b>200k</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:4.29%"></i><i class="owned" style="width:5.24%"></i><i class="most" style="width:4.76%"></i></div></div></div></div>
-<div class="note">3 defenders and 3 attackers listed here, all food eaten, battle bonuses counted. Could buy: up to the most they've spent on gear in a day.</div></div></div></template></div></div>
-        <figcaption class="unseen">The damage both sides have left: 2.2 million for the defenders and 1.6 million for the attackers, with the strongest three on each side.</figcaption>
+    .caption { padding: 2px 0; font-size: 11px; color: var(--muted); }
+  </style><div class="in"><div><div class="buttons"><button type="button" data-do="read">Damage left ↻</button><button type="button" data-do="rows">Show HP and food in rows</button></div></div><div class="box"><div class="periods"><button type="button" data-period="round" aria-pressed="true">This round</button><button type="button" data-period="next" aria-pressed="false">Next round</button><button type="button" data-period="battle" aria-pressed="false">Whole battle</button></div><div class="key"><button type="button" data-gear="worn" aria-pressed="false"><i class="worn"></i>wearing</button><button type="button" data-gear="owned" aria-pressed="true"><i class="owned"></i>gear they own</button><button type="button" data-gear="most" aria-pressed="false"><i class="most"></i>all their cash too</button></div>
+<div><div class="when"><b>By 23:00 · in 2h 46m</b><span>3 refills</span></div>
+        <div class="total two"><div class="left"><div class="name"><i style="background:#5B93D6"></i>Defenders <span class="under">3</span></div><div class="big">2.6M</div>
+        <div class="under">979k worn · 3.7M all cash</div>
+        <div class="bar" aria-hidden="true"><i class="worn" style="width:25.94%"></i><i class="owned" style="width:43.13%"></i><i class="most" style="width:27.81%"></i></div><div class="under">1 out of the debuff by then</div></div><div><div class="name"><i style="background:#D9785F"></i>Attackers <span class="under">3</span></div><div class="big">1.9M</div>
+        <div class="under">956k worn · 3.8M all cash</div>
+        <div class="bar" aria-hidden="true"><i class="worn" style="width:25.31%"></i><i class="owned" style="width:24.69%"></i><i class="most" style="width:50.00%"></i></div><div class="under">1 out of the debuff by then</div></div></div></div>
+<div class="plot"><div><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line class="refill" x1="18.70" x2="18.70" y1="0" y2="100"/><line class="refill" x1="43.09" x2="43.09" y1="0" y2="100"/><line class="refill" x1="67.48" x2="67.48" y1="0" y2="100"/><line class="refill" x1="91.87" x2="91.87" y1="0" y2="100"/>
+        <line class="grid" x1="0" x2="100" y1="0" y2="0"/><line class="grid" x1="0" x2="100" y1="50" y2="50"/><line class="grid" x1="0" x2="100" y1="100" y2="100"/><line class="ends" x1="67.48" x2="67.48" y1="0" y2="100"/>
+        <path class="line" stroke="#5B93D6" d="M0.00 25.58L0.41 25.58L6.50 25.58L12.60 25.58L18.29 25.58L18.70 21.11L24.80 21.11L30.89 21.11L36.99 21.11L42.68 21.11L43.09 16.65L49.19 9.68L55.28 9.68L61.38 9.68L67.07 9.68L67.48 4.84L73.58 4.84L79.67 4.84L85.77 4.84L91.46 4.84L91.87 0.00L97.97 0.00L100.00 0.00"/><path class="line" stroke="#D9785F" d="M0.00 51.65L0.41 51.65L6.50 51.65L12.60 51.65L18.29 51.65L18.70 48.75L24.80 38.11L30.89 38.11L36.99 38.11L42.68 38.11L43.09 34.61L49.19 34.61L55.28 34.61L61.38 34.61L67.07 34.61L67.48 31.10L73.58 31.10L79.67 31.10L85.77 31.10L91.46 31.10L91.87 27.60L97.97 27.60L100.00 27.60"/><line class="picked" x1="67.48" x2="67.48" y1="0" y2="100"/></svg>
+        <b style="top:2px">2.7M</b><b style="top:calc(50% + 2px)">1.4M</b>
+        <span class="dot" style="left:67.48%;top:4.84%;background:#5B93D6"></span><span class="dot" style="left:67.48%;top:31.10%;background:#D9785F"></span></div></div><div class="axis"><span style="left:18.70%">21:00</span><span style="left:43.09%">22:00</span><span style="left:67.48%">23:00</span><span style="left:91.87%">00:00</span></div><div class="caption">Defenders ahead by 1.8M. Round ends 23:00 if they stay ahead, 00:20 if Attackers take over</div><div><div class="caption">Leaving their debuff each hour, 1 at most</div><div class="leaving"><svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Defenders: 1, Attackers: 1"><rect x="43.39" width="3" y="0.0" height="100.0" fill="#5B93D6"/><rect x="22.40" width="3" y="0.0" height="100.0" fill="#D9785F"/></svg></div></div>
+<div class="tops"><div class="two"><div class="left"><div class="one"><div class="who"><span>Bramblefoot</span><b>1.4M</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:19.52%"></i><i class="owned" style="width:37.62%"></i><i class="most" style="width:19.05%"></i></div></div></div><div><div class="one"><div class="who"><span>Volkharrow</span><b>1.1M</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:23.81%"></i><i class="owned" style="width:19.05%"></i><i class="most" style="width:57.14%"></i></div></div></div></div><div class="two"><div class="left"><div class="one"><div class="who"><span>Osk</span><b>826k</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:14.29%"></i><i class="owned" style="width:19.05%"></i><i class="most" style="width:9.52%"></i></div></div></div><div><div class="one"><div class="who"><span>Mirelle</span><b>590k</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:10.48%"></i><i class="owned" style="width:13.33%"></i><i class="most" style="width:14.29%"></i></div></div></div></div><div class="two"><div class="left"><div class="one"><div class="who"><span>Kestrel Nine</span><b>366k</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:5.71%"></i><i class="owned" style="width:9.05%"></i><i class="most" style="width:13.81%"></i></div></div></div><div><div class="one"><div class="who"><span>Tam Lin</span><b>236k</b></div><div class="bar" aria-hidden="true"><i class="worn" style="width:4.29%"></i><i class="owned" style="width:5.24%"></i><i class="most" style="width:4.76%"></i></div></div></div></div></div>
+<div class="note">The most by each time, all food eaten and pills timed for it, battle bonuses counted. Cash as the game last published it.</div></div></div></template></div></div>
+        <figcaption class="unseen">The most damage each side can do by the end of the round, in the gear they own: 2.6 million for the defenders and 1.9 million for the attackers, as a chart over the time left, with the strongest three on each side.</figcaption>
       </figure>
       <figure class="game">
         <header>On a profile</header>
-        <div class="in" inert><div class="fit"><template shadowrootmode="open"><style>
-    :host { --page:#0D1416;--card:#131C1E;--field:#172225;--edge:#090E0F;--line:#293D41; --text:#B5CBCF;--muted:#7AA1A9;--faint:#4A6D74;--go:#9FCCAA;--bad:#F6A7A4;--warn:#D1BD97;--focus:#368651; --tr-common:#ACC4C9;--tr-uncommon:#98CEB1;--tr-rare:#9EBFFF;--tr-epic:#C9AFFD;--tr-legendary:#C1C397;--tr-mythic:#F6A7A4; display: block; width: min(420px, 100%); margin: 8px auto 0; flex-shrink: 0; text-align: left; letter-spacing: normal; text-transform: none; }
+        <div class="in" inert><div><template shadowrootmode="open"><style>
+    :host { --page:#0D1416;--card:#131C1E;--field:#172225;--line:#293D41;--text:#B5CBCF;--muted:#7AA1A9;--go:#9FCCAA;--warn:#D1BD97;--focus:#368651; display: block; text-align: left; letter-spacing: normal; text-transform: none; }
     * { box-sizing: border-box; }
-    .box { padding: 0 10px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font-size: 12px; line-height: 1.4; font-weight: var(--app-font-weight, 600); font-variant-numeric: tabular-nums; }
-    .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 36px; padding: 0; background: none; border: 0; font-size: 13px; font-family:var(--app-title-font,"Cascadia Mono",Consolas,Monaco,"Courier New",monospace);font-weight:var(--app-title-font-weight,600);letter-spacing:var(--app-title-tracking,normal); }
-    .head span { font-size: 16px; color: var(--muted); }
+    .box { padding: 0 10px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font-size: 12px; line-height: 1.4;
+      font-weight: var(--app-font-weight, 600); font-variant-numeric: tabular-nums; }
+    button { font: inherit; color: inherit; cursor: pointer; }
+    button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+    .box > :first-child { margin-top: 8px; }
     .key { display: flex; flex-wrap: wrap; gap: 2px 12px; padding-bottom: 8px; font-size: 11px; color: var(--muted); }
     .key i { display: inline-block; width: 9px; height: 9px; margin-right: 4px; border-radius: 2px; }
     .means { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; padding-bottom: 8px; }
@@ -432,42 +457,47 @@
     .name { color: #E4EEF0; }
     .under { font-size: 11px; color: var(--muted); }
     .under b { font-size: 13px; font-weight: inherit; color: #E4EEF0; white-space: nowrap; }
-    .free { color: var(--go); }
-    .pay { color: var(--warn); }
+    .free { color: var(--go); } .pay { color: var(--warn); }
     .kit { display: flex; align-items: center; gap: 3px; margin-top: 4px; font-size: 11px; color: var(--muted); }
     .kit span { position: relative; width: 25px; height: 25px; border-radius: 4px; background: var(--field); }
     .kit img { display: block; width: 100%; height: 100%; padding: 2px; object-fit: contain; }
     .kit b { position: absolute; right: 1px; bottom: -1px; font-size: 10px; line-height: 1.2; font-weight: inherit; color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 1px 1px 0 #000; }
     .kit em { margin-left: 3px; font-style: normal; }
-    .bar { display: flex; gap: 2px; height: 11px; margin: 5px 0 3px; }
-    .bar i { height: 100%; }
-    .bar i:last-child { border-radius: 0 3px 3px 0; }
-    .bar { position: relative; }
+    .bar { position: relative; display: flex; gap: 2px; height: 11px; margin: 5px 0 3px; }
+    .bar i { height: 100%; } .bar i:last-child { border-radius: 0 3px 3px 0; }
     .now { background: #F0A35E; }
     .bar .plain { position: absolute; top: -2px; bottom: -2px; width: 2px; height: auto; border-radius: 0; background: #E4EEF0; box-shadow: 0 0 0 1px var(--card); }
     .key .plain { width: 2px; height: 11px; border-radius: 0; background: #E4EEF0; vertical-align: -2px; }
     .cut { display: flex; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 11px; color: var(--warn); }
     .cut::after { content: ""; flex: 1; border-top: 1px dashed #6E5521; }
-    .cut + .build, .over + .over { border: 0; }
-    .over { padding: 5px 0; }
-    .over .name { color: var(--text); }
+    .cut + .build { border: 0; } .over { padding: 5px 0; } .over .name { color: var(--text); }
     .note { padding: 7px 0; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); }
-    :host { width: 100% !important; margin: 0 !important; }
-  </style><div class="box"><span class="head" data-fold>Damage right now<span aria-hidden="true">▴</span></span>
-<div class="key"><span><i class="now"></i>with a pill</span><span><i class="plain"></i>without one</span></div>
-<div class="means"><div><b>₿18k</b>wealth</div><div><b>₿540</b>most on gear in a day</div><div><b>₿210</b>dearest piece</div></div>
-<div class="build"><div class="line"><span class="name">Wearing now</span>
-<span class="free">no gear to buy</span></div><div class="kit"><div class="kit" style="margin:0" role="img" aria-label="uncommon weapon, rare helmet, rare chest, uncommon pants, common boots, rare gloves"><span style="background:#276144"><img loading="lazy" width="25" height="25" src="art/gun.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/helmet.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/chest.webp" alt=""></span><span style="background:#276144"><img loading="lazy" width="25" height="25" src="art/pants.webp" alt=""></span><span style="background:#44555a"><img loading="lazy" width="25" height="25" src="art/boots.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/gloves.webp" alt=""></span></div></div><div class="bar" aria-hidden="true"><i class="now" style="width:36.79%"></i><i class="plain" style="left:23.93%"></i></div>
-<div class="line under"><span><b>412k</b> · no pill 268k</span><span>₿96 ammo, food, pill</span></div></div><div class="build"><div class="line"><span class="name">Best they own</span>
-<span class="free">no gear to buy</span></div><div class="kit"><div class="kit" style="margin:0" role="img" aria-label="epic weapon, rare helmet, epic chest, rare pants, rare boots, rare gloves"><span style="background:#583582"><img loading="lazy" width="25" height="25" src="art/sniper.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/helmet.webp" alt=""></span><span style="background:#583582"><img loading="lazy" width="25" height="25" src="art/chest.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/pants.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/boots.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/gloves.webp" alt=""></span></div></div><div class="bar" aria-hidden="true"><i class="now" style="width:61.61%"></i><i class="plain" style="left:40.18%"></i></div>
-<div class="line under"><span><b>690k</b> · no pill 450k</span><span>₿118 ammo, food, pill</span></div></div><div class="build"><div class="line"><span class="name">Buying epic</span>
-<span class="pay">₿402 · 4 pieces</span></div><div class="kit"><div class="kit" style="margin:0" role="img" aria-label="epic weapon ×2, epic helmet, epic boots"><span style="background:#583582"><img loading="lazy" width="25" height="25" src="art/sniper.webp" alt=""><b>×2</b></span><span style="background:#583582"><img loading="lazy" width="25" height="25" src="art/helmet.webp" alt=""></span><span style="background:#583582"><img loading="lazy" width="25" height="25" src="art/boots.webp" alt=""></span></div><em>+ their own gear</em></div><div class="bar" aria-hidden="true"><i class="now" style="width:100.00%"></i><i class="plain" style="left:65.18%"></i></div>
-<div class="line under"><span><b>1.1M</b> · no pill 730k</span><span>₿131 ammo, food, pill</span></div></div>
-<div class="cut">More than they've spent on gear in a day</div><div class="build over"><div class="line"><span class="name">Buying legendary</span>
-<span class="pay">₿2,380 · 7 pieces</span></div><div class="kit"><div class="kit" style="margin:0" role="img" aria-label="legendary weapon ×3, legendary helmet, legendary chest, legendary pants, legendary gloves"><span style="background:#89622a"><img loading="lazy" width="25" height="25" src="art/tank.webp" alt=""><b>×3</b></span><span style="background:#89622a"><img loading="lazy" width="25" height="25" src="art/helmet.webp" alt=""></span><span style="background:#89622a"><img loading="lazy" width="25" height="25" src="art/chest.webp" alt=""></span><span style="background:#89622a"><img loading="lazy" width="25" height="25" src="art/pants.webp" alt=""></span><span style="background:#89622a"><img loading="lazy" width="25" height="25" src="art/gloves.webp" alt=""></span></div><em>+ their own gear</em></div>
-<div class="line under"><span><b>1.9M</b> · no pill 1.2M</span><span>₿140 ammo, food, pill</span></div></div>
-<div class="note">All food eaten, before battle bonuses. Gear read back to 6 Dec.</div></div></template></div></div>
-        <figcaption class="unseen">A profile's damage right now: in what they wear, in the best they own and in gear they could buy, with what it costs.</figcaption>
+    .fold { position: relative; display: block; box-sizing: border-box; width: 100%; height: 28px; padding: 0; overflow: hidden; background: var(--field); border: 0; border-radius: 4px; cursor: pointer;
+      color: #fff; font: inherit; font-size: 12px; line-height: 1; font-weight: var(--app-font-weight, 600); font-variant-numeric: tabular-nums; }
+    .fold * { pointer-events: none; }
+    .fold i { position: absolute; inset: 0 auto 0 0; }
+    .fold .rest { right: 0; background: #4D3119; }
+    .fold .now { background: linear-gradient(45deg, #9A5A23, #C97B36); }
+    .fold .words { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 8px; white-space: nowrap; text-shadow: 1px 1px 0 #000, 0 0 3px #000; }
+    .fold b { font-size: 14px; font-weight: inherit; }
+    .fold .way { margin-left: 4px; font-size: 11px; }
+  </style><button type="button" class="fold"><i class="rest"></i><i class="now" style="width:31.7%"></i>
+      <span class="words"><span>Damage <b>412k</b></span> <span>all in <b>1.3M</b><span class="way" aria-hidden="true">▴</span></span></span></button><div class="box"><div class="key"><span><i class="now"></i>with a pill</span><span><i class="plain"></i>without one</span></div>
+      <div class="means"><div><b>₿18k</b>wealth</div><div><b>₿1,150</b>cash</div><div><b>₿540</b>most on gear in a day</div></div>
+      <div class="build"><div class="line"><span class="name">Wearing now</span>
+      <span class="free">no gear to buy</span></div><div class="kit"><div class="kit" style="margin:0" role="img" aria-label="uncommon weapon, rare helmet, rare chest, uncommon pants, common boots, rare gloves"><span style="background:#276144"><img loading="lazy" width="25" height="25" src="art/gun.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/helmet.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/chest.webp" alt=""></span><span style="background:#276144"><img loading="lazy" width="25" height="25" src="art/pants.webp" alt=""></span><span style="background:#44555a"><img loading="lazy" width="25" height="25" src="art/boots.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/gloves.webp" alt=""></span></div></div><div class="bar" aria-hidden="true"><i class="now" style="width:31.69%"></i><i class="plain" style="left:20.62%"></i></div>
+      <div class="line under"><span><b>412k</b> · no pill 268k</span><span>₿96 ammo, food, pill</span></div></div><div class="build"><div class="line"><span class="name">Best they own</span>
+      <span class="free">no gear to buy</span></div><div class="kit"><div class="kit" style="margin:0" role="img" aria-label="epic weapon, rare helmet, epic chest, rare pants, rare boots, rare gloves"><span style="background:#583582"><img loading="lazy" width="25" height="25" src="art/sniper.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/helmet.webp" alt=""></span><span style="background:#583582"><img loading="lazy" width="25" height="25" src="art/chest.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/pants.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/boots.webp" alt=""></span><span style="background:#254e92"><img loading="lazy" width="25" height="25" src="art/gloves.webp" alt=""></span></div></div><div class="bar" aria-hidden="true"><i class="now" style="width:53.08%"></i><i class="plain" style="left:34.62%"></i></div>
+      <div class="line under"><span><b>690k</b> · no pill 450k</span><span>₿118 ammo, food, pill</span></div></div><div class="build"><div class="line"><span class="name">Buying epic</span>
+      <span class="pay">₿402 · 4 pieces</span></div><div class="kit"><div class="kit" style="margin:0" role="img" aria-label="epic weapon ×2, epic helmet, epic boots"><span style="background:#583582"><img loading="lazy" width="25" height="25" src="art/sniper.webp" alt=""><b>×2</b></span><span style="background:#583582"><img loading="lazy" width="25" height="25" src="art/helmet.webp" alt=""></span><span style="background:#583582"><img loading="lazy" width="25" height="25" src="art/boots.webp" alt=""></span></div><em>+ their own gear</em></div><div class="bar" aria-hidden="true"><i class="now" style="width:84.62%"></i><i class="plain" style="left:56.15%"></i></div>
+      <div class="line under"><span><b>1.1M</b> · no pill 730k</span><span>₿131 ammo, food, pill</span></div></div><div class="build"><div class="line"><span class="name">All their gear and cash</span>
+      <span class="free">the most they can do</span></div><div class="bar" aria-hidden="true"><i class="now" style="width:100.00%"></i></div>
+      <div class="line under"><span><b>1.3M</b></span><span></span></div></div>
+      <div class="cut">More than the cash they have</div><div class="build over"><div class="line"><span class="name">Buying legendary</span>
+      <span class="pay">₿2,380 · 7 pieces</span></div><div class="kit"><div class="kit" style="margin:0" role="img" aria-label="legendary weapon ×3, legendary helmet, legendary chest, legendary pants, legendary gloves"><span style="background:#89622a"><img loading="lazy" width="25" height="25" src="art/tank.webp" alt=""><b>×3</b></span><span style="background:#89622a"><img loading="lazy" width="25" height="25" src="art/helmet.webp" alt=""></span><span style="background:#89622a"><img loading="lazy" width="25" height="25" src="art/chest.webp" alt=""></span><span style="background:#89622a"><img loading="lazy" width="25" height="25" src="art/pants.webp" alt=""></span><span style="background:#89622a"><img loading="lazy" width="25" height="25" src="art/gloves.webp" alt=""></span></div><em>+ their own gear</em></div>
+      <div class="line under"><span><b>1.9M</b> · no pill 1.2M</span><span>₿140 ammo, food, pill</span></div></div>
+      <div class="note">All food eaten, before battle bonuses. Gear read back to 6 Dec.</div></div></template></div></div>
+        <figcaption class="unseen">A profile's damage right now: in what they wear, in the best they own, in gear they could buy and what it costs, and with all their gear and cash.</figcaption>
       </figure>
     </div>
   </div></section>
@@ -485,25 +515,21 @@
       </div>
     </div>
     <div class="drawer-fit"><div class="game" id="drawer-view"><template shadowrootmode="open"><style>
-    :host { --page:#0D1416;--card:#131C1E;--field:#172225;--edge:#090E0F;--line:#293D41; --text:#B5CBCF;--muted:#7AA1A9;--faint:#4A6D74;--go:#9FCCAA;--bad:#F6A7A4;--warn:#D1BD97;--focus:#368651; --tr-common:#ACC4C9;--tr-uncommon:#98CEB1;--tr-rare:#9EBFFF;--tr-epic:#C9AFFD;--tr-legendary:#C1C397;--tr-mythic:#F6A7A4; color: var(--text); font-size: .85rem; line-height: 1.3; font-weight: var(--app-font-weight, 600); letter-spacing: var(--app-font-tracking, normal); text-align: left; text-transform: none; }
+    :host { --page:#0D1416;--card:#131C1E;--edge:#090E0F;--line:#293D41; --text:#B5CBCF;--muted:#7AA1A9;--faint:#4A6D74;--go:#9FCCAA;--bad:#F6A7A4;--focus:#368651; --tr-common:#ACC4C9;--tr-uncommon:#98CEB1;--tr-rare:#9EBFFF;--tr-epic:#C9AFFD;--tr-legendary:#C1C397;--tr-mythic:#F6A7A4; color: var(--text); font-size: .85rem; line-height: 1.3; font-weight: var(--app-font-weight, 600); letter-spacing: var(--app-font-tracking, normal); text-align: left; text-transform: none; }
     * { box-sizing: border-box; }
     button { font: inherit; color: inherit; cursor: pointer; }
     a { color: inherit; text-decoration: none; }
     .key { background:linear-gradient(115deg,#172225,#0D1416);border:1px solid #405F65;border-bottom-width:2px;border-radius:6px;color:#ACC4C9;font-weight:var(--app-font-weight,600);text-shadow:1px 1px 0 #000; }
     .flag { width: 15px; height: 10px; border-radius: 2px; flex: none; }
-    .head { touch-action: none; cursor: grab; }
-    .full[hidden], .view[hidden] { display: none; }
-    .head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--page); box-shadow: 0 1px 0 var(--edge); z-index: 1; }
+    .head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--page); box-shadow: 0 1px 0 var(--edge); z-index: 1; cursor: default; }
     .head h2 { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; margin: 0; font-size: 1rem; white-space: nowrap; font-family:var(--app-title-font,"Cascadia Mono",Consolas,Monaco,"Courier New",monospace);font-weight:var(--app-title-font-weight,600);letter-spacing:var(--app-title-tracking,normal); }
     .head h2 span { overflow: hidden; text-overflow: ellipsis; }
-    .head .key { cursor: pointer; }
     .full { padding: 3px 8px; font-size: .75rem; white-space: nowrap; }
-    .body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 8px; }
+    .body { display: grid; padding: 8px; background: var(--card); }
     .view { display: flex; flex-direction: column; gap: 8px; }
     .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 12px; background: var(--page); box-shadow: 0 -1px 0 var(--edge); font-size: .75rem; color: var(--muted); }
     .foot button { padding: 2px 8px; background: none; border: 1px solid transparent; border-bottom-width: 2px; border-radius: 6px; white-space: nowrap; }
     .foot button[aria-pressed="true"] { background:linear-gradient(115deg,#172225,#0D1416);border:1px solid #405F65;border-bottom-width:2px;border-radius:6px;color:#ACC4C9;font-weight:var(--app-font-weight,600);text-shadow:1px 1px 0 #000; }
-    .foot span { margin-left: auto; }
     .sec { padding: 10px 12px; background: var(--page); border-radius: 6px; box-shadow: 0 0 0 1px var(--edge); }
     .sec-head { display: flex; align-items: center; gap: 8px; }
     .sec-head h3 { margin: 0; font-size: .75rem; font-weight: inherit; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
@@ -518,7 +544,6 @@
     .tag.down { display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;padding:0 4px;border-radius:2px;font-weight:var(--app-font-weight,600);font-size:.75rem;line-height:14px;white-space:nowrap;color:#F6A7A4;text-shadow:1px 1px 0 #000;background:linear-gradient(115deg,#4C1B1C,#131C1E); }
     .track { display: flex; height: 8px; border-radius: 99px; background: rgb(0 0 0 / .5); overflow: hidden; }
     .lt-bar { display: flex; align-items: center; gap: 8px; padding: 0 4px; font-size: .75rem; color: var(--muted); }
-    .lt-bar button { margin-left: auto; padding: 0 8px; }
     .held { font-size: 1.1rem; font-variant-numeric: tabular-nums; }
     .basis { font-size: .75rem; color: var(--muted); }
     .what { white-space: nowrap; text-shadow:1px 1px 0 #000; }
@@ -542,7 +567,6 @@
     .rar-track .pos { left: 50%; border-radius: 0 99px 99px 0; background: linear-gradient(45deg,#293D41,#405F65); }
     .rar-track .neg { right: 50%; border-radius: 99px 0 0 99px; background: linear-gradient(45deg,#802D30,#A93B3F); }
     .rar-row.win .pos { background: linear-gradient(45deg,#2A683E,#43935D); }
-    .rar-track .cut.pos { border-radius: 0; -webkit-mask: linear-gradient(270deg, transparent, #000 16px); mask: linear-gradient(270deg, transparent, #000 16px); }
     .rar-track .cut.neg { border-radius: 0; -webkit-mask: linear-gradient(90deg, transparent, #000 16px); mask: linear-gradient(90deg, transparent, #000 16px); }
     .rar-pace { font-size: .75rem; color: var(--muted); text-align: right; line-height: 1.2; }
     .rar-pace i { display: block; height: 5px; margin-bottom: 2px; border-radius: 99px; background: rgb(0 0 0 / .5); overflow: hidden; }
@@ -557,13 +581,8 @@
     .rar-pct { font-size: .75rem; }
     .tags .tag { max-width: 100%; white-space: normal; }
     }
-    @keyframes lt-slide {from { transform: translateX(0); }
-    to { transform: translateX(186%); }
-    }.tv-bar { display: flex; align-items: center; gap: 8px; min-height: 22px; padding: 0 4px; font-size: .75rem; color: var(--muted); }
-    .tv-bar button { margin-left: auto; padding: 0 8px; }
-    @keyframes tv-slide {from { transform: translateX(0); }
-    to { transform: translateX(122%); }
-    }.tv-head { flex-wrap: wrap; row-gap: 4px; }
+    .tv-bar { display: flex; align-items: center; gap: 8px; min-height: 22px; padding: 0 4px; font-size: .75rem; color: var(--muted); }
+    .tv-head { flex-wrap: wrap; row-gap: 4px; }
     .tv-figure { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; color: var(--muted); }
     .tv-figure b { font-size: 1.5rem; line-height: 1.1; color: var(--go); font-variant-numeric: tabular-nums; font-family:var(--app-title-font,"Cascadia Mono",Consolas,Monaco,"Courier New",monospace);font-weight:var(--app-title-font-weight,600);letter-spacing:var(--app-title-tracking,normal); text-shadow:1px 1px 0 #000; }
     .tv-split { margin-top: 9px; gap: 2px; }
@@ -587,26 +606,20 @@
     .tv-who { text-shadow:1px 1px 0 #000; }
     .tv-sub { font-size: .75rem; color: var(--muted); }
     .tv-val { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--go); }
-    .tv-val.neg { color: var(--bad); }
     .tv-val small { font-size: .75rem; color: var(--muted); }
     .tv-worth { grid-column: 2 / -1; height: 3px; }
     .tv-more { display: block; padding-top: 5px; border-top: 1px solid var(--line); font-size: .75rem; color: var(--muted); }
     .fv-bar { display: flex; align-items: center; gap: 8px; min-height: 22px; padding: 0 4px; font-size: .75rem; color: var(--muted); }
-    .fv-bar button { margin-left: auto; padding: 0 8px; }
-    @keyframes fv-slide {from { transform: translateX(0); }
-    to { transform: translateX(122%); }
-    }.fv-figure { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; color: var(--muted); }
+    .fv-figure { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; color: var(--muted); }
     .fv-figure b { font-size: 1.5rem; line-height: 1.1; color: var(--text); font-variant-numeric: tabular-nums; font-family:var(--app-title-font,"Cascadia Mono",Consolas,Monaco,"Courier New",monospace);font-weight:var(--app-title-font-weight,600);letter-spacing:var(--app-title-tracking,normal); text-shadow:1px 1px 0 #000; }
     .fv-choose { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 6px 8px; align-items: center; margin-top: 9px; }
     .fv-chips { display: flex; flex-wrap: wrap; gap: 4px; }
     .fv-chip { padding: 1px 7px; border: 1px solid var(--line); border-radius: 6px; background: none; font-size: .75rem; color: var(--muted); white-space: nowrap; }
     .fv-chip[aria-pressed="true"] { background:linear-gradient(115deg,#172225,#0D1416);border:1px solid #405F65;border-bottom-width:2px;border-radius:6px;color:#ACC4C9;font-weight:var(--app-font-weight,600);text-shadow:1px 1px 0 #000; color: var(--text); }
     .fv-from { margin-top: 6px; font-size: .75rem; color: var(--faint); }
-    [data-reference] .sec-head { justify-content:space-between; flex-wrap:wrap; font-size:13px; }
     .fv-picks { margin-top: 4px; }
     .fv-pick { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; align-items: center; width: 100%; padding: 8px 0 7px; border: 0; border-top: 1px solid var(--line); background: none; text-align: left; font-variant-numeric: tabular-nums; }
     .fv-pick:first-child { border-top: 0; }
-    .fv-pick[disabled] { cursor: default; }
     .fv-name { text-shadow:1px 1px 0 #000; }
     .fv-name i { display: inline-block; width: 1em; font-style: normal; color: var(--muted); }
     .fv-dmg { text-align: right; white-space: nowrap; }
@@ -624,8 +637,6 @@
     :host { display: block; font-variant-numeric: tabular-nums; }
     button:focus-visible, a:focus-visible { outline: 2px dashed var(--focus); outline-offset: 1px; }
     :is(.lt-bar, .tv-bar, .fv-bar) .key { display: grid; place-items: center; width: 28px; height: 22px; margin-left: auto; }
-    .head { cursor: default; background: var(--page); } .head .key { cursor: pointer; }
-    .body { display: grid; overflow: visible; background: var(--card); }
     .view { grid-area: 1 / 1; visibility: hidden; min-width: 0; align-content: start; }
     .view[data-shown] { visibility: visible; }
   </style><div class="head"><h2><svg class="flag" viewBox="0 0 3 2" aria-hidden="true"><rect width="1" height="2" fill="#009A49"/><rect x="1" width="1" height="2" fill="#fff"/><rect x="2" width="1" height="2" fill="#FF7900"/></svg><span>Loot Advisor</span></h2><a class="full key" href="../#loot">Full tool ↗</a></div>
@@ -686,8 +697,8 @@
 <span class="key">↻</span></div>
 <section class="sec"><div class="sec-head tv-head"><h3>Profit to gain</h3><span class="grow"></span><span class="tag">Earning ₿136.12 a day</span></div>
 <div class="tv-figure"><b>+₿13.44</b><span>a day</span></div>
-<div class="track tv-split" aria-hidden="true"><i class="green" style="flex:0.6105"></i><i class="gray" style="flex:0.3895"></i></div>
-<div class="tv-keys"><span class="tv-key"><i class="green"></i>Assignments <b>+₿8.21</b></span><span class="tv-key"><i class="gray"></i>Hiring <b>+₿5.23</b></span></div>
+<div class="track tv-split" aria-hidden="true"><i class="green" style="flex:0.6105"></i><i style="flex:0.3895"></i></div>
+<div class="tv-keys"><span class="tv-key"><i class="green"></i>Assignments <b>+₿8.21</b></span><span class="tv-key"><i></i>Hiring <b>+₿5.23</b></span></div>
 </section><section class="sec tv-meters">
 <div class="tv-meter"><div class="sec-head"><h3>Energy</h3><span class="grow"></span><span class="tv-num">10<small> / 100</small></span></div>
 <div class="track" aria-hidden="true"><b class="tv-fill" style="width:10.0%"></b></div><div class="tags"><span class="tag">full in 8h 59m</span></div></div>
@@ -877,9 +888,8 @@
   }
 
   const get = document.getElementById('get'), other = document.getElementById('other');
-  if (own === 'firefox') get.textContent = 'Install for Firefox';
+  if (firefox) get.textContent = 'Install for Firefox';
   if (own === 'chrome') get.textContent = 'Install for Chrome';
-  if (own === 'android' && firefox) get.textContent = 'Install for Firefox';
   if (own === 'android' && !firefox) other.textContent = 'On a phone it needs Firefox. Open this page there to install it.';
   if (!own) other.textContent = apple ? "iPhones and iPads can't run it. Open this page on a computer, or in Firefox on an Android phone."
     : "This browser can't run it. Open this page in Firefox, Chrome or Brave.";
@@ -899,14 +909,16 @@
     });
   }
 
-  // The newest version, and the file of it for each browser.
+  // The newest version, and the file of it for each browser: null before the
+  // first one is out, undefined when it couldn't be looked up, which leaves
+  // the files to download.
   const files = latest => {
-    for (const el of all('[data-version]')) el.textContent = latest?.[el.dataset.version] ? `Version ${latest.version}` : 'No version is out yet.';
-    for (const el of all('[data-file]')) el.hidden = !latest?.[el.dataset.file];
+    for (const el of all('[data-version]')) el.textContent = latest === undefined ? "Couldn't look up the newest version's number." : latest?.[el.dataset.version] ? `Version ${latest.version}` : 'No version is out yet.';
+    for (const el of all('[data-file]')) el.hidden = latest !== undefined && !latest?.[el.dataset.file];
   };
   fetch('latest.json', { cache: 'no-cache' })
-    .then(res => res.ok ? res.json() : null)
-    .then(files, () => files(null));
+    .then(res => res.status === 404 ? null : res.ok ? res.json() : undefined)
+    .then(files, () => files(undefined));
 }
 </script>
 </body>

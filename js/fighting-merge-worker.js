@@ -12,7 +12,7 @@
  *                                    once each named seq has arrived
  *  Out: { merge: id, result }        merge()'s result, or null with none
  */
-importScripts(...['skill-rules.js', 'economy-core.js', 'fighting-core.js', 'fighting-search.js']
+importScripts(...['figures.js', 'skill-rules.js', 'economy-core.js', 'fighting-core.js', 'fighting-numbers.js', 'fighting-search.js']
   .map(f => f + self.location.search));
 
 let snapshot = null;

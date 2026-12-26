@@ -13,7 +13,7 @@
 use crate::model::Situation;
 use crate::traits::Trait::{self, *};
 
-/// Which stat `x.stat(arg, k)` moves.
+/// Which stat a trait's argument names.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum StatArgument {
     Production,
@@ -31,51 +31,73 @@ impl StatArgument {
     }
 }
 
-/// What a trait's hourly effect reads of the employee and their situation
-/// (`x`), and where its effects go. Each effect returns its value
-/// in the pass's money (0 where a pass only collects it).
+/// What a trait's hourly effect reads of the employee and their situation,
+/// and where its effects go. Each effect returns its value in the pass's
+/// money (0 where a pass only collects it). A pass states the effects it
+/// counts: the rest are 0.
 pub trait HourlyEffects {
-    /// `x.s`.
     fn situation(&self) -> &Situation;
     /// Whether the employee holds the trait now (else it is being gained).
     fn held(&self) -> bool;
-    /// `x.male`.
     fn male_coworkers(&self) -> f64;
-    /// `x.loss`.
     fn happiness_loss(&self) -> f64;
     fn arg(&self) -> Option<&str>;
     fn age(&self) -> f64;
-    /// `x.tenure`.
     fn tenure_days(&self) -> f64;
-    /// `x.employed`.
     fn employed_days(&self) -> f64;
-    /// `x.prod(d)`: flat Production.
+    /// Flat Production.
     fn production(&mut self, delta: f64) -> f64;
-    /// `x.pct(p)`: output, in %.
-    fn output_percent(&mut self, percent: f64) -> f64;
-    /// `x.happy(h)`.
-    fn happiness(&mut self, delta: f64) -> f64;
-    /// `x.resp(d)`.
-    fn responsibility(&mut self, delta: f64) -> f64;
-    fn luck(&mut self, delta: f64) -> f64;
+    /// Output, in %.
+    fn output_percent(&mut self, _percent: f64) -> f64 {
+        0.0
+    }
+    fn happiness(&mut self, _delta: f64) -> f64 {
+        0.0
+    }
+    fn responsibility(&mut self, _delta: f64) -> f64 {
+        0.0
+    }
+    fn luck(&mut self, _delta: f64) -> f64 {
+        0.0
+    }
     /// Each coworker's Luck moves by `delta` (Lucky Charm, Jinx), and they
     /// find toolboxes at their own Luck and rates.
-    fn team_luck(&mut self, delta: f64) -> f64;
+    fn team_luck(&mut self, _delta: f64) -> f64 {
+        0.0
+    }
     /// `chances` more of the employee's toolbox chance an hour, which the
     /// pass finds at the Luck it reads (the game: Luck x 0.1% x the traits'
     /// toolbox multipliers).
-    fn toolboxes(&mut self, chances: f64) -> f64;
-    /// `x.wage(f)`: the wage moves by the fraction f.
-    fn wage(&mut self, factor: f64) -> f64;
-    /// `x.raise(k)`: k Climber raises of +0.02 wage expectation.
-    fn raise(&mut self, raises: f64) -> f64;
-    /// `x.teamHappy(h)`.
-    fn team_happiness(&mut self, delta: f64) -> f64;
-    /// `x.teamProd(d)`.
-    fn team_production(&mut self, delta: f64) -> f64;
-    fn engine(&mut self) -> f64;
-    fn quick_study(&mut self) -> f64;
-    fn stat(&mut self, stat: StatArgument, delta: f64) -> f64;
+    fn toolboxes(&mut self, _chances: f64) -> f64 {
+        0.0
+    }
+    /// The wage moves by the fraction `factor`.
+    fn wage(&mut self, _factor: f64) -> f64 {
+        0.0
+    }
+    /// Climber raises of +0.02 wage expectation.
+    fn raise(&mut self, _raises: f64) -> f64 {
+        0.0
+    }
+    fn team_happiness(&mut self, _delta: f64) -> f64 {
+        0.0
+    }
+    fn team_production(&mut self, _delta: f64) -> f64 {
+        0.0
+    }
+    fn engine(&mut self) -> f64 {
+        0.0
+    }
+    fn quick_study(&mut self) -> f64 {
+        0.0
+    }
+    fn stat(&mut self, stat: StatArgument, delta: f64) -> f64 {
+        match stat {
+            StatArgument::Production => self.production(delta),
+            StatArgument::Responsibility => self.responsibility(delta),
+            StatArgument::Other => self.luck(delta),
+        }
+    }
 }
 
 /// `n` times `each`, capped at `cap` (which has the sign of `each`).
@@ -359,108 +381,5 @@ pub fn own_luck(t: Trait, arg: Option<&str>, tenure_days: f64) -> f64 {
             diamond_gain(tenure_days)
         }
         _ => 0.0,
-    }
-}
-
-/// How many times the Automated Engine's own output an employee holding
-/// `traits` adds while working beside `coworkers` coworkers, by the trait
-/// table above: 1 for Talks to Machines alone (the engine's output
-/// doubles), 0 otherwise. Only the coworker count is read; the rest of the
-/// situation is the default.
-pub fn engine_share(traits: &[Trait], coworkers: f64) -> f64 {
-    let situation = Situation { coworkers, ..Situation::default() };
-    let mut x = EngineCount { situation: &situation, engines: 0.0 };
-    for &t in traits.iter().filter(|&&t| has_hourly(t)) {
-        hourly(t, &mut x);
-    }
-    x.engines
-}
-
-/// The pass `engine_share` runs: it counts the engine's output and nothing else.
-struct EngineCount<'a> {
-    situation: &'a Situation,
-    engines: f64,
-}
-
-impl HourlyEffects for EngineCount<'_> {
-    fn situation(&self) -> &Situation {
-        self.situation
-    }
-    fn held(&self) -> bool {
-        true
-    }
-    fn male_coworkers(&self) -> f64 {
-        0.0
-    }
-    fn happiness_loss(&self) -> f64 {
-        0.0
-    }
-    fn arg(&self) -> Option<&str> {
-        None
-    }
-    fn age(&self) -> f64 {
-        0.0
-    }
-    fn tenure_days(&self) -> f64 {
-        0.0
-    }
-    fn employed_days(&self) -> f64 {
-        0.0
-    }
-    fn production(&mut self, _: f64) -> f64 {
-        0.0
-    }
-    fn output_percent(&mut self, _: f64) -> f64 {
-        0.0
-    }
-    fn happiness(&mut self, _: f64) -> f64 {
-        0.0
-    }
-    fn responsibility(&mut self, _: f64) -> f64 {
-        0.0
-    }
-    fn luck(&mut self, _: f64) -> f64 {
-        0.0
-    }
-    fn team_luck(&mut self, _: f64) -> f64 {
-        0.0
-    }
-    fn toolboxes(&mut self, _: f64) -> f64 {
-        0.0
-    }
-    fn wage(&mut self, _: f64) -> f64 {
-        0.0
-    }
-    fn raise(&mut self, _: f64) -> f64 {
-        0.0
-    }
-    fn team_happiness(&mut self, _: f64) -> f64 {
-        0.0
-    }
-    fn team_production(&mut self, _: f64) -> f64 {
-        0.0
-    }
-    fn engine(&mut self) -> f64 {
-        self.engines += 1.0;
-        0.0
-    }
-    fn quick_study(&mut self) -> f64 {
-        0.0
-    }
-    fn stat(&mut self, _: StatArgument, _: f64) -> f64 {
-        0.0
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn talks_to_machines_doubles_the_engine_only_alone() {
-        assert_eq!(engine_share(&[TalksToMachines], 0.0), 1.0);
-        assert_eq!(engine_share(&[TalksToMachines], 1.0), 0.0);
-        assert_eq!(engine_share(&[Loner, Handy], 0.0), 0.0);
-        assert_eq!(engine_share(&[], 0.0), 0.0);
     }
 }

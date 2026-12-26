@@ -4,8 +4,8 @@
  *  rows, status pills and an Open link to the full tool. Cards sit in
  *  columns; drag a card's handle to move it, and the layout is saved.
  *
- *    Migration          every company with its region, bonus and tax, and a
- *                       verdict ("Best placed" or "Country · +X%")
+ *    Migration          companies outside the country's core regions, each with
+ *                       where to move it and the output that gains
  *    Top products       the most profitable product, how many companies make
  *                       it, and the top three by margin
  *    Employee Training  potential daily profit by source and a link to the plan
@@ -14,9 +14,8 @@
  *    Fighting Build     daily damage and cost by spending level
  *    Military Unit      the player's unit, or a prompt to join one
  *
- *  A paused tool's card is hidden. Each card loads through its full tool
- *  (AdvisorTool.loadPlacements, ClockInTool.loadRows,
- *  EmployeeTrainingTool.summary, ...), so
+ *  Each card loads through its full tool (AdvisorTool.loadPlacements,
+ *  ClockInTool.loadRows, EmployeeTrainingTool.summary, ...), so
  *  the numbers agree with it. Cards fill independently and each owns its
  *  error state, so one failure never blanks the page.
  *
@@ -48,22 +47,15 @@ const DashboardTool = (() => {
   /* ── Helpers ─────────────────────────────────────────────────────── */
   const db_trpc = (ep, input) => trpc(ep, input, { retry: true });
 
-  function setStatus(text, isError = false) {
-    if (!text) { $status.classList.add('hidden'); return; }
-    $status.textContent = text;
-    $status.insertAdjacentHTML('beforeend', lendLink(text));
-    $status.classList.toggle('error', isError);
-    $status.classList.remove('hidden');
-  }
+  const { setStatus, reportRateLimit } = makeStatusWithWaits($status);
 
   const fmtK = (v, dp = 1) => {
     if (v == null || !isFinite(v)) return '–';
-    if (Math.abs(v) >= 1_000_000) return (v / 1_000_000).toFixed(dp) + 'M';
-    if (Math.abs(v) >= 1000)      return (v / 1000).toFixed(dp) + 'K';
-    return v.toFixed(dp).replace(/\.0$/, '');
+    if (Math.abs(v) >= 1_000_000) return Figures.num(v / 1_000_000, dp) + 'M';
+    if (Math.abs(v) >= 1000)      return Figures.num(v / 1000, dp) + 'K';
+    return Figures.num(v, 0, dp);
   };
-  const pct = (v) => (v == null || !isFinite(v)) ? '–' : (v >= 0 ? '+' : '') + v.toFixed(1) + '%';
-  /* ── Visual building blocks (toie style) ─────────────────────────── */
+  const pct = (v) => (v == null || !isFinite(v)) ? '–' : (v >= 0 ? '+' : '') + Figures.num(v, 1) + '%';
   function pill(label, kind) { return `<span class="dash-pill ${kind}">${escapeHtml(label)}</span>`; }
 
   /* ── Card scaffolding ────────────────────────────────────────────── */
@@ -82,8 +74,8 @@ const DashboardTool = (() => {
    *  dropping one never reshuffles the others between columns. A layout is
    *  saved per column count (a wide screen fits 3, a phone 1); a count with
    *  no saved layout deals the cards out round-robin, in the reading order
-   *  of another saved layout or else the default order. Hidden (paused)
-   *  cards keep their saved slot, and new cards join the shortest column. */
+   *  of another saved layout or else the default order. New
+   *  cards join the shortest column. */
   const LAYOUT_KEY = 'dash:card-layout';
   const COL_MIN = 400, COL_GAP = 16;   // COL_GAP matches .dash-grid.cols' gap
   const readLayouts = () => { try { const o = JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null'); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch { return {}; } };
@@ -114,18 +106,11 @@ const DashboardTool = (() => {
   const currentLayout = () => colsOf().map(col => cardsIn(col).map(el => el.dataset.card));
   const colCount = () => Math.max(1, Math.floor(($grid.clientWidth + COL_GAP) / (COL_MIN + COL_GAP)));
   function saveLayout() {
-    const cols = currentLayout(), n = cols.length;
-    const prev = readLayouts()[n];
-    if (isLayout(prev)) {   // put hidden cards back where they were
-      const shown = new Set(cols.flat());
-      prev.forEach((c, ci) => c.forEach((k, i) => {
-        if (cols[ci] && !shown.has(k) && CARDS.some(x => x.key === k)) cols[ci].splice(Math.min(i, cols[ci].length), 0, k);
-      }));
-    }
-    writeLayouts({ ...readLayouts(), [n]: cols });
+    const cols = currentLayout();
+    writeLayouts({ ...readLayouts(), [cols.length]: cols });
     syncResetOrder();
   }
-  function syncResetOrder() { $resetOrder?.classList.toggle('hidden', !Object.keys(readLayouts()).length || !cardEls.size); }
+  function syncResetOrder() { $resetOrder.classList.toggle('hidden', !Object.keys(readLayouts()).length || !cardEls.size); }
 
   let cardEls = new Map();   // key → card element, for the loaded account
   function arrange(n) {
@@ -285,26 +270,19 @@ const DashboardTool = (() => {
   function setBody(key, html) { const el = body(key); if (el) el.innerHTML = html; }
   function setNote(key, text) { const el = document.getElementById(`dash-note-${key}`); if (el) el.textContent = text || ''; }
   function setError(key, msg) { setBody(key, `<div class="dash-err">${escapeHtml(msg)}${lendLink(msg)}</div>`); }
-  function setHref(key, href) { const a = document.querySelector(`#dash-card-${key} .dash-open`); if (a) a.setAttribute('href', href); }
   // The card writers for one run, which do nothing once a later run starts.
   function cardWriter(live) {
     const when = (fn) => (...args) => { if (live()) fn(...args); };
-    return { live, setBody: when(setBody), setNote: when(setNote), setError: when(setError), setHref: when(setHref) };
+    return { live, setBody: when(setBody), setNote: when(setNote), setError: when(setError) };
   }
   // Big lead figure + supporting line, used by the simpler cards.
   function lead(value, sub) { return `<div class="dash-lead">${value}</div><div class="dash-sub">${sub}</div>`; }
 
-  /* ── Card: Wealth Trend ── (toie-style: one chart; switch the metric via
-   *  tabs — Total / Companies / Items / Money / Gear / Weapons — and the
-   *  bucket via Day / Week / Month. The headline, delta and line colour all
-   *  follow the selected metric.) ───────────────────────────────────── */
+  // --- Card: Wealth Trend ---
+  // The headline, the change and the line's colour follow the chosen metric.
   const WEALTH_METRICS = [
-    ['total',      'Total',     'var(--accent)'],
-    ['companies',  'Companies', '#60a5fa'],
-    ['items',      'Items',     '#fbbf24'],
-    ['money',      'Money',     '#34d399'],
-    ['equipments', 'Gear',      '#a78bfa'],
-    ['weapons',    'Weapons',   '#f87171'],
+    ['total', 'Total', 'var(--accent)'],
+    ...WEALTH_COMPONENTS.map(c => [c.key, c.key === 'equipments' ? 'Gear' : c.label, c.color]),
   ];
   const wealthState = { snaps: [], metric: 'total', ...loadWealthView('week') };
 
@@ -312,12 +290,17 @@ const DashboardTool = (() => {
     try {
       const w = full?.stats?.wealth;
       if (!w || typeof w !== 'object') { v.setBody('wealth', lead('–', 'No wealth data available.')); return; }
-      const hist = await wealthHistory(full._id).catch(() => null);
+      let failed = false;
+      const hist = await wealthHistory(full._id).catch(() => { failed = true; });
       // The chart state is shared, so a later run's account keeps it.
       if (!v.live()) return;
+      if (failed) {
+        v.setBody('wealth', lead(`₿${fmtK(w.total)}`, "The wealth history couldn't be loaded. Load again to try once more."));
+        return;
+      }
       let snaps = (hist && Array.isArray(hist.snapshots)) ? hist.snapshots.filter(s => typeof s.total === 'number') : [];
       // Live "now" point carries every component so every metric tab matches.
-      snaps = snaps.concat([{ t: new Date().toISOString(), live: true, companies: w.companies, items: w.items, money: w.money, equipments: w.equipments, weapons: w.weapons, total: w.total }]);
+      snaps = snaps.concat([{ ...w, t: new Date().toISOString(), live: true }]);
       snaps.sort((a, b) => new Date(a.t) - new Date(b.t));
       wealthState.snaps = snaps; wealthState.metric = 'total'; Object.assign(wealthState, loadWealthView('week'));
 
@@ -366,130 +349,93 @@ const DashboardTool = (() => {
     return { cur, change, pctv, since: base.t };
   }
 
-  /* ── Wealth bucketing + charts ──
-   *  Buckets the full snapshot history by day / week / month (one point per
-   *  bucket = the latest reading in it), so the chart uses ALL stored
-   *  history, not just the endpoints. */
-  function bucketKey(iso, bucket, now) {
-    const d = new Date(iso); if (isNaN(d)) return null;
-    if (bucket === 'month') return wealthMonthBucketKey(iso, now);
-    if (bucket === 'week')  return wealthWeekBucketKey(iso, now);
-    return iso.slice(0, 10);
-  }
-  function bucketedSeries(snaps, key, bucket, now = new Date()) {
-    const m = new Map();
-    for (const s of snaps) {
-      const bk = bucketKey(s.t, bucket, now); if (!bk) continue;
-      const v = s[key]; if (typeof v !== 'number') continue;
-      const prev = m.get(bk); if (!prev || s.t > prev.t) m.set(bk, { t: s.t, v });
-    }
-    const pts = [...m.values()].sort((a, b) => new Date(a.t) - new Date(b.t));
+  // One point per day, week or month: the latest reading in it.
+  function bucketedSeries(snaps, key, bucket, now) {
+    const pts = [...wealthLatestByBucket(snaps, key, bucket, now).values()].sort((a, b) => new Date(a.t) - new Date(b.t));
     // Start the line at the range's first reading, which its bucket's latest
     // reading would otherwise hide (a week range would start 6 days late).
-    const open = snaps.filter(s => typeof s[key] === 'number').reduce((a, s) => (!a || s.t < a.t ? s : a), null);
+    const open = wealthFirstReading(snaps, key);
     if (open && pts.length && pts[0].t !== open.t) pts.unshift({ t: open.t, v: open[key] });
     return pts;
   }
 
   // preserveAspectRatio "none" stretches to full width; non-scaling-stroke
   // keeps the 2px line crisp despite the horizontal scaling.
-  const CW = 600, CPAD = { t: 8, r: 6, b: 6, l: 6 };
-  function geom(points, height) {
+  const CW = 600, CH = 130, CPAD = { t: 8, r: 6, b: 6, l: 6 };
+  function geom(points) {
     const vals = points.map(p => p.v);
     const min = Math.min(...vals), max = Math.max(...vals), span = (max - min) || 1;
-    const n = points.length, pw = CW - CPAD.l - CPAD.r, ph = height - CPAD.t - CPAD.b;
+    const n = points.length, pw = CW - CPAD.l - CPAD.r, ph = CH - CPAD.t - CPAD.b;
     const times = points.map(p => new Date(p.t).getTime());
     const timeSpan = times[n - 1] - times[0];
     const x = i => CPAD.l + (timeSpan ? (times[i] - times[0]) / timeSpan * pw : pw / 2);
     const y = v => CPAD.t + ph - ((v - min) / span) * ph;
     return { x, y, n, baseY: CPAD.t + ph };
   }
-  function areaSvg(points, { color, gradId, height, hlId }) {
-    const g = geom(points, height);
+  function areaSvg(points, color) {
+    const g = geom(points);
     const line = points.map((p, i) => `${i ? 'L' : 'M'}${g.x(i).toFixed(1)} ${g.y(p.v).toFixed(1)}`).join('');
     const area = `${line} L${g.x(g.n - 1).toFixed(1)} ${g.baseY} L${g.x(0).toFixed(1)} ${g.baseY} Z`;
-    const hl = hlId ? `<line id="${hlId}" class="dash-chart-hl" x1="0" y1="${CPAD.t}" x2="0" y2="${g.baseY}" style="display:none" vector-effect="non-scaling-stroke"/>` : '';
-    return `<svg class="dash-chart" style="height:${height}px" viewBox="0 0 ${CW} ${height}" preserveAspectRatio="none" aria-hidden="true">
-      <defs><linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+    return `<svg class="dash-chart" style="height:${CH}px" viewBox="0 0 ${CW} ${CH}" preserveAspectRatio="none" aria-hidden="true">
+      <defs><linearGradient id="g_w" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0" stop-color="${color}" stop-opacity="0.30"/><stop offset="1" stop-color="${color}" stop-opacity="0"/>
       </linearGradient></defs>
-      <path d="${area}" fill="url(#${gradId})"/>
-      <path d="${line}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>${hl}
+      <path d="${area}" fill="url(#g_w)"/>
+      <path d="${line}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+      <line id="dash-chl" class="dash-chart-hl" x1="0" y1="${CPAD.t}" x2="0" y2="${g.baseY}" style="display:none" vector-effect="non-scaling-stroke"/>
     </svg>`;
   }
   function renderWealth() {
     const { snaps, metric, bucket, range } = wealthState;
-    const [key, label, color] = WEALTH_METRICS.find(m => m[0] === metric) || WEALTH_METRICS[0];
+    const [key, label, color] = WEALTH_METRICS.find(m => m[0] === metric);
 
     const now = new Date();
     const $lead = document.getElementById('dash-wlead');
-    if ($lead) {
-      const d = wealthDelta(snaps, key, range, now);
-      if (!d) { $lead.innerHTML = `<div class="dash-wlead-row"><span class="dash-lead">–</span></div>`; }
-      else {
-        const cls = d.change >= 0 ? 'dash-pos' : 'dash-neg';
-        const arrow = d.change >= 0 ? '▲' : '▼';
-        $lead.innerHTML = `<div class="dash-wlead-row">
-          <span class="dash-lead">₿${fmtK(d.cur)}</span>
-          <span class="dash-wdelta ${cls}">${arrow} ₿${fmtK(Math.abs(d.change))}${d.pctv != null ? ` (${pct(d.pctv)})` : ''} since ${escapeHtml(fmtDateShort(d.since))}</span>
-          <span class="dash-wmetric" style="color:${color}">· ${escapeHtml(label)}</span>
-        </div>`;
-      }
+    const d = wealthDelta(snaps, key, range, now);
+    if (!d) { $lead.innerHTML = `<div class="dash-wlead-row"><span class="dash-lead">–</span></div>`; }
+    else {
+      const cls = d.change >= 0 ? 'dash-pos' : 'dash-neg';
+      const arrow = d.change >= 0 ? '▲' : '▼';
+      $lead.innerHTML = `<div class="dash-wlead-row">
+        <span class="dash-lead">₿${fmtK(d.cur)}</span>
+        <span class="dash-wdelta ${cls}">${arrow} ₿${fmtK(Math.abs(d.change))}${d.pctv != null ? ` (${pct(d.pctv)})` : ''} since ${escapeHtml(Figures.day(d.since))}</span>
+        <span class="dash-wmetric" style="color:${color}">· ${escapeHtml(label)}</span>
+      </div>`;
     }
 
-    const cont = document.getElementById('dash-wchart'); if (!cont) return;
+    const cont = document.getElementById('dash-wchart');
     const pts = bucketedSeries(wealthSnapshotsInRange(snaps, range, now), key, bucket, now);
     if (pts.length < 2) { cont.innerHTML = `<div class="dash-chart-note">Only ${pts.length} ${bucket}-point in this range. Try Day or a wider range.</div>`; return; }
     cont.innerHTML = `<div class="dash-chart-wrap">
-      ${areaSvg(pts, { color, gradId: 'g_w', height: 130, hlId: 'dash-chl' })}
+      ${areaSvg(pts, color)}
       <div class="dash-chart-tip" id="dash-chart-tip"></div>
-      <div class="dash-chart-axis"><span>${escapeHtml(fmtDateShort(pts[0].t))}</span><span class="dash-chart-hint">tap chart for a date</span><span>now</span></div>
+      <div class="dash-chart-axis"><span>${escapeHtml(Figures.day(pts[0].t))}</span><span class="dash-chart-hint">tap chart for a date</span><span>now</span></div>
     </div>`;
     wireChartHover(pts);
   }
   function wireWealthTabs() {
-    const card = document.getElementById('dash-card-wealth'); if (!card) return;
-    const syncRangeControls = () => {
-      const { buckets } = wealthRange(wealthState.range);
-      card.querySelectorAll('[data-group="range"] .dash-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === wealthState.range));
-      card.querySelectorAll('[data-group="bucket"] .dash-seg-btn').forEach(b => {
-        b.disabled = !buckets.includes(b.dataset.val);
-        b.classList.toggle('active', b.dataset.val === wealthState.bucket);
-      });
-    };
-    syncRangeControls();
-    card.addEventListener('click', e => {
-      const btn = e.target.closest('.dash-seg-btn'); if (!btn || btn.disabled) return;
-      const group = btn.parentElement.dataset.group, val = btn.dataset.val;
-      if (group === 'metric') {
-        wealthState.metric = val;
-        btn.parentElement.querySelectorAll('.dash-seg-btn').forEach(b => b.classList.toggle('active', b === btn));
-      } else if (group === 'range') {
-        wealthState.range = val;
-        wealthState.bucket = wealthBucketFor(val, wealthState.bucket);
-        saveWealthView(wealthState.range, wealthState.bucket);
-        syncRangeControls();
-      } else {
-        wealthState.bucket = val;
-        saveWealthView(wealthState.range, wealthState.bucket);
-        syncRangeControls();
-      }
+    const card = document.getElementById('dash-card-wealth');
+    const group = name => card.querySelector(`[data-group="${name}"]`);
+    group('metric').addEventListener('click', e => {
+      const btn = e.target.closest('.dash-seg-btn'); if (!btn) return;
+      wealthState.metric = btn.dataset.val;
+      group('metric').querySelectorAll('.dash-seg-btn').forEach(b => b.classList.toggle('active', b === btn));
       renderWealth();
     });
+    wireWealthView(wealthState, group('range'), group('bucket'), renderWealth);
   }
   function wireChartHover(points) {
     const svg = document.querySelector('#dash-card-wealth .dash-chart');
     const hl  = document.getElementById('dash-chl');
     const tip = document.getElementById('dash-chart-tip');
-    if (!svg || !hl || !tip) return;
-    const g = geom(points, 130);
+    const g = geom(points);
     const move = (clientX) => {
       const r = svg.getBoundingClientRect();
       const sx = (clientX - r.left) / r.width * CW;
       let best = 0, bd = Infinity;
       for (let i = 0; i < g.n; i++) { const d = Math.abs(g.x(i) - sx); if (d < bd) { bd = d; best = i; } }
       hl.setAttribute('x1', g.x(best)); hl.setAttribute('x2', g.x(best)); hl.style.display = '';
-      tip.textContent = `₿${fmtK(points[best].v)} · ${fmtDateShort(points[best].t)}`;
+      tip.textContent = `₿${fmtK(points[best].v)} · ${Figures.day(points[best].t)}`;
       tip.style.left = `${Math.min(Math.max((g.x(best) / CW) * r.width, 30), r.width - 30)}px`;
       tip.style.opacity = 1;
     };
@@ -497,15 +443,11 @@ const DashboardTool = (() => {
     svg.addEventListener('touchmove', e => { if (e.touches[0]) move(e.touches[0].clientX); }, { passive: true });
     svg.addEventListener('mouseleave', () => { hl.style.display = 'none'; tip.style.opacity = 0; });
   }
-  function fmtDateShort(iso) {
-    try { return new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }); } catch { return '?'; }
-  }
 
   function fillFighting(full, v) {
     const card = body('fighting');
     let selected = 'selfFunding', latest;
     const compact = n => fmtK(n, n >= 1e6 ? 2 : 1);
-    const coins = (n, dp) => n == null ? '—' : `${n < 0 ? '−' : ''}₿${Math.abs(n).toFixed(dp)}`;
     function draw() {
       const { picks, damage } = latest;
       const pick = picks.find(p => p.role === selected);
@@ -519,8 +461,8 @@ const DashboardTool = (() => {
         ? bar(`${pick.label} · ${pick.candidate.result.pilled ? 'pilled' : 'unpilled'}`, f.dailyDamage, 'accent') +
           `<div class="dash-fight-stats">
             <div>Damage gain<b>${gain == null ? '—' : (gain > 0 ? '+' : '') + gain + '%'}</b></div>
-            <div>Balance / day<b class="${balance < 0 ? 'dash-neg' : 'dash-pos'}">${balance > 0 ? '+' : ''}${coins(balance, 2)}</b></div>
-            <div>Gear cost<b>${coins(f.equipmentPurchasePrice, 0)}</b></div>
+            <div>Balance / day<b class="${balance < 0 ? 'dash-neg' : 'dash-pos'}">${balance > 0 ? '+' : ''}${money(balance)}</b></div>
+            <div>Gear cost<b>${money(f.equipmentPurchasePrice, 0)}</b></div>
           </div>`
         : `<div class="dash-sub">${escapeHtml(pick.explanation)}</div>`);
       for (const button of card.querySelectorAll('button')) {
@@ -535,7 +477,7 @@ const DashboardTool = (() => {
       if (result.error) { latest = null; return v.setError('fighting', result.error); }
       if (!latest) {
         const tabs = result.picks.map(p => `<button class="dash-seg-btn" data-role="${p.role}">${p.label.replace(' spender', '')}</button>`);
-        v.setBody('fighting', `<div class="dash-seg" role="group" aria-label="Spending level">${tabs.join('')}</div>
+        v.setBody('fighting', `${gapsHtml(result.leftOut)}<div class="dash-seg" role="group" aria-label="Spending level">${tabs.join('')}</div>
           <div class="dash-fight-result"></div>`);
         card.querySelector('.dash-seg').onclick = e => {
           const button = e.target.closest('button');
@@ -552,7 +494,6 @@ const DashboardTool = (() => {
   // checkAlliance returned for the player: its record names the country.
   async function fillMU(full, v, gate) {
     try {
-      v.setHref('mu', `#mu?u=${encodeURIComponent(full.username)}`);
       const home = full.country && gate?.countryId === full.country ? gate.country : null;
       if (!full.mu) {
         const which = home?.name ? `a military unit of ${escapeHtml(theCountry(home.name))}` : 'a military unit';
@@ -589,6 +530,9 @@ const DashboardTool = (() => {
     } catch (e) { v.setError('mu', `Couldn't load unit: ${e.message}`); }
   }
 
+  // What of a card's data didn't load, in its tool's words; nothing when all did.
+  const gapsHtml = text => text ? `<div class="dash-warn">${pill('⚠ Not everything loaded', 'warn')}<span>${escapeHtml(text)}</span></div>` : '';
+
   function managerRing(rows, band, options, changes) {
     const hires = new Set(options.filter(o => o.kind === 'hire').map(o => o.company._id));
     const groups = [
@@ -623,10 +567,10 @@ const DashboardTool = (() => {
 
   function managerEarnings(rows, band) {
     const { value, pay, profit } = ManagerCore.payrollTotals(rows);
-    const cash = n => n == null ? '—' : `${n < 0 ? '−' : ''}₿${Math.abs(n).toFixed(3)}`;
+    const cash = n => money(n, 3);
     const options = ManagerCore.payrollOptions(rows, band);
     const changes = ManagerCore.changesByManager(rows, options);
-    const partial = !band || rows.some(r => !r.value);
+    const partial = !band || rows.some(r => !r.value && !ClockInTool.managerUnread(r));
     const gain = partial ? null : ManagerCore.payrollGain(rows, options);
     const { ring, legend } = managerRing(rows, band, options, changes);
     const ledger = `${legend}<div class="dash-mgr-ledger">${ring}
@@ -642,10 +586,11 @@ const DashboardTool = (() => {
   // Inactive managers first. Missing activity stays unknown.
   async function fillClockin(full, v) {
     try {
-      const rows = await ClockInTool.loadRows(full._id);
+      const loaded = await ClockInTool.loadRows(full._id), { rows } = loaded;
       if (!v.live()) return;
+      const gaps = gapsHtml(ClockInTool.missingText(loaded));
       if (!rows.length) {
-        v.setBody('clockin', lead('No companies', 'No active companies found for this account.'));
+        v.setBody('clockin', gaps + lead('No companies', 'No active companies found for this account.'));
         return;
       }
       const contracts = rows.filter(r => r.manager);
@@ -654,8 +599,7 @@ const DashboardTool = (() => {
       const ago = v => {
         const ms = time(v);
         if (ms == null) return null;
-        const min = Math.max(0, (now - ms) / 60000);
-        return min < 1 ? 'now' : min < 60 ? `${Math.round(min)}m` : min < 2880 ? `${Math.round(min / 60)}h` : `${Math.round(min / 1440)}d`;
+        return now - ms < 60_000 ? 'now' : shortDuration(now - ms);
       };
       const lastLogin = r => time(r.profile?.dates?.lastConnectionAt) ?? 0;
       const stalest = (a, b) => lastLogin(a) - lastLogin(b);
@@ -663,7 +607,7 @@ const DashboardTool = (() => {
       const active = contracts.filter(r => r.manager.isInactive === false);
       const unknown = contracts.filter(r => r.manager.isInactive !== true && r.manager.isInactive !== false);
 
-      v.setNote('clockin', contracts.length ? `${active.length} of ${contracts.length} active` : 'No managers');
+      v.setNote('clockin', contracts.length ? `${active.length} of ${contracts.length} active` : rows.some(ClockInTool.managerUnread) ? 'Managers not loaded' : 'No managers');
       const row = r => {
         const kind = r.manager.isInactive === true ? 'bad' : 'unk';
         const name = r.profile
@@ -681,7 +625,7 @@ const DashboardTool = (() => {
       const exceptions = [...inactive, ...unknown];
       const list = exceptions.length ? `<div class="dash-mgr-list">${exceptions.map(row).join('')}</div>` : '';
       // Show activity immediately while pricing finishes.
-      v.setBody('clockin', list + `<div class="dash-mgr-earnings" aria-live="polite">Pricing changes…</div>`);
+      v.setBody('clockin', gaps + list + `<div class="dash-mgr-earnings" aria-live="polite">Pricing changes…</div>`);
       const earnings = body('clockin').querySelector('.dash-mgr-earnings');
       try {
         const band = await ClockInTool.priceRows(rows, { includeOffers: false });
@@ -697,10 +641,8 @@ const DashboardTool = (() => {
    *  tool's own loader and maths so the two can't disagree) ─────────── */
   async function fillProducts(full, v) {
     try {
-      const PP = ProductPickerTool;
-      const name = code => ITEMS[code]?.name || code;
-      const model = await PP.loadModel(full);
-      const { rows } = PP.productRows(model);
+      const model = await ProductPickerTool.loadModel(full);
+      const { rows } = ProductPickerTool.productRows(model);
       const ranked = rows.filter(r => r.mg);
       if (!ranked.length) { v.setBody('products', lead('–', 'No market prices available right now.')); return; }
       const n = model.companies.length;
@@ -713,16 +655,18 @@ const DashboardTool = (() => {
             : `Couldn't load output history for ${missing} of ${n} companies.`} Profit figures leave employees out.</span></div>`
         : '';
 
+      const gaps = gapsHtml(ProductPickerTool.missingText(model));
+
       // One ranked list, the best product first and a little larger.
       const row = (r, i) => `<div class="dash-row dash-product${i ? '' : ' best'}">
           <div class="dash-row-main">
-            <div class="dash-row-title"><span class="dash-rank">${i + 1}</span>${iconHtml(r.code)} <strong>${escapeHtml(name(r.code))}</strong>${r.owned ? ' ' + pill(`You make ×${r.owned}`, 'ok') : ''}</div>
-            <span class="dash-top-v" title="Margin per production point, based on recent market trades">${r.mg.perPP.toFixed(3)}<small>/PP</small></span>
+            <div class="dash-row-title"><span class="dash-rank">${i + 1}</span>${iconHtml(r.code)} <strong>${escapeHtml(itemName(r.code))}</strong>${r.owned ? ' ' + pill(`You make ×${r.owned}`, 'ok') : ''}</div>
+            <span class="dash-top-v" title="Margin per production point, based on recent market trades">${Figures.num(r.mg.perPP, 3)}<small>/PP</small></span>
           </div>
         </div>`;
 
       v.setBody('products', `
-        ${warn}
+        ${warn}${gaps}
         <div class="dash-rows dash-products">${ranked.slice(0, 3).map(row).join('')}</div>`);
     } catch (e) { v.setError('products', `Couldn't load products: ${e.message}`); }
   }
@@ -738,8 +682,9 @@ const DashboardTool = (() => {
   let trainingUnwatch = null;
   let trainingListener = null;   // the latest run's, once its card has drawn
   function stopTrainingWatch() { trainingUnwatch?.(); trainingUnwatch = null; }
-  function startTrainingWatch() {
-    if (!trainingUnwatch && trainingListener && mounted) trainingUnwatch = EmployeeTrainingTool.watch(trainingListener);
+  // `now`: what came in while nobody watched is drawn at once.
+  function startTrainingWatch(now = false) {
+    if (!trainingUnwatch && trainingListener && mounted) trainingUnwatch = EmployeeTrainingTool.watch(trainingListener, now);
   }
   async function fillTraining(full, v, refresh) {
     const mine = s => s.username.toLowerCase() === full.username.toLowerCase();
@@ -754,13 +699,14 @@ const DashboardTool = (() => {
 
   function renderTraining(s, v) {
     const c = EmployeeSummaryCard.of(s);
+    const missing = c.missing ? `<div class="dash-note"><span>${EmployeeSummaryCard.missingText(c.missing, { link: (x, text) => `<a href="${GAME_BASE}/company/${encodeURIComponent(x.id)}" target="_blank" rel="noopener">${text}</a>` })}</span></div>` : '';
     if (!c.employees) {
-      v.setBody('training', lead('No employees', 'Hire into one of your companies to start training.'));
+      v.setBody('training', missing || lead('No employees', 'Hire into one of your companies to start training.'));
       return;
     }
 
     const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-    const money = n => `+₿${n.toFixed(n < 0.01 ? 3 : 2)}`;
+    const money = n => `+₿${Figures.num(n, n < 0.01 ? 3 : 2)}`;
     const { priced, total, sources, waiting, days } = c.gain;
     const period = days == null ? 'Career average' : `Assignments over ${plural(days, 'day')}, other gains over careers`;
     const figure = !priced ? lead('Gains unavailable', "Product prices didn't load.")
@@ -775,9 +721,9 @@ const DashboardTool = (() => {
       `<a class="dash-tr-key" href="${x.href}"><i class="${x.key}"></i>${x.label}<b>${money(x.value)}</b></a>`).join('');
     const status = waiting ? `<div class="dash-tr-status" role="status"><span class="dash-spinner"></span>${waiting}…</div>` : '';
     const plan = c.plan.steps ? `<a class="dash-tr-plan" href="${c.plan.more.href}">
-      <span>${plural(c.plan.steps, 'assignment step')}${c.plan.fewer ? ` to run ${c.plan.fewer.on} of ${c.plan.fewer.today} companies${c.plan.fewer.cost ? `, costs ₿${c.plan.fewer.cost.toFixed(2)} a day` : ''}` : ''}${c.plan.cancelled ? ' · search cut short' : ''}</span>Review plan →</a>` : '';
+      <span>${plural(c.plan.steps, 'assignment step')}${c.plan.fewer ? ` to run ${c.plan.fewer.on} of ${c.plan.fewer.today} companies${c.plan.fewer.cost ? `, costs ₿${Figures.num(c.plan.fewer.cost, 2)} a day` : ''}` : ''}${c.plan.cancelled ? ' · search cut short' : ''}</span>Review plan →</a>` : '';
 
-    v.setBody('training', `
+    v.setBody('training', `${missing}
       ${c.reload ? `<div class="dash-note"><span>A training choice was recorded on the Training page. <a href="${c.href()}">Reload your employees there</a> for fresh recommendations.</span></div>` : ''}
       <div class="dash-tr-gain">${figure}${split}${keys}${status}${plan}</div>`);
   }
@@ -786,7 +732,7 @@ const DashboardTool = (() => {
   // Migration Advisor's loader so both agree.
   async function fillMigration(full, v) {
     try {
-      const { placements, home } = await AdvisorTool.loadPlacements(full._id, full.country);
+      const loaded = await AdvisorTool.loadPlacements(full._id, full.country), { placements, missing, home } = loaded;
       if (!placements.length) {
         v.setBody('migration', lead('No companies', 'Buy a company first.'));
         return;
@@ -794,19 +740,21 @@ const DashboardTool = (() => {
       v.setNote('migration', `${placements.length} compan${placements.length === 1 ? 'y' : 'ies'}`);
       const homeName = escapeHtml(home?.name || 'your country');
       const away = placements.filter(p => p.status !== 'home');
+      const gaps = gapsHtml(AdvisorTool.missingText(loaded));
       if (!away.length) {
-        v.setBody('migration', `<div class="dash-statline"><span class="dash-pos">${flag(home?.code)} All ${placements.length} compan${placements.length === 1 ? 'y is' : 'ies are'} home in ${homeName}'s core regions</span></div>`);
+        v.setBody('migration', `${gaps}<div class="dash-statline"><span class="dash-pos">${flag(home?.code)} ${missing.length ? 'The' : 'All'} ${placements.length} compan${placements.length === 1 ? 'y' : 'ies'}${missing.length ? ' that loaded' : ''} ${placements.length === 1 ? 'is' : 'are'} home in ${homeName}'s core regions</span></div>`);
         return;
       }
       const foreignTax = placements.reduce((sum, p) => sum + (p.taxAbroad || 0), 0);
       const row = p => {
         const c = p.company;
         const where = `${escapeHtml(p.side.region?.name || '—')}${p.side.country ? ' · ' + escapeHtml(p.side.country.name) : ''}`;
+        const output = p.gain == null ? 'output unknown' : `${pct(p.gain)} output`;
         const verdict = !p.homeSide
           ? '<span class="dash-verdict">No core region to move to</span>'
           : p.status === 'abroad'
-          ? `<span class="dash-verdict move">→ ${homeName}<b>${pct(p.gain)} output</b></span>`
-          : `<span class="dash-verdict move">→ core region<b>${pct(p.gain)} output</b></span>`;
+          ? `<span class="dash-verdict move">→ ${homeName}<b>${output}</b></span>`
+          : `<span class="dash-verdict move">→ core region<b>${output}</b></span>`;
         const tax = p.taxAbroad > 0 ? ` · ₿${fmtK(p.taxAbroad)} tax abroad (7d)` : '';
         return `<div class="dash-row mig">
           <div class="dash-row-main">
@@ -819,21 +767,18 @@ const DashboardTool = (() => {
       const who = away.length === 1 ? '1 company is' : `${away.length} companies are`;
       v.setBody('migration', `
         <div class="dash-warn">${pill('⚠ Bring it home', 'warn')}
-          <span>${who} not in a core region ${homeName} holds${foreignTax > 0 ? `, and about <strong>₿${fmtK(foreignTax)}</strong> of employee tax went abroad this week` : ''}.</span></div>
+          <span>${who} not in a core region ${homeName} holds${foreignTax > 0 ? `, and about <strong>₿${fmtK(foreignTax)}</strong> of employee tax went abroad this week` : ''}.</span></div>${gaps}
         <div class="dash-rows">${away.map(row).join('')}</div>`);
     } catch (e) { v.setError('migration', `Couldn't load companies: ${e.message}`); }
   }
 
-  /* ── Orchestration ───────────────────────────────────────────────── */
-  /*
-   *  No step panel here, so rate-limit waits surface on the status line
-   *  instead. Without this the tool sits silent for as long as the API's
-   *  window has left to run, which reads as a hang rather than a wait.
-   */
-  function reportRateLimit(waitMs, itemCount) {
-    setStatus(`Rate limited by the game API — retrying ${itemCount} request${itemCount === 1 ? '' : 's'} in ${Math.ceil(waitMs / 1000)}s…`);
+  // Waits are no longer this page's to tell. Only released if the handler is
+  // still ours, matching makeSteps.
+  function releaseWaits() {
+    if (getRateLimitHandler() === reportRateLimit) setRateLimitHandler(null);
   }
 
+  /* ── Orchestration ───────────────────────────────────────────────── */
   async function run(refresh = false) {
     const raw = $username.value.trim();
     if (!raw) { $username.focus(); return; }
@@ -845,7 +790,7 @@ const DashboardTool = (() => {
     trainingListener = null;
     $load.disabled = true;
     setStatus('');
-    setRateLimitHandler(reportRateLimit);
+    setRateLimitHandler(reportRateLimit);   // the cards' waits too, until the player leaves
     if (refresh) clearToolCache();
     cardEls = new Map();
     $grid.classList.remove('cols');
@@ -853,17 +798,14 @@ const DashboardTool = (() => {
     syncResetOrder();
 
     try {
-      const lite = await resolveUsername(raw);
-      if (!live()) return;
-      if (!lite) throw new Error(`No War Era user found with username “${raw}”. Check the spelling and try again.`);
-      const home = await checkAlliance(lite);
+      const { user: lite, home } = await findPlayer(raw);
       if (!live()) return;
 
       const full = await db_trpc('user.getUserById', { userId: lite._id });
       if (!live()) return;
       if (!full) throw new Error(`Couldn't load profile for ${lite.username}.`);
 
-      try { writeHash('dashboard', new URLSearchParams({ u: full.username })); } catch {}
+      writeHash('dashboard', new URLSearchParams({ u: full.username }));
       RecentPlayers.remember(full.username);   // verified canonical name → recent chips
       renderScaffold(full.username);
 
@@ -878,19 +820,19 @@ const DashboardTool = (() => {
     } catch (e) {
       if (!live()) return;
       $grid.innerHTML = '';
+      releaseWaits();   // an overtaken player's cards may still be waiting
       setStatus(e.message, true);
     } finally {
-      if (live()) {
-        $load.disabled = false;
-        // Only release it if it's still ours, matching makeSteps.
-        if (getRateLimitHandler() === reportRateLimit) setRateLimitHandler(null);
-      }
+      if (live()) $load.disabled = false;
     }
   }
 
   window.addEventListener('hashchange', () => {
     const view = location.hash.replace(/^#/, '').split('?')[0] || 'dashboard';
-    if (view !== 'dashboard' && mounted) { stopTrainingWatch(); mounted = false; }
+    if (view === 'dashboard' || !mounted) return;
+    stopTrainingWatch();
+    mounted = false;
+    releaseWaits();
   });
 
   /* ── Wire-up ─────────────────────────────────────────────────────── */
@@ -903,7 +845,7 @@ const DashboardTool = (() => {
   }
   $load.addEventListener('click', () => submit(true));
   $username.addEventListener('keydown', e => { if (e.key === 'Enter') submit(true); });
-  if ($resetOrder) $resetOrder.addEventListener('click', () => {
+  $resetOrder.addEventListener('click', () => {
     try { localStorage.removeItem(LAYOUT_KEY); } catch { /* storage off */ }
     withFlip(() => arrange(colsOf().length));
     syncResetOrder();
@@ -913,10 +855,12 @@ const DashboardTool = (() => {
   return {
     activate(params) {
       mounted = true;
-      const u = (params && params.get && params.get('u')) || new URLSearchParams(location.search).get('u');
+      const u = params.get('u') || new URLSearchParams(location.search).get('u');
       if (u && $username.value.toLowerCase() !== u.toLowerCase()) { $username.value = u; run(); return; }
-      // Back to the same account: follow the Training page again.
-      startTrainingWatch();
+      // Back to the same account: its cards may still be loading, and it
+      // follows the Training page again.
+      setRateLimitHandler(reportRateLimit);
+      startTrainingWatch(true);
       if (!u && !$username.value) $username.focus();
     },
   };

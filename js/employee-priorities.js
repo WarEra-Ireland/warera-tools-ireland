@@ -6,7 +6,7 @@
  *
  *  create(host):
  *    actions         EmployeeSummary.create's
- *    team, market    as there; rows are made once the market is loaded
+ *    market          as there; rows are made once it is loaded
  *    planRunning()   whether the planner is searching
  *    preview(id)     a dealt hand's prices and careers (EmployeeHandCareers)
  *    coworker(id)    a coworker's name
@@ -18,6 +18,7 @@ const EmployeePriorities = (() => {
   const node = typeof module !== 'undefined' && typeof require === 'function';
   const EC = node ? require('./employee-core.js') : EmployeeCore;
   const Summary = node ? require('./employee-summary.js') : EmployeeSummary;
+  const { num } = node ? require('./figures.js') : Figures;
   const { effectText, basisText, perDayText } = node ? require('./employee-hand-view.js') : EmployeeHandView;
   const { RARITY_NAME, cardTitle, traitName, headcountCap, plural, signedPP, gainLabel, fireWhy, keepWhy, runText, countedText } = Summary;
 
@@ -64,7 +65,7 @@ const EmployeePriorities = (() => {
       const cents = n => Math.round(n * pp * 100);
       const extra = (cents(gain) + cents(run.energy) + cents(vacancy)) / 100;
       const money = n => gainLabel(n * pp);
-      const rank = chance => ((1 - chance) * 100).toFixed(2) + '%';
+      const rank = chance => num((1 - chance) * 100, 2) + '%';
       const bar = (label, daily, note) => `<div>
         <div class="trq-cost"><b>${label}</b><b>${money(daily).replace(/^\+/, '')}/day</b></div>
         <div class="trq-track"><i style="width:${scale ? Math.max(0, daily) / scale * 100 : 0}%"></i></div>
@@ -72,7 +73,7 @@ const EmployeePriorities = (() => {
       const reason = stay < 0 ? r.emp.name + ' ' + fireWhy(r) + '.'
         : stay > 0 && !left ? r.emp.name + ' earns a profit but has no training left.'
         : 'The expected hire is worth more over the full career.';
-      const wait = run.empty < 0.05 ? 'under 0.1 day' : run.empty.toFixed(1) === '0.5' ? '~½ day' : `~${plural(+run.empty.toFixed(1), 'day')}`;
+      const wait = run.empty < 0.05 ? `under ${num(0.1)} day` : run.empty.toFixed(1) === '0.5' ? '~½ day' : `~${plural(+run.empty.toFixed(1), 'day')}`;
       return `<p>${esc(reason)} Finding a replacement could take about ${energy} energy.</p>
         <div class="trq-earnings">
           ${bar(esc(r.emp.name), current, `${plural(days, 'working day')} left · ${left ? plural(left, 'training') + ' left · ' : ''}Includes coworker effects`)}

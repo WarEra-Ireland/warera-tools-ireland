@@ -1,9 +1,4 @@
-/* ═══════════════════════════════════════════════════════════════════
- *  SHARED UTILITIES
- *  Loaded before every tool. Defines the data layer (trpc proxy),
- *  formatting helpers, and the step/status panel constructors used by
- *  MU and the Advisor.
- * ═══════════════════════════════════════════════════════════════════ */
+// Loaded before every tool.
 /*
  *  Every external API the site touches goes through one Cloudflare Worker,
  *  and WORKER_BASE is the only place its origin is configured — the route
@@ -13,7 +8,7 @@
  *  runs on a development API key instead of production's quota. Aim a page
  *  at a different Worker with ?proxy=<origin>, before or inside the hash:
  *  #advisor?proxy=https://warera-proxy.0x5ca1ab1e.workers.dev
- *  Nothing is stored: router.js moves a hash ?proxy= in front of the '#',
+ *  Nothing is stored: view-router.js moves a hash ?proxy= in front of the '#',
  *  where every hash rewrite keeps it, so the override lasts exactly as long
  *  as it is in the address bar. Deleting it reloads the page without it.
  *
@@ -72,6 +67,25 @@ const ITEMS = {
   petroleum:  { name: 'Petroleum',        file: 'petroleum.png',  fb: '🛢️' },
   paper:      { name: 'Paper',            file: 'paper.png',      fb: '📄' },
   wood:       { name: 'Wood',             file: 'wood.png',       fb: '🪵' },
+};
+
+/** A product's picture in its box, or its emoji if the picture doesn't load. */
+function iconBox(code) {
+  const it = ITEMS[code];
+  return `<div class="icon-box">${it
+    ? `<img src="images/${it.file}" alt="" onerror="this.outerHTML='<span class=\\'fallback\\'>${it.fb}</span>'">`
+    : '<span class="fallback">📦</span>'}</div>`;
+}
+
+const cap = (x) => x ? x[0].toUpperCase() + x.slice(1) : x;
+const count = (x) => Figures.num(Math.round(x));
+const money = (x, d = 2) => x == null ? '—' : `${x < 0 ? '−' : ''}₿${Figures.num(Math.abs(x), d)}`;
+
+// Skills and the stats gear adds to them, by the game's names.
+const SKILL_LABEL = {
+  attack: 'Attack', precision: 'Precision', criticalChance: 'Critical chance', criticalDamages: 'Critical damage',
+  armor: 'Armor', dodge: 'Dodge', health: 'Health', hunger: 'Hunger', lootChance: 'Loot chance', stamina: 'Stamina',
+  energy: 'Energy', production: 'Production', companies: 'Companies', management: 'Management',
 };
 
 // The unit league's 16 divisions, by `division` index (game config order).
@@ -260,7 +274,7 @@ const RecentPlayers = (() => {
     render(el);
   }
   window.addEventListener('storage', e => { if (e.key === KEY || e.key === null) refresh(); });
-  return { remember, forget, clear, mount, refresh, active };
+  return { remember, mount, active };
 })();
 
 /*
@@ -275,18 +289,13 @@ function insecurePageMessage(what) {
   return `${what} needs a secure page: open it over https:// or on localhost. Plain http:// on any other address turns off the browser encryption it relies on.`;
 }
 
-// One formatter, reused: toLocaleString with options builds a new one each
-// call, which is tens of times slower over a big table.
-const FMT_NUM = new Intl.NumberFormat(undefined, {maximumFractionDigits: 0});
 function fmtNum(v) {
   if (v == null) return null;
-  if (typeof v === 'number') return FMT_NUM.format(v);
+  if (typeof v === 'number') return Figures.num(v, 0);
   return String(v);
 }
 function fmt(v, dp = 2) {
-  if (!isFinite(v)) return '0';
-  // Trim trailing zeros after the point only: fmt(180, 0) is "180", not "18".
-  return v.toFixed(dp).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+  return isFinite(v) ? Figures.num(v, 0, dp) : '0';
 }
 function flag(code) {
   if (!code || code.length !== 2) return '🌐';
@@ -304,16 +313,30 @@ function formatDuration(ms) {
   if (h > 0) return `${h}h ${m}m`;
   return `${Math.max(m, 1)}m`;
 }
+/** A time gone by in its largest unit, rounded down: "<1m", "40m", "1h", "2d". */
+function shortDuration(ms) {
+  return ms < 60_000 ? '<1m' : formatDuration(ms).split(' ')[0];
+}
 function formatDate(v) {
   if (!v) return null;
   const d = new Date(v);
   if (isNaN(d)) return null;
-  return d.toISOString().slice(0, 10);
+  return Figures.day(d, { year: 'numeric', timeZone: 'UTC' });
+}
+
+/**
+ * A player's or unit's picture in a `cls` element, or the first letter of
+ * its name when there is none or it doesn't load.
+ */
+function avatarHtml(cls, name, url) {
+  const initial = escapeHtml((name || '?').slice(0, 1).toUpperCase());
+  if (!/^https?:\/\//.test(url || '')) return `<span class="${cls}">${initial}</span>`;
+  return `<span class="${cls}" data-initial="${initial}"><img src="${escapeHtml(url)}" alt="" onerror="this.parentElement.textContent=this.parentElement.dataset.initial"></span>`;
 }
 
 /*
  *  Hash routing. A route lives in the fragment as #view?params (see
- *  router.js). The page's real query string (?bypass=1, ?proxy=…) sits
+ *  view-router.js). The page's real query string (?bypass=1, ?proxy=…) sits
  *  before the fragment and has to stay there, so writes rebuild the whole
  *  URL rather than appending location.search after the hash.
  *  Neither pushState nor replaceState fires hashchange, so a tool can call
@@ -434,13 +457,13 @@ function allianceMembers() {
  * let through (with a console warning for the lookup), since the gate can't
  * tell either way.
  *
- * @param {Object} user A user record with `country` (or `countryId`) and `username`.
+ * @param {Object} user A user record with `country` and `username`.
  * @returns {Promise<{countryId: ?string, country: ?Object}>} The home country's
  *   ID and its country.getCountryById record (name, code, taxes), or nulls
  *   when unknown. The record is null when its own lookup failed.
  */
 async function checkAlliance(user) {
-  const countryId = user?.country ?? user?.countryId ?? null;
+  const countryId = user?.country ?? null;
   if (countryId == null) return { countryId: null, country: null };
   const [members, country] = await Promise.all([
     hasBypassFlag() ? null : allianceMembers().catch(err => {
@@ -475,16 +498,13 @@ const IRELAND_HOME = Object.freeze({
  * @param {string} username As typed; '' for none.
  * @param {{task: string, onProgress?: Function}} opts `task` ends the error
  *   for a player with no citizenship ("there's no country to <task>");
- *   `onProgress` goes to lookupUsername.
+ *   `onProgress` goes to findPlayer.
  * @returns {Promise<{home: {countryId: string, country: Object}, username: string}>}
  *   The country, and the player's name as the game spells it ('' for none).
  */
 async function resolveHomeCountry(username, { task, onProgress = null }) {
   if (!username) return { home: IRELAND_HOME, username: '' };
-  const lookup = await lookupUsername(username, { onProgress });
-  const user = lookup.user;
-  if (!user) throw usernameLookupError(username, lookup);
-  const home = await checkAlliance(user);
+  const { user, home } = await findPlayer(username, { onProgress });
   if (!home.countryId) throw new Error(`"${user.username}" has no citizenship, so there's no country to ${task}.`);
   home.country ??= await trpc('country.getCountryById', { countryId: home.countryId }, { retry: true });
   if (!home.country?.name) throw new Error(`Couldn't load the country of "${user.username}". Wait a few seconds and try again.`);
@@ -505,13 +525,8 @@ function theCountry(name) {
  *  Transient errors are worth retrying. Covers raw HTTP 5xx plus proxy
  *  responses that embed an upstream 5xx in the message body, and 429.
  *
- *  429 belongs here because the game API rate-limits per API token, not per
- *  caller: `ratelimit-policy: 500;w=60`, i.e. 500 requests per rolling
- *  minute, shared by everyone the Worker proxies for. Exceeding it is a
- *  "come back shortly", not a failure of the request - so retrying is right,
- *  but ONLY paired with the Retry-After honouring in _retryDelayMs(). A 429
- *  retried on the plain 400ms backoff just burns the remaining attempts
- *  inside a window that has ~18s left to run.
+ *  A 429 is one because the limit is per API token, shared by every visitor
+ *  the Worker proxies for; _retryDelayMs() waits it out.
  */
 function isTransientError(err) {
   if (err?.network || err?.timeout) return true;
@@ -533,14 +548,15 @@ function isTransientError(err) {
  *  looks reasonable and then quietly defeats the entire retry: measured
  *  against the live API, a 30s cap turned a rate-limited 100-user fetch into
  *  100 nulls without a single retry. Waiting is the lesser evil, because the
- *  alternative is silently wrong data - but the wait is announced via
- *  onRateLimit so a tool can say so rather than appear hung.
+ *  alternative is silently wrong data - but the wait is announced
+ *  (_trpcRateLimited), so a tool can say so rather than appear hung.
  *
  *  Note the browser can only read Retry-After if the Worker exposes it via
  *  Access-Control-Expose-Headers (it does). Against a proxy that doesn't,
  *  err.retryAfterMs is simply absent and a 429 falls back to a fixed wait -
  *  still far better than 400ms, which is guaranteed to be too early.
  */
+const TRPC_TIMEOUT_MS             = 30_000;  // how long one request may take
 const TRPC_RETRY_MAX_WAIT_MS      = 65_000;  // one full 60s window, plus slack
 const TRPC_RATE_LIMIT_WAIT_MS     = 5_000;   // fallback when Retry-After is unreadable
 
@@ -552,19 +568,13 @@ function _retryDelayMs(err, attempt) {
 }
 
 /*
- *  Read the server's own advice on when to come back. Retry-After is either
- *  seconds or an HTTP date; ratelimit-reset (seconds until the window rolls)
- *  is the fallback the game API also sends.
- */
-/*
- *  Announce a rate-limit wait. The tools' step panels are the right place to
- *  surface this, so trpcMany takes an onRateLimit callback; this is the
- *  fallback so a wait is never completely silent.
+ *  Rate-limit waits go to the tool on screen, through the handler it sets;
+ *  without one, to the console.
  */
 let _onRateLimit = null;
 
 /** @param {?function(number, number):void} fn Called with (waitMs, itemCount). */
-function setRateLimitHandler(fn) { _onRateLimit = typeof fn === 'function' ? fn : null; }
+function setRateLimitHandler(fn) { _onRateLimit = fn; }
 
 /** @returns {?function} The handler currently installed, if any. */
 function getRateLimitHandler() { return _onRateLimit; }
@@ -574,7 +584,7 @@ function _trpcRateLimited(waitMs, itemCount, label) {
   console.warn(`[trpc] rate limited on ${label}; waiting ${Math.round(waitMs / 1000)}s`);
 }
 
-function _retryAfterMs(headers) {
+function _retryAfterMs(headers, status) {
   const raw = headers?.get?.('retry-after');
   if (raw != null && raw !== '') {
     const secs = Number(raw);
@@ -582,43 +592,12 @@ function _retryAfterMs(headers) {
     const when = Date.parse(raw);
     if (Number.isFinite(when)) return Math.max(0, when - Date.now());
   }
-  const reset = Number(headers?.get?.('ratelimit-reset'));
-  if (Number.isFinite(reset)) return Math.max(0, reset * 1000);
+  // The game sends ratelimit-reset with every answer, so it is only advice
+  // on a 429. A header that isn't there is no advice, not a wait of 0.
+  const reset = status === 429 ? headers?.get?.('ratelimit-reset') : null;
+  if (reset != null && reset !== '' && Number.isFinite(Number(reset))) return Math.max(0, Number(reset) * 1000);
   return null;
 }
-
-// async function trpc(endpoint, input = {}, { retry = false, timeoutMs = null } = {}, attempt = 1) {
-//   const MAX_ATTEMPTS = retry ? 3 : 1;
-//   const url = `${API_BASE}/${endpoint}?input=${encodeURIComponent(JSON.stringify(input))}`;
-//   const ctrl = timeoutMs ? new AbortController() : null;
-//   const t = timeoutMs ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
-//   try {
-//     const res = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
-//     if (!res.ok) {
-//       const err = new Error(`${endpoint} → HTTP ${res.status}`);
-//       err.status = res.status;
-//       throw err;
-//     }
-//     const json = await res.json();
-//     if (json && !Array.isArray(json) && json.error) {
-//       const msg = json.error.message || json.error.data?.message || 'unknown error';
-//       throw new Error(`${endpoint} → ${String(msg).slice(0, 120)}`);
-//     }
-//     const item = Array.isArray(json) ? json[0] : json;
-//     return Object.prototype.hasOwnProperty.call(item?.result ?? {}, 'data')
-//       ? item.result.data
-//       : item;
-//   } catch (e) {
-//     if (e.name === 'AbortError') throw new Error(`${endpoint} → timed out`);
-//     if (attempt < MAX_ATTEMPTS && isTransientError(e)) {
-//       await new Promise(r => setTimeout(r, 400 * attempt));
-//       return trpc(endpoint, input, { retry, timeoutMs }, attempt + 1);
-//     }
-//     throw e;
-//   } finally {
-//     if (t) clearTimeout(t);
-//   }
-// }
 
 /* The dashboard and hosted tools share successful reads for this tab.
  * Only public market samples qualify for transaction caching. A player's
@@ -648,12 +627,9 @@ const _trpcInflight = new Map();
 const _trpcResolved = new Map();
 
 /*
- *  Cap on resolved entries. Per-item caching turns one entry per batch into
- *  one per input, so a few citizen sweeps can hold thousands. The payload is
- *  the same either way - these are the same value objects the coarse entry
- *  held - but the map itself needs a bound, because nothing else evicts:
- *  the TTL is enforced on read, so an entry nobody asks for again would sit
- *  there until setTrpcCache(false) cleared the lot.
+ *  Cap on resolved entries, one per input: a few citizen sweeps can hold
+ *  thousands. Nothing else evicts, since the TTL is checked on read, so an
+ *  entry nobody asks for again stays until setTrpcCache(false).
  */
 const TRPC_CACHE_MAX_ENTRIES = 5_000;
 
@@ -686,9 +662,7 @@ function _cacheSet(endpoint, input, value) {
     if (now >= entry.expires) _trpcResolved.delete(k);
   }
   while (_trpcResolved.size > TRPC_CACHE_MAX_ENTRIES) {
-    const oldest = _trpcResolved.keys().next().value;
-    if (oldest === undefined) break;
-    _trpcResolved.delete(oldest);
+    _trpcResolved.delete(_trpcResolved.keys().next().value);
   }
 }
 
@@ -720,7 +694,7 @@ function _trpcCachedItem(endpoint, input, fresh = false) {
  */
 function _cacheBatchItems(endpoint, inputs, settled) {
   for (let i = 0; i < settled.length; i++) {
-    if (settled[i]?.status === 'fulfilled') {
+    if (settled[i].status === 'fulfilled') {
       _cacheSet(endpoint, inputs[i], settled[i].value);
     }
   }
@@ -778,6 +752,7 @@ function sharedRead(key, load, store) {
   return request;
 }
 
+/** A player's daily wealth snapshots; null for a player who has none yet. Rejects when they couldn't be read. */
 function wealthHistory(userId) {
   const hit = _trpcCachedItem('wealthHistory', userId);
   if (hit !== TRPC_CACHE_MISS) return Promise.resolve(hit);
@@ -785,6 +760,7 @@ function wealthHistory(userId) {
   return sharedRead(key, async () => {
     const url = `data/wealth/${encodeURIComponent(userId)}.json?t=${Math.floor(Date.now() / 30000)}`;
     const res = await fetch(url, { cache: 'no-cache' });
+    if (res.status === 404) return null;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   }, data => _cacheSet('wealthHistory', userId, data));
@@ -813,8 +789,7 @@ function wealthHistory(userId) {
  * Exact concurrent calls share one in-flight promise. When setTrpcCache(true)
  * is active, successful results are resolved-cached PER INPUT, under the key
  * that input would have had as a scalar call - so a batch fills the cache for
- * later single lookups and for any overlapping list, and one failed item no
- * longer stops its neighbours being cached. Failed items are never cached.
+ * later single lookups and for any overlapping list. Failed items are never cached.
  * `fresh: true` skips the resolved-cache read but still shares an identical
  * in-flight request and stores the new response.
  *
@@ -828,7 +803,7 @@ function wealthHistory(userId) {
  * @param {Object} [options]
  * @param {boolean} [options.batch=false] Send all array entries in one HTTP batch.
  * @param {boolean} [options.retry=false] Retry transient failures, up to three attempts.
- * @param {number|null} [options.timeoutMs=null] Abort each HTTP attempt after this many milliseconds.
+ * @param {number|null} [options.timeoutMs=30000] Abort each HTTP attempt after this many milliseconds; null never does.
  * @param {boolean} [options.fresh=false] Bypass a resolved cached value for this call.
  * @returns {Promise<*>} Unwrapped data in scalar mode; settled results in batch mode.
  * @throws {TypeError} If `batch` is not boolean or the input shape does not match it.
@@ -836,7 +811,7 @@ function wealthHistory(userId) {
 function trpc(endpoint, inputOrInputs = {}, {
   batch = false,
   retry = false,
-  timeoutMs = null,
+  timeoutMs = TRPC_TIMEOUT_MS,
   fresh = false,
 } = {}) {
   if (typeof batch !== 'boolean') throw new TypeError('tRPC batch option must be a boolean');
@@ -956,24 +931,9 @@ function _trpcBatchUrl(endpoint, inputs) {
  *
  * This is the wire-format and retry layer behind trpc(); callers should use
  * trpc() so validation, in-flight deduplication, and resolved caching apply.
- * Inputs have already been validated by trpc(). In batch mode, procedure names
- * are comma-separated and inputs are encoded as a numerically indexed object,
- * as required by the proxy's tRPC batch protocol.
- *
- * @param {string} endpoint tRPC procedure name.
- * @param {Object|Object[]} inputOrInputs Validated scalar or batch input.
- * @param {Object} options Normalised execution options.
- * @param {boolean} [options.batch=false] Select batch URL and response semantics.
- * @param {boolean} [options.retry=false] Permit up to three transient attempts.
- * @param {number|null} [options.timeoutMs=null] Per-attempt abort timeout.
- * @param {number} [attempt=1] Current attempt number; used internally for retries.
- * @returns {Promise<*>} Unwrapped scalar data or ordered settled batch results.
+ * Inputs have already been validated by trpc(); `attempt` is for its own retries.
  */
-async function _trpcExec(endpoint, inputOrInputs = {}, {
-  batch = false,
-  retry = false,
-  timeoutMs = null,
-} = {}, attempt = 1) {
+async function _trpcExec(endpoint, inputOrInputs, { batch, retry, timeoutMs }, attempt) {
   const MAX_ATTEMPTS = retry ? 3 : 1;
   const label = batch ? `${endpoint} batch` : endpoint;
   let url;
@@ -996,11 +956,8 @@ async function _trpcExec(endpoint, inputOrInputs = {}, {
       throw dataError(DATA_MESSAGES.unreachable(), `${label} → no response (${e.message})`, { network: true });
     }
     if (!res.ok) {
-      // A 429 here means every key in the proxy's pool is rate-limited, not
-      // just one - the proxy already retries a limited key on another. The
-      // seconds left in the window ride on the error so
-      // isTransientError()/_retryDelayMs() can wait out the window rather
-      // than burning attempts on the ~400ms backoff.
+      // A 429 here means every key in the proxy's pool is rate-limited: the
+      // proxy already retries a limited key on another.
       const body = await res.json().catch(() => null);
       const text = _apiErrorText(body);
       // The Worker only serves the site's own address (and local
@@ -1010,11 +967,12 @@ async function _trpcExec(endpoint, inputOrInputs = {}, {
         ? DATA_MESSAGES.originNotAllowed()
         : _messageForStatus(res.status, Number(res.headers.get('Retry-After')));
       const err = dataError(message, `${label} → HTTP ${res.status}${text ? `: ${text}` : ''}`, { status: res.status });
-      const retryAfterMs = _retryAfterMs(res.headers);
+      const retryAfterMs = _retryAfterMs(res.headers, res.status);
       if (retryAfterMs != null) err.retryAfterMs = retryAfterMs;
       throw err;
     }
-    const json = await res.json().catch(() => {
+    const json = await res.json().catch(e => {
+      if (e.name === 'AbortError') throw e;   // out of time partway through the answer
       throw dataError(DATA_MESSAGES.unreadable(), `${label} → response isn't JSON`);
     });
     if (batch) {
@@ -1065,20 +1023,11 @@ async function _trpcExec(endpoint, inputOrInputs = {}, {
  *  against the live proxy, 15,726 chars still answers 200 and 16,058 already
  *  500. TRPC_MANY_URL_BUDGET keeps ~25% clear of that cliff.
  *
- *  Packing by bytes rather than by count is what lets small inputs ride in
- *  big batches: the budget buys ~290 user.getUserLite inputs (~41 chars each)
- *  but only ~75 transaction.getPaginatedTransactions inputs (~160 chars
- *  each). A fixed count would have to be sized for the worst shape and would
- *  waste most of the URL on the best one.
- *
- *  TRPC_MANY_MAX_CHUNK is then a backstop, not the sizing rule. Two things
- *  scale with batch size besides the URL: the response (50 transaction
- *  inputs already return ~1.1 MB) and the blast radius, since a batch that
- *  fails outright takes every input in it down. 100 keeps both bounded on
- *  the cheap endpoints where the byte budget alone would allow far more.
- *
- *  Several chunks then go out at a bounded concurrency, so a 600-citizen
- *  sweep doesn't open a dozen sockets at once against the request budget.
+ *  TRPC_MANY_MAX_CHUNK is a backstop for small inputs, which the budget alone
+ *  would pack by the hundreds: it bounds the response (50 transaction inputs
+ *  already return ~1.1 MB) and how many inputs a failed batch takes down.
+ *  TRPC_MANY_CONCURRENCY keeps a 600-citizen sweep from opening a socket for
+ *  every chunk at once.
  */
 const TRPC_MANY_URL_BUDGET  = 12_000;
 const TRPC_MANY_MAX_CHUNK   = 100;
@@ -1113,26 +1062,22 @@ const TRPC_MANY_REPAIR_PASSES = 2;
  * @param {string} endpoint tRPC procedure name, e.g. `user.getUserLite`.
  * @param {Object[]} inputs One input per desired result; `[]` resolves to `[]`.
  * @param {Object} [options]
- * @param {number} [options.urlBudget=12000] Max URL length per batch; the primary sizing rule.
  * @param {number} [options.maxChunk=100] Backstop cap on inputs per batch.
  * @param {number} [options.concurrency=4] Batches in flight at once.
  * @param {boolean} [options.retry=true] Re-send retryable failures as a repair batch.
  * @param {number|null} [options.timeoutMs=30000] Abort each HTTP attempt after this long.
  * @param {boolean} [options.fresh=false] Bypass cached values; still caches what it fetches.
  * @param {function(number, number):void} [options.onProgress] Called with (done, total) after each batch.
- * @param {function(number, number):void} [options.onRateLimit] Called with (waitMs, itemCount) before a rate-limit wait.
  * @returns {Promise<Array<{status: string, value?: *, reason?: *}>>} Settled results, input order.
  * @throws {TypeError} If `inputs` is not an array.
  */
 async function trpcMany(endpoint, inputs, {
-  urlBudget   = TRPC_MANY_URL_BUDGET,
   maxChunk    = TRPC_MANY_MAX_CHUNK,
   concurrency = TRPC_MANY_CONCURRENCY,
   retry       = true,
-  timeoutMs   = 30_000,
+  timeoutMs   = TRPC_TIMEOUT_MS,
   fresh       = false,
   onProgress  = null,
-  onRateLimit = null,
 } = {}) {
   if (!Array.isArray(inputs)) throw new TypeError('trpcMany inputs must be an array');
   const total = inputs.length;
@@ -1165,7 +1110,7 @@ async function trpcMany(endpoint, inputs, {
   for (const index of pending) {
     current.push(index);
     const overBudget = current.length > 1
-      && _trpcBatchUrl(endpoint, current.map(i => inputs[i])).length > urlBudget;
+      && _trpcBatchUrl(endpoint, current.map(i => inputs[i])).length > TRPC_MANY_URL_BUDGET;
     if (overBudget) {
       current.pop();
       chunks.push(current);
@@ -1201,8 +1146,7 @@ async function trpcMany(endpoint, inputs, {
    *
    *  Whole-batch and item-level failures repair through the same path: a
    *  dead batch is simply the case where every input needs repairing. Each
-   *  pass waits as long as the failure itself advises - which for a 429 is
-   *  the seconds left in the rate-limit window, read from Retry-After.
+   *  pass waits as long as the failure itself advises.
    *
    *  Permanent failures (404, 400) are never repaired; they'd fail
    *  identically and cost another request to learn nothing.
@@ -1222,10 +1166,7 @@ async function trpcMany(endpoint, inputs, {
       const reason = settled[broken[0]].reason;
       const delay = _retryDelayMs(reason, pass);
       if (delay == null) break;   // advised wait too long to sit through
-      if (reason?.status === 429) {
-        if (onRateLimit) onRateLimit(delay, broken.length);
-        else _trpcRateLimited(delay, broken.length, `${endpoint} (${broken.length} inputs)`);
-      }
+      if (reason?.status === 429) _trpcRateLimited(delay, broken.length, `${endpoint} (${broken.length} inputs)`);
       await new Promise(r => setTimeout(r, delay));
 
       const repaired = await runBatch(broken.map(i => chunkInputs[i]));
@@ -1266,6 +1207,112 @@ async function trpcManyValues(endpoint, inputs, { fallback = null, ...options } 
   return settled.map(result => result.status === 'fulfilled' ? result.value : fallback);
 }
 
+/*
+ *  The game's cursor for a place in one of its lists: the rows after
+ *  (time, ID) in the list's order, newest first. The format is the game's own
+ *  and undocumented, so a read that makes its own cursors must be able to do
+ *  without them.
+ */
+const LOWEST_ID = '0'.repeat(24);
+const _listCursorAt = ms => 'v2.' + btoa(JSON.stringify([{ t: 'date', v: new Date(ms).toISOString() }, { t: 'str', v: LOWEST_ID }]))
+  .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+// A sliced read: slices at most in one round, rounds that may cut slices
+// again, and rows a page (the game's most).
+const LIST_SLICES = { perRound: 100, cutRounds: 12, limit: 100 };
+
+/**
+ * Read one of the game's lists that runs newest first by (createdAt, _id)
+ * from many places at once, where following its cursors would take one page
+ * after another.
+ *
+ * `edges` cut the list into time slices. Each slice starts at a cursor made
+ * for its upper edge (the newest slice at the newest row) and follows the
+ * game's cursors from there; every round asks for each open slice's next page
+ * together. A slice keeps the rows at or after its lower edge and the slice
+ * below starts strictly before it, so slices meet with no row missed, and
+ * rows in one millisecond stay together in the upper slice.
+ *
+ * A slice whose page came back full is cut again below that page. Rows come
+ * in bursts (hundreds of dismantles in a minute), so the pieces double in
+ * length going down: the first as long as the page took, where the burst most
+ * likely goes on, the last ones long, where it has most likely ended. A burst
+ * that goes on is cut again the next round. Pieces stop at as many as the
+ * rest would fill at the page's density, and at LIST_SLICES.perRound slices a
+ * round. After LIST_SLICES.cutRounds rounds no slice is cut again, and the
+ * open ones page on.
+ *
+ * Throws when a page fails, when one is not in the list's order below where
+ * its slice stood, or when two slices don't meet: the first row a slice reads
+ * past its lower edge must be the first row of the slice below.
+ *
+ * @param {Object} options
+ * @param {function(Object[]):Promise<Object[]>} options.fetchPages Sends many
+ *   pages' inputs at once; one { status, value | reason } per input, in order.
+ * @param {Object} options.input The list's other inputs.
+ * @param {number[]} options.edges Times in ms, newest first. The last is
+ *   where the read ends, that time included.
+ * @param {function(Object[]):*} options.keep Hears every round's rows, and is
+ *   awaited. A row can come twice, and rows older than the last edge come too.
+ * @param {function(string):void} [options.onProgress] Hears the time down to
+ *   which every row is read.
+ * @param {function():void} [options.onRound] Runs after each round.
+ * @returns {Promise<string|null>} The newest row's createdAt.
+ */
+async function readInSlices({ fetchPages, input, edges, keep, onProgress = () => {}, onRound = () => {} }) {
+  const wrong = what => Object.assign(new Error(`The game's list ${what}`), { outOfOrder: true });
+  const outOfOrder = () => wrong('came back out of order');
+  const start = [...new Set(edges)], low = start.at(-1);
+  // `after`: the place the slice stands, [ms, ID]; its next rows sort strictly below it.
+  let open = start.slice(0, -1).map((hi, k) => ({ cursor: k ? _listCursorAt(hi) : null, after: k ? [hi, LOWEST_ID] : null, until: start[k + 1], made: k > 0 }));
+  // The first row below an edge, by the slice that starts there and by the
+  // one above that read past it; null when there was none.
+  const heads = new Map(), passed = [];
+  let top = null;
+  for (let round = 1; open.length; round++) {
+    const got = await fetchPages(open.map(s => ({ ...input, limit: LIST_SLICES.limit, ...(s.cursor ? { cursor: s.cursor } : {}) })));
+    if (!Array.isArray(got) || got.length !== open.length) throw outOfOrder();
+    const next = [], seen = [];
+    open.forEach((s, i) => {
+      const r = got[i];
+      if (r?.status !== 'fulfilled') throw r?.reason ?? new Error("A page of the game's list failed");
+      const items = r.value?.items, cursor = r.value?.nextCursor;
+      if (!Array.isArray(items) || (cursor != null && typeof cursor !== 'string')) throw outOfOrder();
+      if (s.made) heads.set(s.after[0], items[0]?._id ?? null);
+      let after = s.after, below = null;
+      for (const x of items) {
+        const ms = typeof x?.createdAt === 'string' ? Date.parse(x.createdAt) : NaN;
+        if (typeof x?._id !== 'string' || !Number.isFinite(ms)) throw outOfOrder();
+        if (after && !(ms < after[0] || (ms === after[0] && x._id < after[1]))) throw outOfOrder();
+        after = [ms, x._id];
+        if (ms < s.until) below ??= x._id;
+        seen.push(x);
+      }
+      if (!s.cursor && round === 1) top = items[0]?.createdAt ?? null;
+      const last = items.at(-1);
+      const lastMs = after?.[0], untilMs = s.until;
+      if (!cursor || !last || lastMs < untilMs) { passed.push([untilMs, below]); return; }
+      // The page's length in time, and the pages the rest would take at its density.
+      const span = Math.max(1, Date.parse(items[0].createdAt) - lastMs);
+      const left = open.length - i, want = Math.ceil((lastMs - untilMs) / span * items.length / LIST_SLICES.limit);
+      const room = round > LIST_SLICES.cutRounds ? 0 : Math.max(0, Math.min(want - 1, Math.floor((LIST_SLICES.perRound - next.length - left) / left)));
+      // Edges from the page down: span, 2 x span, 4 x span ..., the last piece takes what is left.
+      const cuts = [lastMs];
+      for (let w = span; cuts.length <= room && cuts.at(-1) - w > untilMs; w *= 2) cuts.push(cuts.at(-1) - w);
+      cuts.push(untilMs);
+      next.push({ cursor, after, until: cuts[1] });
+      for (let k = 1; k < cuts.length - 1; k++) next.push({ cursor: _listCursorAt(cuts[k]), after: [cuts[k], LOWEST_ID], until: cuts[k + 1], made: true });
+    });
+    if (passed.some(([edge, id]) => heads.has(edge) && heads.get(edge) !== id)) throw wrong('came back with a gap');
+    await keep(seen);
+    open = next;
+    onRound();
+    // Every row above the newest place an open slice stands has been read.
+    onProgress(new Date(open.reduce((a, s) => s.after && s.after[0] > a ? s.after[0] : a, low)).toISOString());
+  }
+  return top;
+}
+
 /**
  * A player's lite profile by exact username, case ignored. The game's search
  * is fuzzy and ranks other entities too, so the top ten hits are checked for
@@ -1277,42 +1324,56 @@ async function trpcManyValues(endpoint, inputs, { fallback = null, ...options } 
  *   with (profiles loaded, profiles to load, search matches) as the top hits load.
  * @param {Object} [options.request] trpc/trpcMany options for both calls
  *   (timeoutMs, fresh).
- * @returns {Promise<{user: Object|null, matches: number, profiles: Object[]}>}
- *   user.getUserLite's profile (null when no player has that name), how many
- *   players the search matched, and the top hits' profiles that loaded.
+ * @returns {Promise<{user: Object|null, matches: number, profiles: Object[], missing: number}>}
+ *   user.getUserLite's profile (null when none that loaded has that name), how
+ *   many players the search matched, the top hits' profiles that loaded, and
+ *   how many didn't.
  */
 async function lookupUsername(username, { onProgress = null, request = {} } = {}) {
   const needle = username.trim().toLowerCase();
-  if (!needle) return { user: null, matches: 0, profiles: [] };
+  if (!needle) return { user: null, matches: 0, profiles: [], missing: 0 };
   const search = await trpc('search.searchAnything', { searchText: username }, { retry: true, ...request });
   const all = search?.userIds || [], ids = all.slice(0, 10);
-  if (!ids.length) return { user: null, matches: 0, profiles: [] };
+  if (!ids.length) return { user: null, matches: 0, profiles: [], missing: 0 };
   onProgress?.(0, ids.length, all.length);
   const progress = onProgress && ((done, total) => onProgress(done, total, all.length));
   const profiles = (await trpcManyValues('user.getUserLite', ids.map(userId => ({ userId })), { ...request, onProgress: progress })).filter(Boolean);
   const user = profiles.find(u => typeof u.username === 'string' && u.username.toLowerCase() === needle) || null;
-  return { user, matches: all.length, profiles };
+  return { user, matches: all.length, profiles, missing: ids.length - profiles.length };
 }
 
-/** lookupUsername's profile alone: the lite profile, or null. */
-async function resolveUsername(username) {
-  return (await lookupUsername(username)).user;
+/**
+ * The player a tool is run for, by name: lookupUsername's `user` once the
+ * alliance gate has let them in, with checkAlliance's result as `home`.
+ * Throws what to tell the visitor when there is no such player or they are
+ * turned away. `options` are lookupUsername's, and `noMatch` is
+ * usernameLookupError's.
+ */
+async function findPlayer(username, { noMatch, ...options } = {}) {
+  const found = await lookupUsername(username, options);
+  if (!found.user) throw usernameLookupError(username, found, noMatch);
+  return { user: found.user, home: await checkAlliance(found.user) };
 }
 
 /**
  * The error for a username lookup that found no exact match: no match at
- * all, matches whose profiles all failed to load, or the near names found.
+ * all, matches whose profiles failed to load, or the near names found.
  * `noMatch` is the text for the first.
  */
-function usernameLookupError(username, { matches, profiles }, noMatch = `No user found matching "${username}".`) {
+function usernameLookupError(username, { matches, profiles, missing }, noMatch = `No user found matching "${username}".`) {
   if (!matches) return new Error(noMatch);
-  if (!profiles.length) {
-    return new Error(`Found possible matches for "${username}" but couldn't load any of their profiles. ` +
+  if (missing) {
+    return new Error(`Found possible matches for "${username}" but couldn't load ${profiles.length ? `${missing} of` : 'any of'} their profiles. ` +
       'The data server may be having issues — wait a few seconds and try again.');
   }
   const found = profiles.map(u => u.username).filter(Boolean);
   return new Error(`No exact match for "${username}". Search returned: ${found.slice(0, 5).join(', ')}${found.length > 5 ? '…' : ''}`);
 }
+
+// What is inside a step of the loading panel. `sub` is HTML.
+const stepHtml = (title, sub = '') => `<div class="step-icon"></div>
+  <div class="step-body"><div class="step-title">${escapeHtml(title)}</div><div class="step-sub">${sub}</div></div>
+  <div class="step-count"></div>`;
 
 /*
  *  A rate-limit wait can be most of a minute (the window is 60s wide), which
@@ -1345,7 +1406,7 @@ function makeRateLimitStep(rootEl) {
     row.querySelector('.step-count').textContent = `${left}s`;
   }
 
-  function show(waitMs, itemCount) {
+  function show(waitMs) {
     // Concurrent batches can each get rate limited; one row, latest deadline.
     endsAt = Math.max(endsAt, Date.now() + waitMs);
     if (!row) {
@@ -1353,14 +1414,8 @@ function makeRateLimitStep(rootEl) {
       row.className = 'step';
       row.dataset.state = 'waiting';
       row.dataset.step = 'ratelimit';
-      row.innerHTML =
-        '<div class="step-icon"></div>' +
-        '<div class="step-body">' +
-          '<div class="step-title">We\'ve used up our requests to War Era for the moment</div>' +
-          '<div class="step-sub">They refresh when the countdown ends, and loading carries on by itself.' +
-            lendLink(RATE_LIMIT_LEAD) + '</div>' +
-        '</div>' +
-        '<div class="step-count"></div>';
+      row.innerHTML = stepHtml("We've used up our requests to War Era for the moment",
+        `They refresh when the countdown ends, and loading carries on by itself.${lendLink(RATE_LIMIT_LEAD)}`);
       rootEl.appendChild(row);
     }
     tick();
@@ -1379,9 +1434,8 @@ function makeRateLimitStep(rootEl) {
  *  would leave a step spinning in silence. While a step is active this
  *  shows how long it has waited; once one step waits STALL_MS, a notice in
  *  the panel says so and whether the API proxy answers its health check,
- *  rechecked every HEALTH_EVERY_MS. `onStall` lets a tool offer its own
- *  retry, described by `retryHint`. */
-function makeStallWatch(rootEl, { onStall = null, retryHint = 'Reload the page to try again.' } = {}) {
+ *  rechecked every HEALTH_EVERY_MS, then what the player can do (`retryHint`). */
+function makeStallWatch(rootEl, retryHint) {
   const STALL_MS = 15000, HEALTH_EVERY_MS = 30000;
   let timer = null, step = null, since = 0, checked = 0, epoch = 0;
 
@@ -1408,10 +1462,9 @@ function makeStallWatch(rootEl, { onStall = null, retryHint = 'Reload the page t
     checked = Date.now();
     const mine = epoch;
     const what = el.querySelector('.step-title').firstChild?.textContent?.trim() || 'this step';
-    if (onStall) onStall();
     notice(`Still waiting on "${what}" after ${Math.floor(waited / 1000)} s. Checking our data service…`);
     let up = false;
-    try { up = (await fetch(`${WORKER_BASE}/healthz`, { signal: AbortSignal.timeout(5000) })).ok; } catch { up = false; }
+    try { up = (await fetch(`${WORKER_BASE}/healthz`, { signal: AbortSignal.timeout(5000) })).ok; } catch {}
     if (mine !== epoch || step !== el) return;
     const local = /^https?:\/\/(localhost|127\.0\.0\.1)/.test(WORKER_BASE);
     notice(up
@@ -1433,9 +1486,15 @@ function makeStallWatch(rootEl, { onStall = null, retryHint = 'Reload the page t
   return { start, stop };
 }
 
-function makeSteps(rootEl, stallOptions) {
+/**
+ * A tool's panel of loading steps, one for each of `titles`, numbered from 1.
+ * `retryHint` ends the notice shown when a step takes too long.
+ */
+function makeSteps(rootEl, titles, { retryHint = 'Reload the page to try again.' } = {}) {
+  rootEl.innerHTML = titles.map((title, i) => `<div class="step" data-state="pending" data-step="${i + 1}">${stepHtml(title)}</div>`).join('');
   const rateLimit = makeRateLimitStep(rootEl);
-  const stall = makeStallWatch(rootEl, stallOptions);
+  const stall = makeStallWatch(rootEl, retryHint);
+  let fading = [];   // fadeOut()'s timers
 
   function setStep(n, state, { sub, count } = {}) {
     const el = rootEl.querySelector(`.step[data-step="${n}"]`);
@@ -1445,8 +1504,12 @@ function makeSteps(rootEl, stallOptions) {
     if (sub   !== undefined) el.querySelector('.step-sub').textContent   = sub   ?? '';
     if (count !== undefined) el.querySelector('.step-count').textContent = count ?? '';
   }
+  // setStep for one run, which does nothing once `live()` says another run
+  // has taken the panel over.
+  const setStepWhile = live => (...args) => { if (live()) setStep(...args); };
   function reset() {
     stall.stop();
+    fading.forEach(clearTimeout);
     rootEl.classList.remove('hidden', 'fading');
     rateLimit.clear();
     // This panel owns rate-limit reporting for as long as it's on screen.
@@ -1467,8 +1530,10 @@ function makeSteps(rootEl, stallOptions) {
   }
   function fadeOut(delay = 1200) {
     release();
-    setTimeout(() => rootEl.classList.add('fading'), delay);
-    setTimeout(() => rootEl.classList.add('hidden'), delay + 500);
+    fading = [
+      setTimeout(() => rootEl.classList.add('fading'), delay),
+      setTimeout(() => rootEl.classList.add('hidden'), delay + 500),
+    ];
   }
   function hide() { release(); rootEl.classList.add('hidden'); }
 
@@ -1480,7 +1545,7 @@ function makeSteps(rootEl, stallOptions) {
     if (getRateLimitHandler() === rateLimit.show) setRateLimitHandler(null);
   }
 
-  return { setStep, reset, markActiveAsError, fadeOut, hide };
+  return { setStep, setStepWhile, reset, markActiveAsError, fadeOut, hide };
 }
 
 function makeStatus(el) {
@@ -1491,6 +1556,29 @@ function makeStatus(el) {
     el.classList.toggle('error', isError);
     el.classList.remove('hidden');
   };
+}
+
+/*
+ *  The status line of a tool without a step panel, which tells rate-limit
+ *  waits too: silent, one would read as a hang. `reportRateLimit` is the
+ *  handler for setRateLimitHandler(). Its text goes when the wait ends (the
+ *  longest one, when several run at once), unless another took its place.
+ */
+function makeStatusWithWaits(el) {
+  const write = makeStatus(el);
+  let timer = null, endsAt = 0;
+  function setStatus(text, isError) {
+    clearTimeout(timer);
+    endsAt = 0;
+    write(text, isError);
+  }
+  function reportRateLimit(waitMs, itemCount) {
+    const until = Math.max(endsAt, Date.now() + waitMs), left = until - Date.now();
+    setStatus(`Rate limited by the game API — retrying ${itemCount} request${itemCount === 1 ? '' : 's'} in ${Math.ceil(left / 1000)}s…`);
+    endsAt = until;
+    timer = setTimeout(() => setStatus(''), left);
+  }
+  return { setStatus, reportRateLimit };
 }
 
 // Keep every monthly boundary anchored to the same date, including month ends.
@@ -1532,6 +1620,35 @@ function wealthWeekBucketIndex(iso, now) {
 function wealthWeekBucketKey(iso, now) {
   return wealthWeekBoundary(now, wealthWeekBucketIndex(iso, now)).toISOString().slice(0, 10);
 }
+
+// A reading's bucket: its day, or the week or month interval it falls in.
+function wealthBucketKey(iso, bucket, now) {
+  if (isNaN(new Date(iso))) return null;
+  if (bucket === 'month') return wealthMonthBucketKey(iso, now);
+  if (bucket === 'week')  return wealthWeekBucketKey(iso, now);
+  return iso.slice(0, 10);
+}
+
+/** The latest reading of `key` in each bucket: a Map of bucket key to { t, v }. */
+function wealthLatestByBucket(snaps, key, bucket, now) {
+  const latest = new Map();
+  for (const s of snaps) {
+    const bk = wealthBucketKey(s.t, bucket, now);
+    if (!bk || typeof s[key] !== 'number') continue;
+    const prev = latest.get(bk);
+    if (!prev || s.t > prev.t) latest.set(bk, { t: s.t, v: s[key] });
+  }
+  return latest;
+}
+
+// What wealth is made of, in display order: the game's stats.wealth fields.
+const WEALTH_COMPONENTS = [
+  { key: 'companies',  label: 'Companies', color: '#60a5fa' },
+  { key: 'items',      label: 'Items',     color: '#fbbf24' },
+  { key: 'money',      label: 'Money',     color: '#34d399' },
+  { key: 'equipments', label: 'Equipment', color: '#a78bfa' },
+  { key: 'weapons',    label: 'Weapons',   color: '#f87171' },
+];
 
 // Range choices, in display order. A bucket as wide as its range or wider
 // would hold every reading, so only narrower buckets are offered.
@@ -1585,4 +1702,35 @@ function wealthSnapshotsInRange(snapshots, range, now = new Date()) {
     start = wealthMonthBoundary(now, range === '3months' ? 3 : 1);
   }
   return snapshots.filter(s => new Date(s.t) >= start);
+}
+
+/** The earliest of `snapshots` with a figure for `key`, or null. */
+function wealthFirstReading(snapshots, key) {
+  return snapshots.reduce((a, s) => typeof s[key] === 'number' && (!a || s.t < a.t) ? s : a, null);
+}
+
+/**
+ * The range and bucket buttons of a wealth chart. `view` ({ range, bucket })
+ * is changed in place by a press, saved, and `onChange` called. `ranges` and
+ * `buckets` hold the buttons, each with its key in data-val.
+ */
+function wireWealthView(view, ranges, buckets, onChange) {
+  function mark() {
+    const allowed = wealthRange(view.range).buckets;
+    for (const b of ranges.querySelectorAll('button')) b.classList.toggle('active', b.dataset.val === view.range);
+    for (const b of buckets.querySelectorAll('button')) {
+      b.disabled = !allowed.includes(b.dataset.val);
+      b.classList.toggle('active', b.dataset.val === view.bucket);
+    }
+  }
+  function choose(range, bucket) {
+    view.range = range;
+    view.bucket = wealthBucketFor(range, bucket);
+    saveWealthView(range, view.bucket);
+    mark();
+    onChange();
+  }
+  ranges.addEventListener('click', e => { const b = e.target.closest('button'); if (b) choose(b.dataset.val, view.bucket); });
+  buckets.addEventListener('click', e => { const b = e.target.closest('button'); if (b && !b.disabled) choose(view.range, b.dataset.val); });
+  mark();
 }

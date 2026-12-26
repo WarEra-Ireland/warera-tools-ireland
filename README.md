@@ -15,7 +15,7 @@ python3 -m http.server 8000
 # then open http://localhost:8000
 ```
 
-Any static server works (`npx serve`, VS Code Live Server, etc.). Only the pages that use the employee model (Training, Top products and the Fighting Build Optimiser) need one more step first, because the model's build (`js/wasm/`) isn't in git: `wasm/fetch.sh` downloads the one CI built on `main` (needs the GitHub CLI, logged in), or `wasm/build.sh` builds it from `wasm/` (needs Rust; see [`wasm/README.md`](wasm/README.md)).
+Any static server works (`npx serve`, VS Code Live Server, etc.). Only the pages that use the employee model (Training, Top products, the Fighting Build Optimiser and the Skill Point Advisor) need one more step first, because the model's build (`js/wasm/`) isn't in git: `wasm/fetch.sh` downloads the one CI built on `main` (needs the GitHub CLI, logged in), or `wasm/build.sh` builds it from `wasm/` (needs Rust; see [`wasm/README.md`](wasm/README.md)).
 
 Turn the browser cache off while you preview (devtools' "Disable cache"). The `?v=` tags in `index.html` are only stamped from the files' contents when the site deploys, so locally they never change and the browser keeps serving its cached copy of a changed file.
 
@@ -26,6 +26,12 @@ cd worker && npx wrangler dev --port 8787 --ip 127.0.0.1   # needs worker/.dev.v
 ```
 
 The production Worker only accepts the live site's origin, so previews on another host (e.g. Tailscale) pass `?proxy=<worker origin>`, which the router keeps in front of the `#` so it survives navigation (nothing is stored): `https://<host>:8000/?proxy=https://<host>:8787#training`. That origin must also be in `.dev.vars` `ALLOWED_ORIGINS`. `#lend-token` sends a token only to the production Worker or a loopback one (`localhost`, `127.0.0.1`, `[::1]`), so a preview whose `?proxy=` names a Worker on another host (Tailscale included) can read the pool but can't lend.
+
+## Files kept in the browser
+
+GitHub Pages gives every file a new date at each deploy, so browsers would download the whole site again after every data deploy. On the live site a service worker (`sw.js`) therefore answers for the scripts, the styles and the employee model from copies the browser keeps (`js/keep-files.js`) until their contents, and so their `?v=` tags, change. `index.html` always comes from the network. A checkout served as it is never does this.
+
+**To turn it off** (a player is stuck on something broken): set `keep_files=off` in `.github/scripts/assemble-site.sh` and push to `main`. At their next visit after the deploy (the page itself can be up to 10 minutes old) players' browsers drop the copies and the worker. Set it back to `on` whenever you like. Don't delete `sw.js` or revert the change instead: browsers keep a worker whose script is gone.
 
 ## How a contributor should think about this
 
@@ -46,7 +52,8 @@ index.html        All views live here as <section class="view"> blocks
 styles.css        Main stylesheet (theme variables + every tool's styles)
 community.css     Styles specific to the Community tools directory
 js/
-  shared.js       Loaded first. Data layer + helpers. Tools depend on this.
+  figures.js      Loaded first. Writes figures, dates and times the browser's way.
+  shared.js       Loaded next. Data layer + helpers. Tools depend on this.
   toolkit.js      Home/landing shell + tab navigation
   advisor.js      Company Migration Advisor
   clockin.js      Managers
@@ -80,13 +87,18 @@ js/
   mu.js           Military Units of the player's country
   roster.js       Battle Intel: any country's citizen roster
   battle-orders.js Battle Orders (encrypted, MoD password)
-  router.js       Loaded last. Hash routing + view switching.
-images/           Item icons used by the advisor and clock-in tools
+  view-router.js  Loaded last. Hash routing + view switching.
+  router.js       Loads view-router.js for a page kept from before the router had that name
+  keep-files.js   Keeps the site's files in the browser over deploys (live site only)
+sw.js             Service worker that answers with those files (live site only)
+images/           Item and skill pictures
 worker/           Cloudflare Worker: the API proxy with the key pool
 wasm/             Rust crate of the employee model; see wasm/README.md
 ```
 
-Script load order in `index.html` matters and is fixed: `shared.js` first, then the tools, then `router.js` last. Shared helpers must exist before any tool runs, and the router must run after every tool global is defined.
+Script load order in `index.html` matters and is fixed: `shared.js` first, then the tools, then `view-router.js` last. Shared helpers must exist before any tool runs.
+
+The tools' tags carry `type="text/plain"` and `data-views`, so the browser leaves them to the router. It loads the scripts of the view that opens first (the tags whose `data-views` names it), then the rest, both in the order of the tags. One that fails is asked for again when its tool is opened, or once the browser is back online. So a script's tag goes below the scripts it uses, and they must name every view it names. `.github/scripts/check-views.cjs` works both out from the scripts and stops the deploy when a tag is wrong, saying which; run `node .github/scripts/check-views.cjs .` after adding a script or a use of another one (it needs the built model in `js/wasm/`).
 
 ## Architecture
 
@@ -108,16 +120,16 @@ Routing is hash-based and deep-linkable. Parameters sit inside the hash after a 
 #lend-token           Lend the tools an API token (linked from the footer, not a tab)
 ```
 
-`router.js` parses the hash into `{ view, params }`, toggles the right section active, shows or hides the tab bar and back link, and calls the tool's `activate(params)`.
+`view-router.js` parses the hash into `{ view, params }`, toggles the right section active, shows or hides the tab bar and back link, and calls the tool's `activate(params)`.
 
 Two things to know about the router:
 
 1. `activate(params)` runs **every time** a view becomes active, not just the first time. Tools must be idempotent. For example, MU loads again only when the player (`?u=`) changes, and the advisor only re-runs if the `?u=` value changed. This is what lets a hash edit from `#advisor` to `#advisor?u=toie` pick up the new parameter without a full reload.
-2. To register a new view you add it to the `VALID` set and the `tools` map in `router.js`. Landing pages (`home`, `community`) go in the `LANDING` set so they show the tab bar instead of the back link.
+2. A tool hosted by the Tools tab is registered in `js/toolkit.js` (see [Adding a new tool](#adding-a-new-tool)). To register a view with a page of its own you add it to the `tools` map in `view-router.js`. Landing pages (`home`, `community`) go in the `LANDING` set so they show the tab bar instead of the back link.
 
 ### The tool pattern
 
-Every tool is an IIFE assigned to a global, returning an object with an `activate` method. That global is what `router.js` references.
+Every tool is an IIFE assigned to a global, returning an object with an `activate` method. That global is what `view-router.js` references.
 
 ```js
 const MyTool = (() => {
@@ -130,7 +142,7 @@ const MyTool = (() => {
 })();
 ```
 
-Tools never touch each other. They share state only through the URL and through helpers in `shared.js`.
+Tools share state only through the URL and through helpers in `shared.js`. A few also call a function another tool returns beside `activate`: the dashboard's cards do, and Top products and the Fighting Build Optimiser read the tool history through `EmployeeTrainingTool`.
 
 ### shared.js (read this first)
 
@@ -148,9 +160,9 @@ ALLIANCE_NAME    = 'The Emerald Accord'
 
 **`trpc(endpoint, inputOrInputs, { batch, retry, timeoutMs, fresh })`** is the only way to call the game API. It builds the proxied URL, unwraps the tRPC response shape, and optionally retries transient errors. With `batch: true`, pass an array of inputs for the same endpoint; the result uses `Promise.allSettled`'s shape. `fresh: true` bypasses the resolved-value cache. Always use `trpc` rather than calling `fetch` against the live API directly.
 
-**`trpcMany(endpoint, inputs, { urlBudget, maxChunk, concurrency, retry, timeoutMs, fresh, onProgress })`** is the bulk form, and the one to reach for whenever a tool needs the same procedure for a list of IDs. It packs `inputs` into batches by URL size, sends four batches at a time, and resolves to one flat `Promise.allSettled`-shaped array in input order. Failure is per item, so a bad chunk can't sink the sweep, and `onProgress(done, total)` drives the step counters. Retryable failures are re-sent as a batch of *just the failures*, so one bad item in a chunk of 100 costs one small repair request rather than re-pulling all 100. **`trpcManyValues(endpoint, inputs, { fallback, ... })`** is the same thing unwrapped to plain values, with `fallback` (default `null`) in place of anything that failed — that's the one most call sites want.
+**`trpcMany(endpoint, inputs, { maxChunk, concurrency, retry, timeoutMs, fresh, onProgress })`** is the bulk form, and the one to reach for whenever a tool needs the same procedure for a list of IDs. It packs `inputs` into batches by URL size, sends four batches at a time, and resolves to one flat `Promise.allSettled`-shaped array in input order. Failure is per item, so a bad chunk can't sink the sweep, and `onProgress(done, total)` drives the step counters. Retryable failures are re-sent as a batch of *just the failures*, so one bad item in a chunk of 100 costs one small repair request rather than re-pulling all 100. **`trpcManyValues(endpoint, inputs, { fallback, ... })`** is the same thing unwrapped to plain values, with `fallback` (default `null`) in place of anything that failed — that's the one most call sites want.
 
-Reach for these instead of hand-rolling a concurrency pool over scalar `trpc` calls: a 600-citizen roster sweep is 6 requests instead of 600, which is the difference between finishing and tripping the rate limit. Batches are sized **by URL length**, not by a fixed count, because everything rides in the URL and the Worker runtime rejects a URL over 16 KB with a bare `500` (measured against the live proxy: 15,726 chars → `200`, 16,058 → `500`). `urlBudget` defaults to 12,000, keeping ~25% clear of that cliff. Packing by bytes is what lets cheap calls ride in big batches — the budget buys ~290 `user.getUserLite` inputs but only ~75 `transaction.getPaginatedTransactions` inputs, and a fixed count would have to be sized for the worst shape.
+Reach for these instead of hand-rolling a concurrency pool over scalar `trpc` calls: a 600-citizen roster sweep is 6 requests instead of 600, which is the difference between finishing and tripping the rate limit. Batches are sized **by URL length**, not by a fixed count, because everything rides in the URL and the Worker runtime rejects a URL over 16 KB with a bare `500` (measured against the live proxy: 15,726 chars → `200`, 16,058 → `500`). The budget is 12,000, keeping ~25% clear of that cliff. Packing by bytes is what lets cheap calls ride in big batches — the budget buys ~290 `user.getUserLite` inputs but only ~75 `transaction.getPaginatedTransactions` inputs, and a fixed count would have to be sized for the worst shape.
 
 `maxChunk` (100) is a backstop, not the sizing rule: response size and blast radius also scale with batch size — 75 batched transaction inputs return ~1.7 MB, and a batch that fails outright takes every input in it down. Both defaults are verified live at the sizes the packer actually emits (100 × `getUserLite` = 8,256 chars, 457 KB, `200`; 75 × `getPaginatedTransactions` = 11,981 chars, 1.7 MB, `200`).
 
@@ -158,7 +170,7 @@ Mixed-endpoint batching isn't supported; a `Promise.all` over several different 
 
 **Rate limits and retries.** The game API allows **500 requests per minute per API token**, and the Worker spreads every visitor's requests over its pool of tokens (its own, plus those players lend on `#lend-token`) — so the budget is shared, not per user. It advertises this on every response (`ratelimit-policy: 500;w=60`, `ratelimit-remaining`, `ratelimit-reset`) and answers `429` with `Retry-After` once exhausted. Batching is what keeps tools inside it: **a batch counts as one request no matter how many inputs it carries** (measured — a 100-input batch decrements `ratelimit-remaining` by exactly 1), so a roster sweep costs 6 requests instead of 600.
 
-`isTransientError` treats `429` and `5xx`/timeouts as retryable and `404`/`400` as permanent, so a missing user never costs a wasted retry. A retry waits as long as `Retry-After` asks rather than a fixed backoff, which matters because the wait can be nearly a full window: burn the quota at the *start* of one and the API asks for 59s. `TRPC_RETRY_MAX_WAIT_MS` is therefore 65s — deliberately larger than feels comfortable, because a tighter cap silently defeats the retry (at 30s, a rate-limited 100-user fetch returned 100 nulls without retrying once). Waits are announced through `onRateLimit`, or `setRateLimitHandler` globally, so a tool can say "waiting 38s" instead of looking hung.
+`isTransientError` treats `429` and `5xx`/timeouts as retryable and `404`/`400` as permanent, so a missing user never costs a wasted retry. A retry waits as long as `Retry-After` asks rather than a fixed backoff, which matters because the wait can be nearly a full window: burn the quota at the *start* of one and the API asks for 59s. `TRPC_RETRY_MAX_WAIT_MS` is therefore 65s — deliberately larger than feels comfortable, because a tighter cap silently defeats the retry (at 30s, a rate-limited 100-user fetch returned 100 nulls without retrying once). Waits are announced through `setRateLimitHandler`, so a tool can say "waiting 38s" instead of looking hung.
 
 This depends on the Worker's `Access-Control-Expose-Headers` — the rate-limit headers reach the browser but stay invisible to `fetch()` unless they're listed there. Drop that and the tools still retry, just blind, on a fixed fallback wait.
 
@@ -183,13 +195,13 @@ Identical concurrent calls share one promise. Successful batch items share keys 
 
 **`homeCountryName(home)`** names that country ("your country" when it is unknown), and **`theCountry(name)`** puts it mid-sentence: "players from the United States", "citizens of Ireland".
 
-**`makeSteps(rootEl)`** returns `{ setStep, reset, markActiveAsError, fadeOut, hide }` for driving the multi-step loading panel (the spinner-and-checkmark list you see while a tool works). The matching markup is the `.steps` block inside each view.
+**`makeSteps(rootEl, titles)`** returns `{ setStep, reset, markActiveAsError, fadeOut, hide }` for driving the multi-step loading panel (the spinner-and-checkmark list you see while a tool works). `titles` are the steps' names, and `rootEl` is an empty `.steps` block inside the view.
 
-The panel also reports rate-limit waits on its own. `reset()` claims the global rate-limit handler and `fadeOut()`/`hide()` release it, so when the API rate-limits a request the panel grows a transient amber step — "Rate limited by the game API", counting down — and removes it when the wait ends. No tool passes a callback for this and no tool's markup contains that step. Its state is `waiting`, deliberately not `active`, so `markActiveAsError` still targets the real step underneath. Tools without a step panel (dashboard, roster) wire `setRateLimitHandler` to their status line instead; anything that does neither falls back to a `console.warn`.
+The panel also reports rate-limit waits on its own. `reset()` claims the global rate-limit handler and `fadeOut()`/`hide()` release it, so when the API rate-limits a request the panel grows a transient amber step — "Rate limited by the game API", counting down — and removes it when the wait ends. No tool's markup contains that step. Its state is `waiting`, deliberately not `active`, so `markActiveAsError` still targets the real step underneath. Tools without a step panel (dashboard, roster) wire `setRateLimitHandler` to their status line instead; anything that does neither falls back to a `console.warn`.
 
 **`makeStatus(el)`** returns a `setStatus(text, isError)` function for the single-line status message under a tool header.
 
-**Formatting helpers:** `escapeHtml`, `fmtNum`, `fmt`, `flag`, `formatDuration`, `formatDate`. Always run any user-supplied or API string through `escapeHtml` before putting it in `innerHTML`.
+**Formatting helpers:** `escapeHtml`, `fmtNum`, `fmt`, `flag`, `formatDuration`, `formatDate`. Figures, dates and times in text go through `Figures` (`num`, `day`, `time`, `moment`), never `toFixed` or `toLocaleString`. Always run any user-supplied or API string through `escapeHtml` before putting it in `innerHTML`.
 
 **`isTransientError(err)`** classifies retryable failures (HTTP 502/503/504, timeouts, network errors). Use it to decide between a friendly "try again in a moment" message and a hard error.
 
@@ -206,7 +218,7 @@ If you write a tool that resolves usernames, copy this behaviour. Falling back t
 
 ## The tools
 
-Each tool is described below: what it does, the selection or computation rules that matter, and the gotchas worth knowing before you touch it. The two encrypted tools are covered under Access control above.
+Each tool is described below: what it does, the selection or computation rules that matter, and the gotchas worth knowing before you touch it. The encrypted one, Battle Orders, is covered under Access control below.
 
 ### Military Units (`mu.js`)
 
@@ -214,7 +226,7 @@ Lists the MUs of the player's country: of its nationality, owned by one of its c
 
 Three checks decide whether an MU appears: the owner is currently a citizen (founders who migrated away are dropped); the MU's own country, if it exposes one, is the home country (MUs with no country field skip this check rather than being dropped, so missing data doesn't wipe the list); and at least half the members are citizens. There's also a hardcoded `EXCLUDED_MU_IDS` blacklist for manual removals.
 
-Each member gets an eco / war / mixed tag based on how they've spent skill points. The classifier reads each skill's `level` (points spent), not `value` (the derived stat), because allocation is what reveals playstyle. `ECO_SKILLS` and `WAR_SKILLS` are the buckets; `PURITY_THRESHOLD` (0.6) sets how skewed an allocation must be to count as pure, and `MIN_POINTS_TO_CLASSIFY` (5) suppresses tags for players who've barely started.
+Each member gets an eco / war / mixed tag based on how they've spent skill points. `skillBuild` in `shared.js` reads each skill's `level` (points spent), not `value` (the derived stat), because allocation is what reveals playstyle. The `BUILD_` constants beside it hold the buckets, how skewed an allocation must be to count as pure, and how few points get no tag, for players who've barely started.
 
 Capacity is `dormitories * 5`. MUs with no dormitory data have unknown capacity and show only under the "All" filter, never "Has slots" or "Full".
 
@@ -222,7 +234,7 @@ Capacity is `dormitories * 5`. MUs with no dormitory data have unknown capacity 
 
 Rebuilt for v0.27. For each of a user's companies, says whether it sits in a core region of the player's own country, and if not, what moving home is worth.
 
-v0.27 left only two location effects: a +5% employee output bonus in a core region, and the controlling country's income tax, which is charged on employee wages and costs employees tax² ÷ 60 happiness, to the hundredth (4.82 at 17%; the game's `taxPenaltyDivisor`, since v0.28.3, before which it was 1 per percent). Each happiness point is worth 1% output. "Core" is read as `region.country === region.initialCountry`. The game doesn't document that rule, so treat it as inferred. Each company is **home** (a core region of the home country), **not core** (held by the home country but not core, e.g. Northern Ireland for Ireland) or **abroad**.
+v0.27 left only two location effects: a +5% employee output bonus in a core region, and the controlling country's income tax, which is charged on employee wages and costs employees tax² ÷ 60 happiness, to the hundredth (4.82 at 17%; the game's `taxPenaltyDivisor`, since v0.28.3, before which it was 1 per percent). Each happiness point is worth 1% output. A region is core for a company when it was its owner's country's from the start (`region.initialCountry`), whoever holds it now. Each company is **home** (a core region of the home country), **not core** (held by the home country but not core, e.g. Northern Ireland for Ireland) or **abroad**.
 
 Abroad cards compare "employee output from location" (core bonus minus the tax's happiness cost) here and in the home country, and say so plainly when staying abroad is better. They estimate the wage tax sent abroad as the last 7 days of `work.getStatsByCompany` `wage` × the country's `taxes.income`. A move costs 5 concrete, or nothing while `company.freeMoves ≥ 1` (a one-off v0.27 grant). Don't use `company.getProductionBonus`: it still returns only the dead deposit bonus.
 
@@ -279,6 +291,8 @@ Armor and Dodge are the only two skills with a soft cap - every other skill has 
 
 Nothing is hardcoded. The soft caps, the skill level tables and every equipment tier's stat range are read from `gameConfig.getGameConfig` at runtime, so a balance patch flows through without a code change.
 
+A roll is priced by the Loot Advisor's rules (`LootCore.priceGrid`), on up to 100 sales of each item where that tool reads 300, so the two can still differ by a percent or two. Of two sets that cost the same, the one with more points is advised.
+
 The skill dropdown recalculates the bands as if the player had that skill level. Assuming skills can't be respecced, bands entirely below the skill contribution are filtered out of both the target list and the band table.
 
 One limitation, stated in the tool's how-to: `totalAfterSoftCap` is the only value the API exposes and the only one the game client consumes, but combat is resolved server-side. If the server rolled against an unrounded value, the bottom of a band would be marginally worse than the top.
@@ -295,11 +309,11 @@ Winner history is also versioned in `localStorage` and keyed by the country and 
 
 ### Battle Orders (`battle-orders.js`)
 
-Password-encrypted (see Access control). Battle Orders is an MoD-facing live battle tracker with MU order compliance and a Discord push for commanders. Its gate code is public; the tool logic lives inside the encrypted payload.
+Password-encrypted (see Access control). Battle Orders is an MoD-facing live battle tracker with MU order compliance. Its gate code is public; the tool logic lives inside the encrypted payload.
 
 ### Fighting Build Optimiser (`fighting-build.js`)
 
-Work in progress, one of the Combat tools. Loads a player into one frozen input snapshot (`fighting-snapshot.js`, the only part that fetches; every price records its fetch time, trade date, tax basis and source) and searches builds with `fighting-search.js`: skill allocations within the real ordinary budget (mastery fixed), priced equipment targets, food, ammunition, company setups and pilled strategies (a buff loadout with a debuff companion, averaged over the 23.5 h pill schedule). Each build is evaluated by the pure `fighting-core.js`: daily damage, daily fighting cost, cost per 1,000 damage, the equipment purchase price, and a daily ledger of toggleable income streams giving the daily balance, with provisional-assumption labels. The page shows four role picks (saver, self-funding, moderate and full spender), charts of the four-figure frontier against daily balance and purchase price, frontier browsing and the selected build's details. The search is deterministic for a snapshot, seed and depth; the page runs it in slices for about fifteen seconds, "Search longer" adds about two minutes, and Stop keeps completed rounds. Skill and company locks, an optional soft equipment budget, a data-age chip that reloads the full snapshot, and saved snapshots (`fighting-store.js`, exportable as JSON; each keeps only its build and is valued afresh with the page's loaded market prices and settings) round it out. Company income comes from the NPC employee and manager models (`employee-core.js`, `manager-core.js`): output and wages per employee, the owner's and a manager's Management bonus, the manager job and the owner's own work. Products and their inputs are priced at the volume-weighted average of their latest trades over the past day (`EmployeeCore.tradePrice`), as in Employee Training.
+Work in progress, one of the Combat tools. Loads a player into one frozen input snapshot (`fighting-snapshot.js`, the only part that fetches; every price records its fetch time, trade date, tax basis and source) and searches builds with `fighting-search.js`, which writes each one as a row of numbers (`fighting-numbers.js`) to try hundreds of thousands a second: skill allocations within the real ordinary budget (mastery fixed), priced equipment targets, food, ammunition, company setups and pilled strategies (a buff loadout with a debuff companion, averaged over the 23.5 h pill schedule). Each build is evaluated by the rules of the pure `fighting-core.js`: daily damage, daily fighting cost, cost per 1,000 damage, the equipment purchase price, and a daily ledger of toggleable income streams giving the daily balance, with provisional-assumption labels. The page shows four role picks (saver, self-funding, moderate and full spender), charts of the four-figure frontier against daily balance and purchase price, frontier browsing and the selected build's details. The search is deterministic for a snapshot, seed and depth; the page runs it in slices for about two seconds, "Search longer" adds about half a minute, and Stop keeps completed rounds. Skill and company locks, an optional soft equipment budget, a data-age chip that reloads the full snapshot, and saved snapshots (`fighting-store.js`, exportable as JSON; each keeps only its build and is valued afresh with the page's loaded market prices and settings) round it out. Company income comes from the NPC employee and manager models (`employee-core.js`, `manager-core.js`): output and wages per employee, the owner's and a manager's Management bonus, the manager job and the owner's own work. Products and their inputs are priced at the volume-weighted average of their latest trades over the past day (`EmployeeCore.tradePrice`), as in Employee Training.
 
 “Your build” keeps the player's skills, equipped gear and ammunition in the phase observed at import. During a pill debuff it estimates the buff set from priced rolls of equal or higher rarity in each slot. Otherwise it treats the equipped set as the main one and caps each debuff slot at the matching item's rarity. It tries food in both phases and compatible ammunition for the estimated set, with up to two passes over the slots. It favours the most damage found within the daily loss allowance, falling back to the smallest loss found. Applying edits saves them in this browser. Starting again from current skills and gear restores automatic suggestions.
 
@@ -331,7 +345,7 @@ Charts the wealth over time of any citizen of The Emerald Accord's member countr
 
 ### Employee Training (`employee-training.js`, `employee-core.js`)
 
-**Assign tools and employees to companies** compares manual tool inventory and employee placements across the loaded companies. It accounts for product and coworker traits, happiness, saved specialization, Creature of Habit and tool expiry, then lists the recommended moves, swaps and equipment with the reasons for each. Companies it cannot reproduce exactly are left unchanged and out of the totals.
+**Assign tools and employees to companies** compares your spare tools (from your toolbox history) and employee placements across the loaded companies. It accounts for product and coworker traits, happiness, saved specialization, Creature of Habit and tool expiry, then lists the recommended moves, swaps and equipment with the reasons for each. Companies it cannot reproduce exactly are left unchanged and out of the totals.
 
 Which training card to keep. Loading a username reads every employee of the player's companies through the company employee endpoints (`employee.getCompanyEmployees`, `getCompanyEstimate`), shows a workforce summary with profit at today's prices, ranks where the next 10 energy is best spent (training each employee or hiring into a company with a free slot), compares typed-in candidates (hire, reroll or wait), ranks who is worth keeping against the best of a fresh candidate set (fire, replace or keep, with the bar a candidate must beat), and fills a calculator that ranks an exact hand for one employee. A hand an employee was dealt but hasn't picked from is read from the API (`pendingTraining.offers`) and listed above the energy ranking, so the player never types it in. Management fills from the account.
 
@@ -340,12 +354,11 @@ Which training card to keep. Loading a username reads every employee of the play
 All game data comes through one Cloudflare Worker at `warera-proxy.0x5ca1ab1e.workers.dev`. Its source lives in `worker/` — see `worker/README.md` for deploying it. It exposes these routes:
 
 - `/trpc/*` proxies the live War Era tRPC API at `api2.warera.io`, injecting the game API token.
-- `/notify-discord` forwards a message to the Battle Orders Discord webhook (held as a Worker secret).
 - `/healthz` reports whether the game API token is configured.
 
 The old Worker also carried a `/monitored-update` route for a wealth-monitor watch-list. Nothing called it and no workflow received it, so it was not carried over.
 
-The Worker holds the secrets — the game API token and the Discord webhook URL. The browser never sees them. The whole site otherwise runs client-side and stores nothing about users.
+The Worker holds the game API token as a secret. The browser never sees it. The whole site otherwise runs client-side and stores nothing about users.
 
 Endpoints currently in use, for reference:
 
@@ -368,7 +381,7 @@ There are two separate mechanisms. Don't confuse them.
 
 **Alliance gate.** Every tool that takes a username calls `checkAlliance` (see shared.js above) and turns away players outside The Emerald Accord, as do the browser extension's in-game tools. Nothing proves the typed name is the visitor's own. That is accepted, because an outsider can only look up alliance members' data. Append `?bypass=1` to the hash for admin or debugging; `writeHash` keeps it when a tool rewrites its route. Military Units and the Donation Draw also run with no username, for Ireland.
 
-**Password-encrypted tools.** Battle Orders (`#battle-orders`, MoD) ships its entire tool (CSS, HTML, JS) as an AES-encrypted blob in the source. The page is useless without the password, so the sensitive logic never reaches an unauthorised browser in readable form. (Caveat: the plaintext payload source, `bo-payload.js`, is also committed, so this only holds if the repo is private; see `.gitignore`.)
+**Password-encrypted tools.** Battle Orders (`#battle-orders`, MoD) ships its entire tool (CSS, HTML, JS) as an AES-encrypted blob in the source. The page is useless without the password, so the sensitive logic never reaches an unauthorised browser in readable form.
 
 ### How the encrypted tool works
 
@@ -377,7 +390,7 @@ There are two separate mechanisms. Don't confuse them.
 - On correct password, the gate decrypts the blob and injects it as a `<script>` tag, which mounts the real tool.
 - The blob lives in the `BO_ENCRYPTED_PAYLOAD` constant at the top of the gate file.
 
-To set up or rotate a password: encrypt the tool's payload file with the standalone `encrypt.html` generator (it is payload-agnostic), then paste the resulting base64 string as the constant value. Until the constant is filled in, the gate shows "payload not configured yet" and does nothing.
+To set up or rotate a password: encrypt the tool's payload file with the standalone `encrypt.html` generator (it is payload-agnostic), then paste the resulting base64 string as the constant value.
 
 The gate code itself (`battle-orders.js`) is plain and public. Only the payload is secret.
 
@@ -388,7 +401,7 @@ The gate code itself (`battle-orders.js`) is plain and public. Only the payload 
 Other rules:
 
 - **Scope every tool's classes with a prefix** (`clockin-`, `dp-`, and so on) so styles can't collide across tools sharing one stylesheet.
-- **Reuse shared components** where they exist: `.steps` for loading, `.status` for the status line, `details.howto` for the "how this works" disclosure, `.icon-box` for item icons.
+- **Reuse shared components** where they exist: `.steps` for loading, `.status` for the status line, `sectionHelp` for explanations, `.icon-box` for item icons.
 - **Mobile breakpoints** are at 720px, 640px, 600px, and 380px. Keep each tool's responsive overrides together so the file stays scannable.
 
 ## Adding a new tool
@@ -400,10 +413,10 @@ The process is build-standalone, then merge, and design must survive the merge.
 **2. Merge it in.** Five steps, in order:
 
 1. Add a `<section class="view" data-view="yourtool">` to `index.html`.
-2. Add a card for it on the home view so people can find it.
+2. Register it in `js/toolkit.js`: its name in `TOOLS` (and `USERNAME_DRIVEN` if it needs a player), its global in `MODULES`, and its title, text and category in `TOOL_INFO`, which its card is drawn from.
 3. Fold its CSS into `styles.css`, renaming classes to a unique prefix and swapping any hardcoded colours for the theme variables.
 4. Add `js/yourtool.js` following the IIFE-plus-`activate` pattern. Use `trpc`, `makeSteps`, `makeStatus`, `escapeHtml`, and `checkAlliance` from `shared.js` rather than reinventing them.
-5. Register it in `router.js` (add the name to `VALID` and map it in `tools`), and add its `<script>` tag in `index.html` before `router.js`, with a `?v=` tag like the others (any value: the deploy stamps it from the file's contents).
+5. Add its `<script>` tag in `index.html` among the tools' (see the load order above): `type="text/plain"`, its view in `data-views`, there and on the tags of the scripts it uses, and a `?v=` tag like the others (any value: the deploy stamps it from the file's contents).
 
 **3. Preserve the look.** A merged tool should be indistinguishable in style from the existing ones. Same loading panel, same status line, same card and disclosure patterns, same spacing. If it looks like a different site, the merge isn't finished.
 

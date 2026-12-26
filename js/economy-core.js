@@ -5,7 +5,7 @@
  *  Runs on pages and in the Fighting Build's search workers (global
  *  EconomyCore) and in Node (module.exports).
  *
- *  day(economy, skills, options) values a day. `economy` is what doesn't
+ *  day(economy, skills, { count }) values a day. `economy` is what doesn't
  *  depend on the skills, read once (the Fighting Build's snapshot is one):
  *    config      { energyCostPerAction, regenDividedBy, managerJobLevel,
  *                  upgradesConfig: { automatedEngine: { levels } } }
@@ -17,16 +17,18 @@
  *                  its day { value, employeesIncome, engineExtra,
  *                  engineExtraPP, staff, manager, alone, hires }, without
  *                  the base engine; null when the model couldn't value it.
+ *                  One whose record didn't load has `missing`, its place in
+ *                  the player's list ({ id, place, of }). A day leaves out
+ *                  the companies without `days` and names them (`unread`)
  *                  `plans`, when there: by how many companies may run, who
  *                  works where in them as Employee Training's planner has
  *                  it (EconomyPlans.planOf)
  *    trainings   the trainings a day's energy could pay for, each one's
- *                  money, company and employee: [{ value, company,
- *                  employee }], or { [Management total]: [...] } (none
- *                  when absent). A company the day doesn't run trains
- *                  nobody, and nor does an employee its roster lets go; a
- *                  training with no company always counts. A plan has its
- *                  own for its people, valued where it puts them
+ *                  money, company and employee: { [Management total]:
+ *                  [{ value, company, employee }] } (none when absent). A
+ *                  company the day doesn't run trains nobody, and nor does
+ *                  an employee its roster lets go. A plan has its own for
+ *                  its people, valued where it puts them
  *    profile     { level, countryId }, countries { id: { taxes } },
  *    settings    { managerRate }
  *  `skills` are the skills' values: { energy, production, companies,
@@ -46,6 +48,8 @@ const EconomyCore = (() => {
   // no cap on either or both together: live rosters show 24% + 24%.
   const MANAGEMENT_PCT_PER_POINT = 2;
   const managementPct = (points) => (points || 0) * MANAGEMENT_PCT_PER_POINT;
+  // What a company in its owner's core region adds to the same bonus.
+  const CORE_REGION_PCT = 5;
 
   // An item's money per production point: (sale price − inputs) ÷ its
   // productionPoints, with `items` the config's items and priceOf(code) a
@@ -90,12 +94,8 @@ const EconomyCore = (() => {
    */
   function fullBarSelfWork({ energy, production, cost, companies, perPP }) {
     if (![energy, production, cost].every(Number.isFinite) || energy < 0 || production < 0 || cost <= 0) return null;
-    const best = bestProduct([...new Set(companies.map(c => c.itemCode).filter(Boolean))], perPP);
-    if (!best) return null;
     const actions = Math.floor(energy / cost);
-    const { pp, income } = selfWork({ works: actions, production, perPP: best.margin });
-    const making = companies.filter(c => c.itemCode === best.item);
-    return { energy, cost, actions, pp, profit: income, company: making[0], companies: making };
+    return selfWorkAmong({ energy, cost, actions, pp: actions * production }, companies, perPP);
   }
 
   // The same bar (fullBarSelfWork's `bar`, null for none) spent on the
@@ -143,7 +143,8 @@ const EconomyCore = (() => {
   /*
    *  What the skills don't change, worked out once per economy: each owned
    *  company's margin and base engine output, the market's best product,
-   *  and the median company a new one copies.
+   *  the median company a new one copies, and the companies a day can't
+   *  count (`unread`: their record or employees didn't load).
    *
    *  Self-work and new companies make the best-margin product among the
    *  companies a day runs (selfWorkTarget), the market's best when it runs
@@ -159,7 +160,7 @@ const EconomyCore = (() => {
     if (production) {
       const companies = production.companies.map(c => ({ ...c, margin: c.item ? productMargin(economy, c.item) : null,
         enginePP: engineDailyProd(engineLevels, c.engineLevel) }));
-      const enabled = companies.filter(c => !c.disabled);
+      const enabled = companies.filter(c => !c.disabled && !c.missing), unread = companies.filter(c => !c.disabled && !c.days);
       const best = (codes) => bestProduct(codes, code => productMargin(economy, code));
       const marketBest = best(Object.keys(production.items));
       const enabledTarget = best([...new Set(enabled.map(c => c.item).filter(Boolean))]) || marketBest;
@@ -174,7 +175,7 @@ const EconomyCore = (() => {
       for (const c of companies) if (c.item) codes.add(c.item);
       for (const plan of Object.values(production.plans || {})) for (const code of Object.values(plan?.goods || {})) codes.add(code);
       for (const code of [...codes]) Object.keys(production.items[code]?.productionNeeds || {}).forEach(k => codes.add(k));
-      out = { companies, enabled, marketBest, enabledTarget, template, priceCodes: [...codes] };
+      out = { companies, enabled, unread, marketBest, enabledTarget, template, priceCodes: [...codes] };
     }
     prepared.set(economy, out);
     return out;
@@ -186,7 +187,7 @@ const EconomyCore = (() => {
    *  adds (Talks to Machines' share of the engine, output after wages, a
    *  manager kept only when they add more than they cost). A working
    *  company the model couldn't value, or whose product is unpriced, is
-   *  unknown (value null). A disabled company is valued as if turned back
+   *  unknown (value null; companyPortfolio leaves out the first). A disabled company is valued as if turned back
    *  on (the model values its own staff the same way); one that can't be
    *  valued, or wouldn't earn anything, stays off (`off`, value 0).
    */
@@ -239,21 +240,22 @@ const EconomyCore = (() => {
    *  companies it has on with the people it has in them; a company it leaves
    *  as it is stays with its own. Without one, the most profitable with the
    *  people they have today: a disabled one is turned back on when it earns
-   *  more than a working one or there's a place for it.
+   *  more than a working one or there's a place for it. An unread company
+   *  is in neither list, and takes a place: it may be running.
    */
   function runs(economy, prep, rows, count, points) {
-    const plan = planFor(economy, count, rows.length);
+    const plan = planFor(economy, count, rows.length), unread = new Set(prep.unread.map(c => c.id));
     if (plan) {
       const on = new Set(plan.on), stays = r => on.has(r.id) || (r.notPlanned && !r.disabled);
-      return { plan, kept: rows.flatMap((r, i) => !stays(r) ? [] : [on.has(r.id) ? plannedDay(economy, prep.companies[i], plan, points) : r]),
-               dropped: rows.filter(r => !stays(r)) };
+      return { plan, kept: rows.flatMap((r, i) => unread.has(r.id) || !stays(r) ? [] : [on.has(r.id) ? plannedDay(economy, prep.companies[i], plan, points) : r]),
+               dropped: rows.filter(r => !unread.has(r.id) && !stays(r)) };
     }
     // Ties keep a working company before a disabled one, then the owned order.
-    const order = rows.map((r, i) => i).filter(i => !rows[i].off)
+    const order = rows.map((r, i) => i).filter(i => !rows[i].off && !unread.has(rows[i].id))
       .sort((a, b) => rows[b].value - rows[a].value || rows[a].disabled - rows[b].disabled || a - b);
-    const keptSet = new Set(order.slice(0, count));
+    const keptSet = new Set(order.slice(0, Math.max(0, count - unread.size)));
     return { plan: null, kept: rows.flatMap((r, i) => keptSet.has(i) ? [r.disabled ? { ...r, turnedOn: true } : r] : []),
-             dropped: rows.filter((r, i) => !keptSet.has(i)) };
+             dropped: rows.filter((r, i) => !unread.has(r.id) && !keptSet.has(i)) };
   }
 
   /*
@@ -265,17 +267,20 @@ const EconomyCore = (() => {
    *  toolboxes, with no manager), making the self-work product
    *  (selfWorkTarget). Construction is free. `plan`, where the planner's
    *  was used: how many people move and companies make something else in it.
+   *  `unread`: the companies left out of it all because they didn't load;
+   *  the income is only unknown when that leaves none to count.
    */
   function companyPortfolio(economy, skills) {
     const count = companyLimit(skills.companies);
     const prep = prepare(economy);
-    const unknown = { capacity: count, count, owned: 0, kept: [], dropped: [], newCompanies: 0, newCompany: null, plan: null,
+    const unknown = { count, owned: 0, kept: [], dropped: [], newCompanies: 0, newCompany: null, plan: null, unread: prep?.unread || [],
                       target: prep?.enabledTarget || null, engineIncome: null, employeesIncome: null };
     if (!prep) return unknown;
     const points = skills.management || 0;
     const rows = prep.companies.map(c => companyDay(c, points));
-    if (rows.some(r => r.value == null)) return { ...unknown, owned: rows.length };
+    if (rows.some((r, i) => r.value == null && !prep.unread.includes(prep.companies[i]))) return { ...unknown, owned: rows.length };
     const { plan, kept, dropped } = runs(economy, prep, rows, count, points);
+    if (prep.unread.length && !kept.length) return { ...unknown, owned: rows.length };
     const newCompanies = Math.max(0, count - rows.length);
     const target = selfWorkTarget(prep, kept);
     let newCompany = null;
@@ -288,7 +293,7 @@ const EconomyCore = (() => {
     }
     if (newCompanies && !newCompany) return { ...unknown, owned: rows.length };
     const sum = (key) => kept.reduce((s, r) => s + r[key], 0) + newCompanies * (newCompany?.[key] || 0);
-    return { capacity: count, count, owned: rows.length, kept, dropped, newCompanies, newCompany, target,
+    return { count, owned: rows.length, kept, dropped, newCompanies, newCompany, target, unread: prep.unread,
              plan: plan && { moved: plan.moved, switched: plan.switched },
              engineIncome: sum('engineIncome'), employeesIncome: sum('employeesIncome') };
   }
@@ -307,49 +312,66 @@ const EconomyCore = (() => {
     return bySkills.get(key);
   }
 
-  // Trainings at a Management total (card odds and output bonus move with
-  // it), or the one list there is.
-  const trainingsAt = (trainings, points) => Array.isArray(trainings) ? trainings : trainings?.[points] || [];
+  // Trainings at a Management total (card odds and output bonus move with it).
+  const trainingsAt = (trainings, points) => trainings?.[points] || [];
+
+  // Whether today's list, where a day with `portfolio` uses it, couldn't be
+  // valued (null). A plan's people have their own.
+  const trainingsUnread = (economy, points, portfolio) => (!portfolio.plan || portfolio.kept.some(c => c.notPlanned))
+    && economy.trainings?.[points] === null;
 
   // Whether a day with `portfolio` does a training: its company runs and
   // keeps its employee. With the companies unknown, every training counts.
   function trains(portfolio, t) {
-    if (portfolio.engineIncome == null || t.company == null) return true;
+    if (portfolio.engineIncome == null) return true;
     const c = portfolio.kept.find(k => k.id === t.company);
     if (!c) return false;
-    return t.employee == null || !c.staff?.length || c.staff.some(e => e.id === t.employee && e.kept);
+    return !c.staff.length || c.staff.some(e => e.id === t.employee && e.kept);
   }
 
   // The trainings a day with `portfolio` can do, worked out once for it
   // (it goes with one Management total). A plan's people train as it values
   // them, in the company it puts them in; today's list is then only for the
-  // companies the planner leaves as they are.
+  // companies the planner leaves as they are, and left unread when there are
+  // none: reading it may be what works it out (EconomySnapshot).
+  const countsToday = (economy, portfolio, plan) => !plan || portfolio.kept.some(c => !plan.on.includes(c.id));
   const doable = new WeakMap();
   function trainingsOf(economy, points, portfolio) {
     if (!doable.has(portfolio)) {
       const plan = portfolio.plan && planFor(economy, portfolio.count, portfolio.owned), on = new Set(plan?.on);
-      const today = trainingsAt(economy.trainings, points).filter(t => !on.has(t.company) && trains(portfolio, t));
+      const today = !countsToday(economy, portfolio, plan) ? [] : trainingsAt(economy.trainings, points).filter(t => !on.has(t.company) && trains(portfolio, t));
       doable.set(portfolio, plan ? [...trainingsAt(plan.trainings, points), ...today] : today);
     }
     return doable.get(portfolio);
   }
 
+  // The economy for days with `count` companies, to hand to a worker: without
+  // today's trainings where no such day counts them, else as it is.
+  function forCount(economy, count) {
+    const read = Object.keys(economy.trainings || {}).some(points => {
+      const portfolio = companies(economy, { companies: count, management: +points });
+      return countsToday(economy, portfolio, portfolio.plan && planFor(economy, portfolio.count, portfolio.owned));
+    });
+    return read ? economy : Object.freeze({ ...economy, trainings: Object.freeze({}) });
+  }
+
   // A day's energy: it regenerates a tenth of the bar an hour, 10 an action.
-  // With `trainings` it pays for the economy's trainings first (spendEnergy),
-  // those the portfolio's companies and rosters do (trains), and the rest
-  // is self-work at the portfolio's target.
-  function energyDay(economy, skills, trainings, portfolio) {
+  // It pays for the economy's trainings first (spendEnergy), those the
+  // portfolio's companies and rosters do (trains), and the rest is
+  // self-work at the portfolio's target.
+  function energyDay(economy, skills, portfolio) {
     const target = portfolio.target;
     const cost = economy.config.energyCostPerAction || ENERGY_PER_ACTION;
     const actions = HOURS_PER_DAY / economy.config.regenDividedBy * (skills.energy || 0) / cost;
     const production = skills.production || 0;
-    const spent = spendEnergy({ actions, trainings: trainings ? trainingsOf(economy, skills.management || 0, portfolio) : [],
+    const spent = spendEnergy({ actions, trainings: trainingsOf(economy, skills.management || 0, portfolio),
       selfWork: target ? production * target.margin : 0 });
     const work = selfWork({ works: spent.works, production, perPP: target?.margin ?? 0 });
     return {
       selfWork: { worksPerDay: work.works, outputPP: work.pp, item: target?.item ?? null, margin: target?.margin ?? null,
                   income: target ? work.income : null },
-      trainings: { count: spent.trainings, energy: spent.trainings * cost, income: spent.trainingValue },
+      trainings: { count: spent.trainings, income: spent.trainingValue,
+                   ...(trainingsUnread(economy, skills.management || 0, portfolio) ? { unread: true } : {}) },
     };
   }
 
@@ -370,18 +392,17 @@ const EconomyCore = (() => {
   const AMOUNTS = ['engines', 'selfWork', 'trainings', 'employees', 'managerJob'];
 
   /*
-   *  The economy's day at these skills. Options:
-   *    count   the amounts the total adds (default all of AMOUNTS)
-   *    energy  'trainings' (default): energy pays for trainings worth more
-   *            than a self-work first, the rest is self-work; 'selfWork':
-   *            all of it is self-work
+   *  The economy's day at these skills. `count`: the amounts the total adds
+   *  (default all of AMOUNTS).
    *  { companies, selfWork, trainings, managerJob, amounts, total }: an
    *  amount is null when something it needs is unpriced, and so is a total
-   *  that adds it.
+   *  that adds it. Trainings that couldn't be valued are marked `unread`, and
+   *  the day goes on without them: all of today's, or, with a plan, those in
+   *  the companies it leaves as they are.
    */
-  function day(economy, skills, { count = AMOUNTS, energy = 'trainings' } = {}) {
+  function day(economy, skills, { count = AMOUNTS } = {}) {
     const portfolio = companies(economy, skills);
-    const spent = energyDay(economy, skills, energy === 'trainings', portfolio);
+    const spent = energyDay(economy, skills, portfolio);
     const job = managerJob(economy, skills);
     const amounts = { engines: portfolio.engineIncome, selfWork: spent.selfWork.income, trainings: spent.trainings.income,
                       employees: portfolio.employeesIncome, managerJob: job.income };
@@ -390,8 +411,8 @@ const EconomyCore = (() => {
     return { companies: portfolio, selfWork: spent.selfWork, trainings: spent.trainings, managerJob: job, amounts, total };
   }
 
-  return { HOURS_PER_DAY, MIN_COMPANIES, companyLimit, MANAGEMENT_PCT_PER_POINT, AMOUNTS, managementPct, marginPerPP, engineDailyProd,
-           bestProduct, selfWork, fullBarSelfWork, selfWorkAmong, spendEnergy, prepare, companies, managerJob, day };
+  return { MIN_COMPANIES, companyLimit, managementPct, CORE_REGION_PCT, marginPerPP, engineDailyProd,
+           bestProduct, selfWork, fullBarSelfWork, selfWorkAmong, spendEnergy, prepare, companies, forCount, managerJob, day };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = EconomyCore;

@@ -4,9 +4,9 @@ const EmployeeAssignments = (() => {
   const EC = typeof module !== 'undefined' ? require('./employee-core.js') : EmployeeCore;
   const EM = typeof module !== 'undefined' ? require('./employee-model.js') : EmployeeModel;
   const Economy = typeof module !== 'undefined' ? require('./economy-core.js') : EconomyCore;
+  const { num, day: dayText, time } = typeof module !== 'undefined' ? require('./figures.js') : Figures;
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const title = code => EC.TRAIT[code]?.name || code;
-  const finite = value => Number.isFinite(value) ? value : null;
   const hoursUntil = (date, now) => date ? Math.max(0, (Date.parse(date) - now) / 36e5) : Infinity;
   // Someone gets a specialization day and ages a day on each UTC day they
   // work, the day of their return included, and on no day fully away. The
@@ -54,6 +54,7 @@ const EmployeeAssignments = (() => {
   const TOOL_HOURS = 500;
   const toHours = pct => String(pct ?? '').trim() === '' ? '' : String(Number(pct) * TOOL_HOURS / 100);
   const toPct = hours => String(hours ?? '').trim() === '' ? '' : String(Math.round(Number(hours) / TOOL_HOURS * 1e4) / 100);
+  const pctText = hours => num(Number(toPct(hours)));
   const ITEM_ID = /^[\w-]{1,64}$/;
   /* Names a snapshot's tools the way the game tells them apart: the tier and
    * bonus, then the capacity left as the game shows it, a percentage
@@ -63,9 +64,9 @@ const EmployeeAssignments = (() => {
    * only its snapshot id, and `self`, the employee the text is about, needs
    * no holder for their own tool. `later`: the text is about a handoff to
    * come, by when the tool has less left, so its capacity reads "left now". */
-  function toolNames(snapshot, tiers = new Map()) {
+  function toolNames(snapshot, tiers) {
     const full = t => { const s = snapshot.tools.find(x => x.id === t.id); return { ...s, ...t, tier: t.tier ?? tiers.get(t.id), hours: t.hours ?? s?.hours }; };
-    const life = t => t.hours != null && Number.isFinite(Number(t.hours)) ? `${toPct(Math.max(0, Number(t.hours)))}% left` : null;
+    const life = t => t.hours != null && Number.isFinite(Number(t.hours)) ? `${pctText(Math.max(0, Number(t.hours)))}% left` : null;
     const key = t => [t.tier, Math.round(Number(t.bonus) || 0), life(t)].join('|');
     const count = new Map();
     for (const t of snapshot.tools) { const k = key(full(t)); count.set(k, (count.get(k) || 0) + 1); }
@@ -75,6 +76,8 @@ const EmployeeAssignments = (() => {
       return { ...f, life: life(f) && later ? `${life(f)} now` : life(f), owner };
     };
   }
+  // equippedHours: by game item ID, the capacity the player corrected an
+  // equipped tool to (`left`, in hours) and what the game said then (`state`).
   // seenEquipped: by game item ID, each tool's capacity when last seen
   // equipped, which it keeps once unequipped. gone: spares marked as no longer
   // owned, for losses the transaction log does not show.
@@ -93,21 +96,21 @@ const EmployeeAssignments = (() => {
     const settings = defaults(), notices = [];
     if (raw == null) return { settings, notices };
     if (typeof raw !== 'object' || Array.isArray(raw)) return { settings, notices: ['Saved planner inputs were unreadable and have been reset.'] };
-    // A saved `days` predates horizons; it was almost always the old default, so careers replace it.
     if (raw.horizon !== undefined) {
       if (HORIZONS.includes(String(raw.horizon))) settings.horizon = String(raw.horizon);
       else notices.push('The saved horizon was invalid and has been reset to careers.');
     }
-    // Spare tools were typed in before they came from the transaction log.
-    if (Array.isArray(raw.inventory) && raw.inventory.length) notices.push('Spare tools now come from your toolbox history, so the tools entered by hand were removed.');
     if (raw.minMax === true) settings.minMax = true;
     if (Number.isInteger(raw.runCompanies) && raw.runCompanies >= 0) settings.runCompanies = raw.runCompanies;
     const object = v => v && typeof v === 'object' && !Array.isArray(v);
     if (object(raw.equippedHours)) {
-      for (const [id, v] of Object.entries(raw.equippedHours)) {
-        const n = Number(v);
-        if (v !== '' && v !== null && Number.isFinite(n) && n >= 0 && n <= TOOL_HOURS) settings.equippedHours[id] = String(n);
+      const saved = Object.entries(raw.equippedHours);
+      for (const [id, t] of saved) {
+        if (!ITEM_ID.test(id) || !object(t) || !Number.isFinite(t.state) || !Number.isFinite(t.left) || t.left < 0 || t.left > TOOL_HOURS) continue;
+        settings.equippedHours[id] = { left: t.left, state: t.state };
       }
+      // Corrections were once an employee's, whatever tool they held.
+      if (saved.some(([, t]) => !object(t))) notices.push("The tool capacities you corrected were removed: a correction now lasts until the game's own figure changes. Correct them again if they are still off.");
     }
     if (object(raw.seenEquipped)) {
       for (const [id, t] of Object.entries(raw.seenEquipped)) {
@@ -122,14 +125,18 @@ const EmployeeAssignments = (() => {
     return { settings, notices };
   }
 
-  // Per-field problems, keyed by input ID.
-  function fieldErrors(settings, equippedIds = []) {
-    const errors = [];
-    for (const id of equippedIds) {
-      const v = settings.equippedHours[id], hours = String(v ?? '').trim() === '' ? NaN : Number(v);
-      if (v !== undefined && !(hours >= 0 && hours <= TOOL_HOURS)) errors.push([`plan-equipped-${id}`, 'Enter the capacity left, from 0 to 100 %.']);
-    }
-    return errors;
+  /* The hours the player says an equipped tool has left, while the game
+   * still says what it said when they did: undefined once it has worn
+   * further, and for any other tool. */
+  const correctedHours = (tool, settings) => {
+    const t = settings.equippedHours[tool?._id];
+    return t && t.state === tool.state ? t.left : undefined;
+  };
+  /* The corrections that still hold for the tools `equipped` now, and those
+   * of tools nobody holds, less the ones a full list of `owned` tools lacks. */
+  function correctionsLeft(corrections, equipped, owned = null) {
+    const now = new Map(equipped.map(t => [t._id, t])), listed = owned && new Set(owned.map(t => t.id));
+    return Object.fromEntries(Object.entries(corrections).filter(([id, t]) => now.has(id) ? now.get(id).state === t.state : !listed || listed.has(id)));
   }
 
   // A disabled company's record says when it was, and so does each of its
@@ -146,7 +153,7 @@ const EmployeeAssignments = (() => {
         const list = e.productionBonus?.contributions;
         const add = Array.isArray(list) && entry.managerPct && !list.some(c => c.source === 'manager');
         return { ...e, companyDisabled: false,
-          ...(add ? { productionBonus: { ...e.productionBonus, contributions: [...list, { source: 'manager', percent: entry.managerPct }] } } : {}) };
+          ...(add ? { productionBonus: { ...e.productionBonus, total: e.productionBonus.total + entry.managerPct, contributions: [...list, { source: 'manager', percent: entry.managerPct }] } } : {}) };
       }) };
   }
   const activeOf = entry => entry.employees.filter(e => !e.leftAt);
@@ -176,7 +183,10 @@ const EmployeeAssignments = (() => {
     const limit = Math.min(settings.runCompanies ?? Infinity, Math.max(team.companyLimit, range.on));
     return range.on < team.companies.length || limit < range.on ? { limit } : null;
   }
-  const unloadedOf = team => new Set(team.companies.filter(x => x.rosterMissing).map(x => x.company._id));
+  // The companies whose record or employee list didn't load (team.missing has
+  // those without a record), and whether every one's did.
+  const unloadedOf = team => new Set([...team.companies.filter(x => x.rosterMissing).map(x => x.company._id), ...(team.missing || []).map(x => x.id)]);
+  const isWhole = team => !unloadedOf(team).size;
 
   /* The transaction log lists each tool an account gets (toolbox openings,
    * crafting, item market buys) and loses (dismantling, item market sales),
@@ -217,14 +227,17 @@ const EmployeeAssignments = (() => {
   }
 
   /* Spare tools: those the account owns, less the ones equipped now and those
-   * marked gone. A tool last seen equipped in a company whose roster did not
-   * load is taken as still there. Capacity left is the last reading while
-   * equipped or what the game's own list said, the lower of the two: a tool
-   * only wears. One with neither is taken as new. Spent tools are left out. */
+   * marked gone. A tool last seen equipped in a company that did not load, or
+   * whose roster didn't, is taken as still there; while there is one, so is a
+   * tool never seen equipped, since someone there may wear it. Capacity left
+   * is the last reading while equipped or what the game's own list said, the
+   * lower of the two: a tool only wears. One with neither is taken as new.
+   * Spent tools are left out. */
   function sparesOf(owned, equippedIds, settings, unloaded = new Set()) {
     if (!owned) return [];
     const skip = new Set([...equippedIds, ...settings.gone]);
-    return owned.filter(t => !skip.has(t.id) && !unloaded.has(settings.seenEquipped[t.id]?.company)).map(t => {
+    const maybeWorn = t => unloaded.size && (!settings.seenEquipped[t.id] || unloaded.has(settings.seenEquipped[t.id].company));
+    return owned.filter(t => !skip.has(t.id) && !maybeWorn(t)).map(t => {
       const seen = settings.seenEquipped[t.id] || null;
       return { ...t, hours: Math.min(seen?.hours ?? TOOL_HOURS, t.hours ?? TOOL_HOURS), seen };
     }).filter(t => t.hours > 0);
@@ -246,6 +259,23 @@ const EmployeeAssignments = (() => {
     }
     return next;
   }
+  // What the game says a worn tool has left, in hours.
+  const estimateHours = e => String(Math.round(e.toolItem.state / (e.toolItem.maxState || 100) * (TOOL_HOURS * 10)) / 10);
+  // When each team's equipped tools were recorded: once, whoever asks first.
+  const seenAt = new WeakMap();
+  /* The planner inputs as a load of `team` leaves them: the capacities it
+   * reads recorded, and what it outdates dropped (corrections the game's
+   * figure has moved past, marks on tools the full history no longer has). */
+  function settingsAfter(settings, team) {
+    if (!seenAt.has(team)) seenAt.set(team, Date.now());
+    const owned = team.toolLog?.complete ? team.toolLog.owned : null, listed = owned && new Set(owned.map(t => t.id));
+    const held = team.companies.flatMap(entry => activeOf(entry).filter(e => e.toolItem).map(e => ({ e, company: entry.company._id })));
+    const next = { ...settings, equippedHours: correctionsLeft(settings.equippedHours, held.map(({ e }) => e.toolItem), owned) };
+    next.seenEquipped = observeEquipped(settings.seenEquipped, held.filter(({ e }) => e.toolItem._id).map(({ e, company }) => ({ id: e.toolItem._id,
+      hours: Math.max(0, Math.min(TOOL_HOURS, Number(correctedHours(e.toolItem, next) ?? estimateHours(e)) || 0)), holder: e.name, company })), owned, seenAt.get(team));
+    if (listed) next.gone = settings.gone.filter(id => listed.has(id));
+    return next;
+  }
   const equippedToolIds = team => team.companies.flatMap(activeOf).filter(e => e.toolItem?._id).map(e => e.toolItem._id);
   // team.toolLog: { owned, complete } from the page's load, or null when it failed.
   const sparesFor = (team, settings) => sparesOf(team.toolLog?.owned || null, equippedToolIds(team), settings, unloadedOf(team));
@@ -264,7 +294,7 @@ const EmployeeAssignments = (() => {
   // `shared` leaves out the employee's own traits' losses (Homesick…).
   // The hours they are still away (`awayHours`) are left out of both: a loss
   // that ends before they are back costs nothing.
-  function lifeLoss(x, { lasting = false, shared = false, now = Date.now(), awayHours = 0 } = {}) {
+  function lifeLoss(x, { lasting = false, shared = false, now, awayHours = 0 }) {
     const hours = Math.max(1, EC.workingDays(x) * 24 - awayHours);
     return (x.happinessBreakdown?.contributions || []).reduce((a, c) => {
       if (!(c.delta < 0) || shared && ownTrait(c)) return a;
@@ -307,12 +337,9 @@ const EmployeeAssignments = (() => {
   // is by those on when it was read (teamAfter turns others on and off).
   const selfWorkIn = (team, market) => Economy.selfWorkAmong(team.totalProfit?.projectedSelfWork ?? null, team.companies.filter(x => !isDisabled(x)).map(x => x.company),
     code => market.list.find(p => p.code === code)?.perPP ?? null);
-  // What 10 energy earns on self-work, in PP, from the team's projected
-  // self-work; null when it isn't known.
-  function selfWorkPrice(team, market) {
-    const s = team?.totalProfit?.projectedSelfWork;
-    return s?.actions > 0 && s.cost > 0 && market?.ppValue > 0 ? s.profit / s.actions * 10 / s.cost / market.ppValue : null;
-  }
+  // What 10 energy earns on self-work, in PP, from projected self-work `s`;
+  // null when it isn't known.
+  const selfWorkPrice = (s, ppValue) => s?.actions > 0 && s.cost > 0 && ppValue > 0 ? s.profit / s.actions * 10 / s.cost / ppValue : null;
 
   // What an employee has saved towards each product. The game leaves the
   // field out until they first specialize, so a new hire with no
@@ -338,8 +365,17 @@ const EmployeeAssignments = (() => {
    * wageExpectation, traits }, as a hired candidate's would start), added
    * to their companies as just hired, nothing the game reports of them;
    * those companies are rebuilt as a plan's are. `days`: the horizon,
-   * instead of the one `settings` gives. */
-  function snapshotOf(team, market, settings, now = Date.now(), plan = null, { newcomers = [], days: horizon = null } = {}) {
+   * instead of the one `settings` gives. `scouts` and `trainings` false:
+   * without what a Recruiter's scout and each training are worth, most of
+   * the work, for who reads neither. */
+  function snapshotOf(...args) {
+    const steps = snapshotSteps(...args);
+    for (;;) { const { done, value } = steps.next(); if (done) return value; }
+  }
+  /* The same a step at a time, for a page that has to answer in between
+   * (inSteps): most of the time goes on what trainings and scouts are worth,
+   * which the next snapshot of the same team reads from what is kept here. */
+  function* snapshotSteps(team, market, settings, now = Date.now(), plan = null, { newcomers = [], days: horizon = null, scouts = true, trainings = true } = {}) {
     if (!team || !market?.ppValue) return { errors: ['Load your employees and product prices first.'] };
     if (plan) {
       team = teamAfter(team, plan.companies);
@@ -350,7 +386,6 @@ const EmployeeAssignments = (() => {
       const join = newcomers.filter(n => n.company === entry.company._id);
       return join.length ? { ...entry, employees: [...entry.employees, ...join] } : entry;
     }) };
-    const errors = [];
     const newPlace = new Map((plan?.moves || []).map(m => [m.employee, m.to]));
     const joined = new Set(newPlace.values());
     const missing = (entry, active) => {
@@ -368,7 +403,7 @@ const EmployeeAssignments = (() => {
     // The owner's Management bonus, which with its manager's and the core
     // region's is a company's bonus while nobody works there to report it.
     const managementPct = Economy.managementPct(team.managementPoints);
-    const emptyBonus = ({ managerPct, region }) => managementPct + (managerPct || 0) + (team.country && region?.initialCountry === team.country ? 5 : 0);
+    const emptyBonus = ({ managerPct, region }) => managementPct + (managerPct || 0) + (team.country && region?.initialCountry === team.country ? Economy.CORE_REGION_PCT : 0);
     const companies = team.companies.map(entry => {
       const { company: c, region } = entry, active = activeOf(entry);
       const p = market.list.find(p => p.code === c.itemCode);
@@ -393,7 +428,6 @@ const EmployeeAssignments = (() => {
       const vacant = !active.length && !entry.rosterMissing && reasons.length === 1;
       return { id: c._id, name: c.name || c.itemCode, product: c.itemCode, type: market.types?.[c.itemCode], margin: p?.perPP, disabled,
         engineDailyProd: Economy.engineDailyProd(market.engineLevels, c.activeUpgradeLevels?.automatedEngine),
-        engineBonus: entry.engineBonus || 0,
         bonus, tax: entry.incomeTax, taxLoss, country: region?.country, coreCountry: region?.initialCountry,
         storage: c.activeUpgradeLevels?.storage ?? 0, full: !!c.isFull, capacity: c.activeUpgradeLevels?.breakRoom ?? 1,
         // The manager's bonus, which a company without employees gets.
@@ -404,16 +438,15 @@ const EmployeeAssignments = (() => {
     // A newcomer's only lasting loss is the employee tax's.
     const taxLossOf = id => companies.find(c => c.id === id)?.taxLoss || 0;
     const trains = dailyTrainings(team) > 0;
-    const employees = team.companies.flatMap(entry => activeOf(entry).map(e => {
+    let employees = team.companies.flatMap(entry => activeOf(entry).map(e => {
       const company = entry.company;
       const currentSpec = e.productionBonus?.contributions?.find(c => c.source === 'specialization')?.percent ?? 0;
       const tenure = Math.max(0, (now - Date.parse(e.lastMovedAt || e.createdAt)) / 864e5);
       const external = (e.happinessBreakdown?.contributions || []).filter(h => !h.code && !['responsibility', 'incomeTax', 'storageFull', 'comicCoworker', 'bullyCoworker', 'trait'].includes(h.reason));
       const tool = e.toolItem;
-      const saved = Number(settings.equippedHours[e._id]);
       const equipped = tool ? { id: `equipped:${e._id}`, holder: e._id, name: `${e.name}'s equipped tool`, type: EM.toolTypeOfCode(tool.code),
         bonus: e.toolStatus?.rolledPercent ?? tool.skills?.production,
-        hours: settings.equippedHours[e._id] !== undefined && Number.isFinite(saved) ? saved : Math.max(0, tool.state / (tool.maxState || 100) * 500) } : null;
+        hours: correctedHours(tool, settings) ?? Math.max(0, tool.state / (tool.maxState || 100) * TOOL_HOURS) } : null;
       const reasons = [], made = added.has(e._id);
       if (!made && ![e.base?.production, e.base?.responsibility, e.breakdown?.production?.total, e.breakdown?.responsibility?.total,
         e.productionBonus?.total, e.happinessBreakdown?.value, e.estimate?.production, e.age, e.wage].every(Number.isFinite) || !e.nationality || !Number.isFinite(tenure)) reasons.push(`${e.name}'s current stats did not load`);
@@ -430,7 +463,7 @@ const EmployeeAssignments = (() => {
       const unaged = toTrain ? Math.max(0, missedAging - toTrain) : missedAging;
       const retireInDays = unaged ? Math.max(0, EC.workingDays(e) + unaged) : e.retireInDays;
       const traitProduction = EC.ownTraitProduction(e);
-      const paid = EC.paidProduction({ production: e.base?.production || 0, traitProduction });
+      const paid = EC.paidProduction({ production: e.base?.production || 0 });
       return { id: e._id, name: e.name, company: company._id, age: e.age, retireInDays, locked: pinned.has(e._id),
         production: e.base?.production, traitProduction, responsibility: e.base?.responsibility, luck: e.base?.luck ?? 0, trainingBaseLuck: e.base?.luck ?? 0, trainingLuck: luckSum(e.breakdown?.luck),
         potentialMax: e.potentialMax, potentialLeft: Math.max(0, (e.potentialMax || 0) - (e.potential || 0)), wage: e.wage, negotiationExpectation: e.wageExpectation,
@@ -450,7 +483,7 @@ const EmployeeAssignments = (() => {
         contractDays: e.contractUntil ? Math.max(0, (Date.parse(e.contractUntil) - now) / 864e5) || 0 : 0,
         productionEvents: (e.productionBonus?.contributions || []).filter(x => x.source === 'event')
           .map(x => ({ delta: x.percent, hours: hoursUntil(x.until, now) })),
-        happiness: external.map(h => ({ delta: h.delta, hours: hoursUntil(h.until, now), reason: h.reason })),
+        happiness: external.map(h => ({ delta: h.delta, hours: hoursUntil(h.until, now) })),
         observed: { luck: luckSum(e.breakdown?.luck), trainingsPerDay: e.trainingsPerDay, production: e.breakdown?.production?.total, responsibility: e.breakdown?.responsibility?.total,
           happiness: e.happinessBreakdown?.value, bonus: e.productionBonus?.total, output: e.estimate?.production }, equipped,
         // For the keep step and recruiting: happiness lost over the working
@@ -459,29 +492,13 @@ const EmployeeAssignments = (() => {
         lifeLoss: made ? taxLossOf(company._id) : lifeLoss({ ...e, retireInDays }, { now, awayHours }), sharedLoss: made ? taxLossOf(company._id) : lifeLoss(e, { lasting: true, shared: true, now }),
         pendingTraining: !!e.pendingTraining, hasTool: !!e.toolItem && e.toolItem.state > 0 };
     }));
-    // The companies the plan moves someone into or out of, or turns on: what
-    // the game reported of their employees no longer holds.
-    const changed = new Set(plan?.companies?.enabled || []);
-    if (plan) {
-      for (const e of employees) {
-        const to = newPlace.get(e.id);
-        if (to == null || to === e.company) continue;
-        changed.add(e.company).add(to);
-        Object.assign(e, { company: to, tenure: 0, moveAgeHours: 0 });
-      }
-    }
-    for (const n of newcomers) changed.add(n.company);
-    for (const e of employees) if (changed.has(e.company)) Object.assign(e, { trainingLuck: undefined, observed: {} });
+    // What the game reported no longer holds in the companies the plan moves
+    // someone into or out of, or turns on, nor where a newcomer starts.
+    const there = EP.moved(employees, newPlace, [...(plan?.companies?.enabled || []), ...newcomers.map(n => n.company)]);
+    employees = there.employees;
     for (const c of companies) if (excluded.has(c.id)) c.excluded = `Not planned: ${excluded.get(c.id).join('; ')}.`;
     const tools = employees.flatMap(e => e.equipped ? [e.equipped] : []);
-    if (changed.size) {
-      const { valid, employees: rows } = EP.evaluate({ companies, employees, tools, days: 1, toolboxValue: 0, trainingQuota: 0, managementPct, ownerCountry: team.country || null });
-      const at = new Map((valid ? rows : []).map(r => [r.id, r]));
-      for (const e of employees) {
-        const r = changed.has(e.company) && at.get(e.id);
-        if (r) Object.assign(e, { trainingLuck: r.luck, observed: { luck: r.luck, trainingsPerDay: r.trainingsPerDay, production: r.production, responsibility: r.responsibility, happiness: r.happiness, bonus: r.bonus, output: r.output } });
-      }
-    }
+    if (there.changed.size) employees = EP.reported({ companies, employees, tools, toolboxValue: 0, trainingQuota: 0, managementPct, ownerCountry: team.country || null }, there.changed);
     for (const t of sparesFor(team, settings)) tools.push({ id: `spare:${t.id}`, name: toolLabel(t), type: t.type, bonus: t.bonus, hours: t.hours });
     // A toolbox counts the same in the plan, on the Train, Keep and Hire tabs
     // and in the career simulation: its long-run worth to the workforce,
@@ -504,20 +521,21 @@ const EmployeeAssignments = (() => {
     // to come, so their rerolls are priced at what 10 energy earns on
     // self-work. The hands are valued with the company's seats filled, as
     // rerolling them keeps it: a trait that works only alone never does.
-    const price = selfWorkPrice(team, market);
-    for (const c of companies) if (!c.excluded) {
+    const price = selfWorkPrice(team.totalProfit?.projectedSelfWork, market.ppValue);
+    if (scouts) for (const c of companies) if (!c.excluded) {
       const scout = bonus => market.ppValue * scoutValueOf([{ bonus: bonus / 100, happinessLoss: c.taxLoss,
         ctx: { sellRatio: c.margin / market.ppValue, toolboxValue: toolboxValue / market.ppValue, management: team.management || 0, futureTraining: false,
           seatsFilled: c.capacity >= 2, situation: { itemType: c.type, product: c.product, incomeTax: c.tax } } }], price);
       c.scoutValue = c.disabled ? 0 : scout(c.bonus);
       // For a plan that turns it on (EmployeePlanner's figuresOf).
       if (picks && c.disabled && c.onBonus != null) c.onScoutValue = scout(c.onBonus);
+      yield;
     }
     const days = horizon ?? (settings.horizon === 'career' ? lives : Number(settings.horizon));
     // Product switches need the switch's concrete priced;
     // without it the planner keeps every company on its product.
     const switches = market.concretePrice > 0 ? { market: { list: market.list, gameMargin: market.gameMargin || {}, types: market.types || {} },
-      concretePrice: market.concretePrice, changeItemCost: market.changeItemCost ?? 5 } : undefined;
+      concretePrice: market.concretePrice, changeItemCost: market.changeItemCost } : undefined;
     // `managementPct` and `ownerCountry` set the bonus of a company without employees.
     const snapshot = { companies, employees, tools, days, toolboxValue, trainingQuota, management: team.management || 0, managementPct,
       ownerCountry: team.country || null, minMax: settings.minMax,
@@ -526,8 +544,26 @@ const EmployeeAssignments = (() => {
     // The projection reads them only where the team trains: a snapshot
     // with newcomers, made many times over for one hand, goes without them
     // where it doesn't.
-    if (learners.length && (trains || !added.size)) trainingValuesOf(snapshot, market.ppValue);
-    return { errors, snapshot };
+    if (trainings && learners.length && (trains || !added.size)) yield* trainingValuesOf(snapshot, market.ppValue);
+    return { errors: [], snapshot };
+  }
+
+  // Yields to the browser (input, paint) without setTimeout's 4 ms clamp.
+  const nextTask = () => new Promise(resolve => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); resolve(); }; c.port2.postMessage(0); });
+  /* Goes through a generator's steps, the page answering every 12 ms or so,
+   * and resolves to what it returns. `live()` is asked each time the page has
+   * answered: once it no longer holds, the generator is ended and this
+   * resolves to null. */
+  const STEP_MS = 12;
+  async function inSteps(steps, live = () => true) {
+    for (;;) {
+      const until = performance.now() + STEP_MS;
+      let step;
+      do step = steps.next(); while (!step.done && performance.now() < until);
+      if (step.done) return step.value;
+      await nextTask();
+      if (!live()) { steps.return(); return null; }
+    }
   }
 
   // What a training is worth at each rarity, in money, for the projection's
@@ -542,7 +578,7 @@ const EmployeeAssignments = (() => {
   const handValues = new Map();
   const HAND_VALUES_KEPT = 2000;
   const handKey = m => JSON.stringify(m, (k, v) => typeof v === 'number' ? Math.round(v * 100) / 100 : v);
-  function trainingValuesOf(snapshot, ppValue) {
+  function* trainingValuesOf(snapshot, ppValue) {
     const K = EP.keepSession({ ...snapshot, ppValue });
     try {
       for (const e of snapshot.employees.filter(e => e.potentialLeft > 0)) {
@@ -560,15 +596,15 @@ const EmployeeAssignments = (() => {
           handValues.set(key, values);
         }
         e.trainingValues = values.map(v => v * ppValue);
+        yield;
       }
     } finally { K.free(); }
   }
 
   // --- Rendering ---
-  const num = (v, d) => v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
   const signed = (v, d = 2) => `${v > 5e-7 ? '+' : v < -5e-7 ? '−' : ''}${num(Math.abs(v), d)}`;
   const pct = v => `${num(v, 1)}%`;
-  const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+  const plural = (n, word, many = `${word}s`) => `${num(n)} ${n === 1 ? word : many}`;
   const ICON = {
     run: '<path d="M12 3v9"/><path d="M6.3 7.3a8 8 0 1 0 11.4 0"/>',
     swap: '<path d="M4 8h14l-3.5-3.5M20 16H6l3.5 3.5"/>',
@@ -580,7 +616,7 @@ const EmployeeAssignments = (() => {
   };
   // Line glyphs for the kinds of change; a tool shows its tier's hammer
   // from the game's own art.
-  const icon = k => `<svg class="tr-asg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k] || ICON.move}</svg>`;
+  const icon = k => `<svg class="tr-asg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>`;
   const toolLife = hours => `<span class="tr-asg-life" title="About ${esc(num(Number(hours) || 0, 0))} of ${TOOL_HOURS} working hours left"><span style="width:${Math.max(0, Math.min(100, (Number(hours) || 0) / TOOL_HOURS * 100))}%"></span></span>`;
   const toolIcon = t => `<img class="tr-asg-icon" src="images/tool${TOOL_TIERS[t.tier - 1] ? t.tier : 1}.webp" alt="" aria-hidden="true">`;
   // The name in its rarity's colour, as HTML, and with the bonus after it.
@@ -760,7 +796,7 @@ const EmployeeAssignments = (() => {
         } else if (p.kind === 'run') { on.delete(p.disable); if (p.enable) on.add(p.enable); }
         out.push(p);
       }
-      return { card: card.parts ? { ...groupOf(out) } : card, at: { count, on } };
+      return { card: card.parts ? groupOf(out) : card, at: { count, on } };
     };
     const waiting = [...list.filter(isRun), ...list.filter(c => !isRun(c))], steps = [];
     let at = { count, on };
@@ -844,8 +880,8 @@ const EmployeeAssignments = (() => {
   }
 
   /* A valid plan in brief, for the page's Next actions, card values and any
-   * summary outside the Assignments tab: { coverage, warnings, excluded,
-   * gain, days, horizon, changes, cancelled, steps, moves, products, tools }.
+   * summary outside the Assignments tab: { warnings, excluded, gain, days,
+   * horizon, changes, cancelled, steps, moves, products, tools }.
    * steps: each recommended step, [{ value, parts: [{ kind, who, employees,
    * to, product, tool, swaps }] }]: per part, what to do, who it is about and
    * where they go, as plain text, and the ids of the employees it is about
@@ -879,14 +915,13 @@ const EmployeeAssignments = (() => {
       const id = p.people[0], t = newTool(id) || emp(id).equipped;
       return { kind: newTool(id) ? 'give' : 'remove', who: name(id), employees: [id], tool: t ? toolLabel(names(t, id)) : null };
     };
-    return { coverage: result.coverage, warnings: result.warnings, excluded: result.excluded, gain: result.gain, days: snapshot.days, horizon, changes: changed.length + switchTo.size, cancelled,
+    return { warnings: result.warnings, excluded: result.excluded, gain: result.gain, days: snapshot.days, horizon, changes: changed.length + switchTo.size, cancelled,
       steps: items.map(item => ({ value: valueOf(item), parts: (item.parts || [item]).map(brief) })),
       moves: moved.map(a => ({ employee: a.employee, to: a.company })),
       companies: !result.running ? null : { limit: result.running.limit, most: range?.most ?? result.running.limit, today: snapshot.companies.filter(c => !c.disabled).length,
         on: result.running.on, fewer: view.fewer, enabled: result.running.enabled, disabled: result.running.disabled },
       // Product switches: null when the planner ran without them.
-      products: snapshot.switches ? { switches: result.switches || [], holds: result.search.switchHolds || [],
-        tools: snapshot.tools.map(t => ({ id: t.id, type: t.type, bonus: t.bonus })) } : null,
+      products: snapshot.switches ? { switches: result.switches || [], holds: result.search.switchHolds || [] } : null,
       tools: result.arrangement.map(a => ({ employee: a.employee, tool: a.tool ? tool(a.tool) : null })),
       // What it changes by id, beside its moves: the companies on a new product, and who ends with
       // another tool than they hold (`tool` null: none), named as the steps name it.
@@ -954,31 +989,44 @@ const EmployeeAssignments = (() => {
   }
 
   const settingsKey = account => `tr-assignments-v1:${account}`;
-  // An account's settings as this browser keeps them, or the defaults.
-  function savedSettings(account) {
-    let raw = null;
-    try { raw = JSON.parse(localStorage.getItem(settingsKey(account)) || 'null'); } catch { /* storage blocked */ }
-    return sanitize(raw).settings;
+  // An account's settings as this browser keeps them, or the defaults, with
+  // what was dropped of them: { settings, notices }.
+  function readSettings(account) {
+    let text = null;
+    try { text = localStorage.getItem(settingsKey(account)); } catch { /* storage blocked */ }
+    if (!text) return sanitize(null);
+    // Text that isn't JSON is as unreadable as JSON of another shape.
+    try { return sanitize(JSON.parse(text)); } catch { return sanitize(text); }
   }
+  const savedSettings = account => readSettings(account).settings;
+  const accountOf = team => team.userId || team.username.toLowerCase();
+  // The saved inputs a team that has just loaded is planned with.
+  const loadedSettings = team => settingsAfter(savedSettings(accountOf(team)), team);
 
+  // The page's own script tag for one of the scripts in js/.
+  const scriptOf = name => document.querySelector(`script[src*="js/${name}.js"]`);
+  // What a planner worker that judges new hands loads besides
+  // (EmployeeSummary's `judges`), at the page's own addresses.
+  const judgeScripts = () => ['economy-core', 'employee-assignments', 'employee-summary'].map(name => scriptOf(name).src);
   // The planner worker, loading the same script versions as the page.
   function plannerWorker() {
-    const tag = name => document.querySelector(`script[src*="js/${name}.js"]`)?.getAttribute('src')?.match(/[?&]v=([\w.-]+)/)?.[1] || '';
+    const tag = name => scriptOf(name)?.getAttribute('src')?.match(/[?&]v=([\w.-]+)/)?.[1] || '';
     const url = document.getElementById('tr-assignments-body').dataset.worker;
-    return new Worker(`${url}&traits=${tag('employee-traits')}&core=${tag('employee-core')}&planner=${tag('employee-planner')}&career=${tag('employee-career')}&model=${tag('employee-model')}`);
+    return new Worker(`${url}&figures=${tag('figures')}&traits=${tag('employee-traits')}&core=${tag('employee-core')}&planner=${tag('employee-planner')}&career=${tag('employee-career')}&model=${tag('employee-model')}`);
   }
 
   // onResult hears the latest comparison for the page's Next actions and card values:
-  // { running: true } while it searches, then { gain, days, horizon, changes,
-  // cancelled, steps, moves, companies, tools } (planBrief's; steps: each recommended step in brief,
-  // [{ value, parts: [{ kind, who, employees, to, product, tool }] }]; tools: the
-  // registered tools it gives out), or null when there is none (inputs changed, or it failed).
-  // A finished result also passes the overview cards and line-up changes as a second argument.
-  function mount(root, { getTeam, getMarket, productName = code => code, productIcon = code => esc(productName(code)), companyName = () => null, companyLink = () => null, employeeLink = e => esc(e.name), awayTag = () => '', workforceRow, onResult = () => {}, onSettings = () => {} }) {
+  // { running: true } while it searches, then planBrief's result with the overview cards and line-up
+  // changes as a second argument, or null when there is none (inputs changed, or it failed).
+  // beforeResult(result) hears a search's finished plan first: it is shown, and passed to onResult, once
+  // what that returns has resolved, unless the inputs changed or the team loaded again by then.
+  // keptValues() is what is kept from an earlier load for the team as it is (EmployeeKeptValues' of), or null:
+  // a run the page starts by itself shows the plan from there, whose result says when it is from (`since`).
+  function mount(root, { getTeam, getMarket, productName, productIcon, companyName, companyLink, employeeLink, awayTag, workforceRow, keptValues, beforeResult = null, onResult, onSettings }) {
     let account = null, settings = defaults(), notices = [], worker = null, helper = null, runId = 0, best = null, running = null, chartData = null;
-    // The finished plan on screen: { result, snapshot, next, runs, kept }, the run a
+    // The finished plan on screen: { result, snapshot, next, runs, kept, view }, the run a
     // longer search goes on with and how many it has made, `kept` whether one
-    // found it. `longer`: one under way.
+    // found it, `view` how renderResult words where it is from. `longer`: one under way.
     let shown = null, longer = null;
     // The better plans longer searches found for this account.
     const KP = EmployeeKeptPlan;
@@ -993,9 +1041,7 @@ const EmployeeAssignments = (() => {
     dialog.setAttribute('aria-labelledby', 'plan-dialog-title');
     root.after(dialog);
     const equippedOf = team => team.companies.flatMap(activeOf).filter(e => e.toolItem);
-    const equippedIds = team => equippedOf(team).map(e => e._id);
-    const estimateHours = e => String(Math.round(e.toolItem.state / (e.toolItem.maxState || 100) * 5000) / 10);
-    const equippedHours = e => settings.equippedHours[e._id] ?? estimateHours(e);
+    const equippedHours = e => correctedHours(e.toolItem, settings) ?? estimateHours(e);
     const over = days => settings.horizon === 'career' ? 'over their careers' : `over ${plural(days, 'day')}`;
 
     // A run's workers: one searches, and with cores to spare another makes
@@ -1026,8 +1072,7 @@ const EmployeeAssignments = (() => {
     const busy = text => status(`<div class="tr-refine"><span>${text}</span>${busyBar()}</div>`);
     // Once a search ends the line stays, at the same height, so the results don't move up.
     const settled = text => status(`<div class="tr-refine is-done"><span>${text}</span><div class="tr-refine-bar" aria-hidden="true"></div></div>`);
-    // Inputs changed: compare again once typing pauses. A tool with an
-    // error waits for the fix, without taking focus.
+    // Inputs changed: compare again once typing pauses.
     let rerun = null;
     function stale() {
       clearTimeout(rerun);
@@ -1038,7 +1083,7 @@ const EmployeeAssignments = (() => {
     }
 
     // Tools held in a disabled company sit idle until their holder moves out.
-    const idleIds = team => new Set(team.companies.filter(x => x.company.disabledAt || activeOf(x).some(e => e.companyDisabled)).flatMap(activeOf).map(e => e._id));
+    const idleIds = team => new Set(team.companies.filter(isDisabled).flatMap(activeOf).map(e => e._id));
 
     /* The closed tools box: how many, how they are used, and a count per tier.
        Before a comparison it splits equipped from spare; after one, assigned from unused. */
@@ -1080,17 +1125,15 @@ const EmployeeAssignments = (() => {
     }
 
     /* Tool cards. `holders` maps a tool ID to the employee who gets it. */
-    function shelf(team, { holders = null, unusedWhy = () => ({ text: '' }) } = {}) {
-      const invalid = new Set(fieldErrors(settings, equippedIds(team)).map(([id]) => id.replace(/^plan-equipped-/, '')));
+    function shelf(team, holders = null) {
       const spare = ({ key, tools }) => {
         const t = tools[0], n = tools.length;
         const got = holders ? tools.map(x => holders.get(`spare:${x.id}`)).filter(Boolean) : [];
-        const why = holders && got.length < n ? unusedWhy(t) : null;
         const who = (got.length ? `<small class="tr-asg-who">→ ${got.map(x => `<b>${esc(x)}</b>`).join(', ')}</small>` : '')
-          + (why ? `<small class="tr-asg-who is-warn"${why.title ? ` title="${esc(why.title)}"` : ''}>${esc(n > 1 ? `${n - got.length} unused: ${why.text[0].toLowerCase()}${why.text.slice(1)}` : why.text)}</small>` : '');
+          + (holders && got.length < n ? `<small class="tr-asg-who is-warn">${n > 1 ? `${n - got.length} unused: no gain found` : 'No gain found'}</small>` : '');
         return `<button type="button" class="tr-asg-tool" data-spare="${esc(key)}" aria-label="${n > 1 ? `${n} × ` : ''}${esc(toolLabel(t))}, ${n > 1 ? 'spares' : 'spare'}: details">
           <span class="tr-asg-tool-top">${toolIcon(t)}<span><b>+${esc(num(t.bonus, 0))}%${n > 1 ? ` <span class="tr-asg-count">×${n}</span>` : ''}</b><small>${toolName(t)} · ${n > 1 ? 'spares' : 'spare'}</small></span></span>
-          ${toolLife(t.hours)}<small>${esc(toPct(t.hours))}% left${t.seen ? '' : ' · new'}</small>${who}</button>`;
+          ${toolLife(t.hours)}<small>${esc(pctText(t.hours))}% left${t.seen ? '' : ' · new'}</small>${who}</button>`;
       };
       const idle = idleIds(team);
       const eq = e => {
@@ -1099,9 +1142,9 @@ const EmployeeAssignments = (() => {
         const who = !holders ? `Currently with <b>${esc(e.name)}</b>${idle.has(e._id) ? ', idle: company disabled' : ''}`
           : to && !(idle.has(e._id) && to === e.name) ? `Assigned to <b>${esc(to)}</b>`
             : to ? `Idle with <b>${esc(to)}</b>: company disabled` : 'Unused';
-        return `<button type="button" class="tr-asg-tool${invalid.has(e._id) ? ' is-invalid' : ''}" data-equipped-edit="${esc(e._id)}" aria-label="Correct the capacity left on ${esc(e.name)}'s ${esc(toolLabel(t))}">
+        return `<button type="button" class="tr-asg-tool" data-equipped-edit="${esc(e._id)}" aria-label="Correct the capacity left on ${esc(e.name)}'s ${esc(toolLabel(t))}">
           <span class="tr-asg-tool-top">${toolIcon(t)}<span><b>+${esc(num(t.bonus, 0))}%</b><small>${toolName(t)} · equipped</small></span></span>
-          ${toolLife(hours)}<small>${esc(toPct(hours))}% left</small><small class="tr-asg-who${to && idle.has(e._id) && to === e.name ? ' is-warn' : ''}">${who}</small></button>`;
+          ${toolLife(hours)}<small>${esc(pctText(hours))}% left</small><small class="tr-asg-who${to && idle.has(e._id) && to === e.name ? ' is-warn' : ''}">${who}</small></button>`;
       };
       const cards = [...spareCards(team).map(spare), ...equippedOf(team).map(eq)];
       return cards.length ? cards.join('') : '<p class="tr-muted">No tools yet. Tools you open from toolboxes appear here.</p>';
@@ -1113,7 +1156,8 @@ const EmployeeAssignments = (() => {
       const hidden = owned.filter(t => settings.gone.includes(t.id)).length;
       const restore = hidden ? ` <button type="button" class="tr-link" data-spares-restore>Show ${plural(hidden, 'tool')} marked as gone</button>` : '';
       if (!log) return '<p class="tr-warn">Your toolbox history did not load, so spare tools are left out. Reload employees to try again.</p>';
-      return `<p class="tr-muted">Spares are tools from your toolboxes that no employee holds. Each keeps its capacity from when it was last seen equipped; one never seen equipped counts as new.${restore}</p>
+      const hiding = isWhole(team) ? '' : '<p class="tr-warn">Some of your employees did not load. Tools they may be wearing are left out. Reload employees to try again.</p>';
+      return `<p class="tr-muted">Spares are tools from your toolboxes that no employee holds. Each keeps its capacity from when it was last seen equipped; one never seen equipped counts as new.${restore}</p>${hiding}
         ${log.complete ? '' : '<p class="tr-warn">Your tool history stopped part-way, so some spares may be missing or already dismantled. Reload employees to carry on from where it stopped.</p>'}`;
     }
 
@@ -1165,26 +1209,19 @@ const EmployeeAssignments = (() => {
       save(); stale();
     }
 
-    function refresh(focus = null) {
+    function refresh() {
       runId++; stop(); best = shown = null;
       const team = getTeam();
       if (!team) { onResult(null); root.innerHTML = '<p class="tr-muted">Load your employees above to compare company and tool assignments.</p>'; return; }
-      const nextAccount = team.userId || team.username.toLowerCase();
+      const nextAccount = accountOf(team);
       if (account !== nextAccount) {
         account = nextAccount;
-        let raw = null;
-        try { raw = JSON.parse(localStorage.getItem(key()) || 'null'); } catch { notices = ['Saved planner inputs were unreadable and have been reset.']; }
-        ({ settings, notices } = sanitize(raw));
+        ({ settings, notices } = readSettings(account));
         shelved = KP.shelf(() => localStorage, account);
-        if (raw?.inventory) persist();
+        if (notices.length) persist();
       }
-      const equipped = team.companies.flatMap(entry => activeOf(entry).filter(e => e.toolItem?._id).map(e => ({ id: e.toolItem._id,
-        hours: Math.max(0, Math.min(TOOL_HOURS, Number(equippedHours(e)) || 0)), holder: e.name, company: entry.company._id })));
-      const seen = observeEquipped(settings.seenEquipped, equipped, team.toolLog?.complete ? team.toolLog.owned : null);
-      if (JSON.stringify(seen) !== JSON.stringify(settings.seenEquipped)) { settings.seenEquipped = seen; persist(); }
-      // A tool marked as gone needs no mark once the full history drops it.
-      const listed = team.toolLog?.complete ? new Set(team.toolLog.owned.map(t => t.id)) : null;
-      if (listed && settings.gone.some(id => !listed.has(id))) { settings.gone = settings.gone.filter(id => listed.has(id)); persist(); }
+      const after = settingsAfter(settings, team);
+      if (JSON.stringify(after) !== JSON.stringify(settings)) { settings = after; persist(); }
       // After recording, so the page's card values see this load's spares.
       onResult(null);
       const people = team.companies.flatMap(entry => activeOf(entry).map(e => ({ e, company: entry.company })));
@@ -1215,26 +1252,17 @@ const EmployeeAssignments = (() => {
               <div class="tr-asg-pins">${people.map(({ e, company }) => `<button type="button" class="tr-asg-pin" data-plan-pin="${esc(e._id)}" aria-pressed="${settings.pinned.includes(e._id)}" title="${esc(companyName(company._id) || company.name || '')}">${productIcon(company.itemCode)}${esc(e.name)}</button>`).join('')}</div></details>
           </div>
         </div>`;
-      if (focus) root.querySelector(focus)?.focus();
     }
 
     // --- Tool dialog ---
-    function showFieldErrors(errors, scope = root) {
-      for (const el of scope.querySelectorAll('[aria-invalid="true"]')) clearError(el);
-      for (const [id, message] of errors) { const input = scope.querySelector(`#${CSS.escape(id)}`); if (input) markError(input, message); }
+    // The capacity field's error, shown under it; none clears it.
+    function showError(message = '') {
+      const input = dialog.querySelector('[data-dialog-field]'), note = dialog.querySelector('.tr-plan-err');
+      if (message) input.setAttribute('aria-invalid', 'true'); else input.removeAttribute('aria-invalid');
+      note.textContent = message;
+      note.hidden = !message;
+      return input;
     }
-    function markError(input, message) {
-      const note = document.getElementById(`${input.id}-err`);
-      input.setAttribute('aria-invalid', 'true');
-      if (note) { note.textContent = message; note.hidden = false; }
-    }
-    function clearError(input) {
-      input.removeAttribute('aria-invalid');
-      const note = document.getElementById(`${input.id}-err`);
-      if (note) { note.textContent = ''; note.hidden = true; }
-    }
-    const field = (id, label, input, hint = '') => `<div class="tr-field"><label for="${id}">${label}</label>${input}${hint}<small class="tr-plan-err" id="${id}-err" hidden></small></div>`;
-    const day = at => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
     const close = '<button type="button" class="tr-asg-close" data-dialog-close aria-label="Close">✕</button>';
 
     function drawDialog() {
@@ -1244,42 +1272,44 @@ const EmployeeAssignments = (() => {
         // Where they came from, oldest first: "Opened from toolboxes on 3 Nov and 9 Nov."
         const dates = list => list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
         const from = ['toolbox', 'crafted', 'bought'].map(how => {
-          const at = tools.filter(x => x.how === how).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map(x => esc(day(x.at)));
+          const at = tools.filter(x => x.how === how).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map(x => esc(dayText(x.at)));
           const what = how === 'toolbox' ? (at.length > 1 ? 'Opened from toolboxes' : 'Opened from a toolbox') : how === 'crafted' ? 'Crafted' : 'Bought';
           return at.length ? `${what} on ${dates(at)}.` : '';
         }).filter(Boolean).join(' ');
-        dialog.innerHTML = `<form method="dialog" data-dialog-form novalidate><header><h3 id="plan-dialog-title">${toolHtml(t)}${n > 1 ? ` ×${n}` : ''}</h3>${close}</header>
-          <div class="tr-asg-dialog-body"><p>${from} ${t.seen ? `Last seen equipped${t.seen.holder ? ` by ${esc(t.seen.holder)}` : ''} with ${esc(toPct(t.hours))}% left${t.seen.at ? `, on ${esc(day(t.seen.at))}` : ''}.` : n > 1 ? 'None of them seen equipped yet, so each counts as new.' : 'Not seen equipped yet, so it counts as new.'}</p>
+        dialog.innerHTML = `<form method="dialog" novalidate><header><h3 id="plan-dialog-title">${toolHtml(t)}${n > 1 ? ` ×${n}` : ''}</h3>${close}</header>
+          <div class="tr-asg-dialog-body"><p>${from} ${t.seen ? `Last seen equipped${t.seen.holder ? ` by ${esc(t.seen.holder)}` : ''} with ${esc(pctText(t.hours))}% left${t.seen.at ? `, on ${esc(dayText(t.seen.at))}` : ''}.` : n > 1 ? 'None of them seen equipped yet, so each counts as new.' : 'Not seen equipped yet, so it counts as new.'}</p>
           <p class="tr-muted">${n > 1 ? 'If you no longer have one of them, mark one as gone' : 'If you no longer have it, mark it as gone'} so the planner stops offering it.</p></div>
-          <footer><span class="tr-asg-preview">${toolIcon(t)}<span><b>${n > 1 ? `${n} spares` : 'Spare'}</b><br><small class="tr-muted">${esc(toPct(t.hours))}% left</small></span></span>
+          <footer><span class="tr-asg-preview">${toolIcon(t)}<span><b>${n > 1 ? `${n} spares` : 'Spare'}</b><br><small class="tr-muted">${esc(pctText(t.hours))}% left</small></span></span>
           <span class="tr-asg-buttons"><button type="button" data-dialog-close>Cancel</button><button type="button" data-dialog-gone>${n > 1 ? 'Mark one as gone' : 'Mark as gone'}</button></span></footer></form>`;
         return;
       }
       const e = equippedOf(team).find(e => e._id === d.equipped), id = `plan-equipped-${e._id}`;
       const tool = { tier: toolTier(e.toolItem.code), bonus: e.toolStatus?.rolledPercent ?? e.toolItem.skills?.production ?? 0 };
-      dialog.innerHTML = `<form method="dialog" data-dialog-form novalidate><header><h3 id="plan-dialog-title">${esc(e.name)}'s ${toolHtml(tool)}</h3>${close}</header>
-        <div class="tr-asg-dialog-body"><p class="tr-muted">Equipped tools can be given to any employee. Capacity left comes from the game, and a new tool lasts ${TOOL_HOURS} working hours. Correct it if it has changed.</p>
-        ${field(id, 'Capacity left %', `<input id="${id}" type="number" inputmode="decimal" autocomplete="off" min="0" max="100" step="any" data-dialog-field="hours" value="${esc(toPct(d.hours))}" aria-describedby="${id}-err">`, `<small class="tr-muted">From the game: ${esc(toPct(estimateHours(e)))}%</small>`)}</div>
+      dialog.innerHTML = `<form method="dialog" novalidate><header><h3 id="plan-dialog-title">${esc(e.name)}'s ${toolHtml(tool)}</h3>${close}</header>
+        <div class="tr-asg-dialog-body"><p class="tr-muted">Equipped tools can be given to any employee. Capacity left comes from the game, and a new tool lasts ${TOOL_HOURS} working hours. Correct it if it is off: your figure holds until the game's own changes.</p>
+        <div class="tr-field"><label for="${id}">Capacity left %</label><input id="${id}" type="number" inputmode="decimal" autocomplete="off" min="0" max="100" step="any" data-dialog-field="hours" value="${esc(pctText(d.hours))}" aria-describedby="${id}-err"><small class="tr-muted">From the game: ${esc(pctText(estimateHours(e)))}%</small><small class="tr-plan-err" id="${id}-err" hidden></small></div></div>
         <footer><span class="tr-asg-preview">${toolIcon(tool)}<span><b>Equipped</b><br><small class="tr-muted">Currently with ${esc(e.name)}</small></span></span>
-        <span class="tr-asg-buttons"><button type="button" data-dialog-close>Cancel</button><button type="submit" class="btn-primary" data-dialog-save>Save</button></span></footer></form>`;
+        <span class="tr-asg-buttons"><button type="button" data-dialog-close>Cancel</button><button type="submit" class="btn-primary">Save</button></span></footer></form>`;
     }
     function openSpare(id) {
       draft = { spare: id, back: `[data-spare="${CSS.escape(id)}"]` };
       drawDialog(); dialog.showModal();
       dialog.querySelector('[data-dialog-close]:not(.tr-asg-close)')?.focus();
     }
-    function openEquipped(id, errors = []) {
+    function openEquipped(id) {
       const e = equippedOf(getTeam()).find(e => e._id === id);
       draft = { equipped: id, hours: equippedHours(e), back: `[data-equipped-edit="${CSS.escape(id)}"]` };
       drawDialog(); dialog.showModal();
-      showFieldErrors(errors, dialog);
       dialog.querySelector('[data-dialog-field]')?.select();
     }
     function commit() {
-      if (!draft?.equipped) return;
-      const errors = fieldErrors({ equippedHours: { [draft.equipped]: draft.hours } }, [draft.equipped]);
-      if (errors.length) { showFieldErrors(errors, dialog); dialog.querySelector('[aria-invalid="true"]')?.focus(); return; }
-      settings.equippedHours[draft.equipped] = String(Number(draft.hours));
+      const hours = String(draft.hours).trim() === '' ? NaN : Number(draft.hours);
+      if (!(hours >= 0 && hours <= TOOL_HOURS)) {
+        showError('Enter the capacity left, from 0 to 100 %.').focus();
+        return;
+      }
+      const tool = getTeam() && equippedOf(getTeam()).find(e => e._id === draft.equipped)?.toolItem;
+      if (tool) settings.equippedHours[tool._id] = { left: hours, state: tool.state };
       const back = draft.back;
       draft = null; dialog.close(); save();
       if (getTeam()) { redrawShelf(back); stale(); }
@@ -1299,9 +1329,8 @@ const EmployeeAssignments = (() => {
     dialog.addEventListener('submit', ev => { ev.preventDefault(); commit(); });
     dialog.addEventListener('input', ev => {
       const t = ev.target;
-      if (!t.dataset.dialogField || !draft?.equipped) return;
       draft.hours = toHours(t.value);
-      if (t.getAttribute('aria-invalid')) clearError(t);
+      if (t.getAttribute('aria-invalid')) showError();
     });
     dialog.addEventListener('close', () => {
       const back = draft?.back; draft = null;
@@ -1312,7 +1341,7 @@ const EmployeeAssignments = (() => {
     // `runs`: how many ways a longer search tried to find it; `found`: when
     // an earlier one did, and `by` which, for a plan kept since; `also`: how many
     // ways the search tried after its quick part, whose figures are `search`.
-    function renderResult(result, snapshot, { cancelled = false, runs = 0, found = null, by = '', also = 0, search = result.search } = {}) {
+    function renderResult(result, snapshot, { cancelled = false, runs = 0, found = null, by = '', also = 0, search = result.search, since = null } = {}) {
       const out = $('[data-plan-result]'), hero = $('[data-plan-hero]');
       out.classList.remove('is-stale'); hero.classList.remove('is-stale');
       chartData = null;
@@ -1374,14 +1403,14 @@ const EmployeeAssignments = (() => {
       const notes = item => {
         const into = arrivals(item), arriving = into.reduce((n, x) => n + x.people.length, 0);
         const out = item.kind === 'run' ? [`${item.disable && item.enable ? 'Change both on the companies\' pages' : 'Change it on the company\'s page'}, for free. In a disabled company nobody works, trains or is paid, and everyone keeps their place.`] : item.kind === 'swap' ? (item.employees.length > 2 ? [] : ["Use the game's Swap option."]) : item.kind === 'switch'
-          ? [`Change ${(n => `${esc(n)}${/s$/i.test(n) ? "'" : "'s"}`)(companyName(item.company) || co(item.company).name)} product on its company page${item.cost ? `, for ₿${esc(num(item.cost, 2))} of concrete` : ''}. The game keeps saved specialisation per good. Compare products shows the gains at today's and the game's prices.`,
+          ? [`Change ${poss(companyName(item.company) || co(item.company).name)} product on its company page${item.cost ? `, for ₿${esc(num(item.cost, 2))} of concrete` : ''}. The game keeps saved specialisation per good. Compare products shows the gains at today's and the game's prices.`,
             ...(arriving ? [`${item.people.length || item.joined.length > arriving ? `This step counts ${engineOn(item) ? 'the engine and ' : ''}the staff who stay. ` : `This step counts only ${engineOn(item) ? 'the engine and the concrete' : 'the concrete'}, because everyone working here after the plan moves in on another step. `}${esc(into.map(x => `${listText(x.people.map(id => emp(id).name))} (step ${x.step})`).join(', '))} ${arriving === 1 ? 'moves' : 'move'} in, and ${into.length === 1 ? 'that step counts' : 'those steps count'} ${engineOn(item) ? 'what they gain' : 'the gain'} on ${esc(productName(item.to))}.`] : [])] : [];
         for (const x of item.heldFor) { const giver = item.people.find(id => emp(id).equipped?.id === x.tool); out.push(heldText(x, emp(giver).name)); }
         for (const id of item.people) {
           if (idle(id)) continue;
           const name = esc(emp(id).name), t = newTool(id), h = row(proposed, id)?.handoffs?.[0];
           if (t) out.push(`The ${toolText(t, id)} given to ${name} lasts ${workDays(t)}.`);
-          if (h) out.push(`${name} gets the ${toolText(tool(h.tool), id, true)} on day ${Math.floor(h.from / 24) + 1}.`);
+          if (h) out.push(`${name} gets the ${toolText(tool(h.tool), id, true)} on day ${dayOf(h.from)}.`);
         }
         return out;
       };
@@ -1449,13 +1478,13 @@ const EmployeeAssignments = (() => {
       };
       const cards = items.map((item, i) => {
         // A switch's own value carries the concrete, so its people show theirs too.
-        const parts = partsOf(item), lead = leadOf(item), runs = parts.filter(p => p.kind === 'run'), many = item.people.length + item.heldFor.length > 1 || parts.some(p => (p.kind === 'switch' || p.kind === 'run') && (p.cost || p.base));
+        const parts = partsOf(item), first = leadOf(item), runs = parts.filter(p => p.kind === 'run'), many = item.people.length + item.heldFor.length > 1 || parts.some(p => (p.kind === 'switch' || p.kind === 'run') && (p.cost || p.base));
         const value = valueOf(item);
         // The moves, swaps and switches of a company turned on or off, counted.
         const others = !runs.length ? [] : [['move', 'move'], ['swap', 'swap'], ['switch', 'product switch', 'product switches'], ['tool', 'tool change']]
           .map(([k, ...words]) => [parts.filter(p => p.kind === k).length, words]).filter(([n]) => n).map(([n, words]) => plural(n, ...words));
         const kind = runs.length ? [runText(runs, false), ...others].join(' + ') : parts.map(kindOf).join(' + ');
-        const glyph = glyphOf(lead);
+        const glyph = glyphOf(first);
         const person = id => `<span class="tr-asg-who">${esc(emp(id).name)}${awayTag(emp(id))}</span><span class="tr-asg-what">${action(id)}</span>
           <span class="tr-asg-own${delta(id) < 0 ? ' is-neg' : ''}">${many ? signed(delta(id)) : ''}</span>`;
         // Who only stops or starts working, told in the company's own rows.
@@ -1478,7 +1507,6 @@ const EmployeeAssignments = (() => {
           companies.add(emp(id).company);
           companies.add(final.get(id).company);
         }
-        const first = lead;
         const from = first.kind === 'switch' ? first.company : first.kind === 'run' ? first.enable || first.disable : emp(ids[0]).company;
         const product = first.kind === 'switch' ? first.to : co0(from).product;
         // Two people swap places; more go round, each to the next one's company.
@@ -1500,8 +1528,7 @@ const EmployeeAssignments = (() => {
          * to go to (several people each take the place of the one below). */
         const workforce = (company, id) => {
           const e = id && emp(id);
-          return workforceRow?.(company, id, e?.equipped ? toolPic(e.equipped) : '')
-            || `<div class="trq-workplace">${place(company)}</div>${e ? `<div class="trq-worker">${employeeLink(e)}${awayTag(e)}</div>` : ''}`;
+          return workforceRow(company, id, e?.equipped ? toolPic(e.equipped) : '');
         };
         const way = (sign, text) => `<div class="trq-direction">${sign} ${text}</div>`;
         const transfer = p => {
@@ -1554,7 +1581,7 @@ const EmployeeAssignments = (() => {
           html, detail };
       });
       const brief = planBrief(result, snapshot, { horizon: settings.horizon, cancelled, companyName, productName, tiers, range: runRange(getTeam()) }, view);
-      onResult(brief, { cards, switchTo, toolText, assigned: new Set(final.keys()), toolChanges: changed.filter(a => a.tool !== (emp(a.employee).equipped?.id || null)).length });
+      onResult(since ? { ...brief, since } : brief, { cards, switchTo, toolText, assigned: new Set(final.keys()), toolChanges: changed.filter(a => a.tool !== (emp(a.employee).equipped?.id || null)).length });
 
       const onCards = new Set([...changedIds, ...items.flatMap(c => c.people), ...[...held.values()].map(x => x.employee)]);
       const coworkers = proposed.employees.filter(r => !onCards.has(r.id)).map(r => ({ r, b: row(baseline, r.id) }))
@@ -1619,15 +1646,14 @@ const EmployeeAssignments = (() => {
         </section>
         ${result.excluded.length ? `<section class="tr-plan-excluded"><h4>Not planned</h4><p class="tr-muted">These companies keep their employees and tools exactly as they are. Their profit is not in the totals above.</p><ul>${result.excluded.map(x => `<li><strong>${place(x.company)}</strong>: ${esc(x.reason.replace(/^Not planned: /, ''))}</li>`).join('')}</ul></section>` : ''}
         ${result.warnings.length ? `<ul class="tr-warn">${result.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
-        <p class="tr-muted tr-asg-foot">${runs ? `Best arrangement found by a longer search, which tried ${plural(runs, 'other way', 'other ways')} to arrange your companies.` : found ? `What is left of the arrangement ${by} found on ${esc(day(found))}, worked out again for your employees and prices as they are now.` : `${result.partial ? 'Partial search' : 'Best arrangement found'} after ${search.candidates.toLocaleString()} comparisons in ${plural(search.rounds, 'round')} (${search.projections.toLocaleString()} of at most ${search.maxProjections.toLocaleString()} roster projections)${also ? ` and ${plural(also, 'other way', 'other ways')} to arrange your companies` : ''}${search.limited ? '. The search hit its limit, so a better arrangement may exist' : ''}.`}</p>`;
+        <p class="tr-muted tr-asg-foot">${runs ? `Best arrangement found by a longer search, which tried ${plural(runs, 'other way', 'other ways')} to arrange your companies.` : found ? `What is left of the arrangement ${by} found on ${esc(dayText(found))}, worked out again for your employees and prices as they are now.` : `${result.partial ? 'Partial search' : 'Best arrangement found'} after ${num(search.candidates)} comparisons in ${plural(search.rounds, 'round')} (${num(search.projections)} of at most ${num(search.maxProjections)} roster projections)${also ? ` and ${plural(also, 'other way', 'other ways')} to arrange your companies` : ''}${search.limited ? '. The search hit its limit, so a better arrangement may exist' : ''}.`}</p>`;
 
       // Tool cards learn who gets each tool, or why it stays unused.
       const holders = new Map(result.arrangement.filter(a => a.tool).map(a => [a.tool, emp(a.employee).name]));
-      const unusedWhy = () => ({ text: 'No gain found' });
       // A card that had focus keeps it through the redraw.
       const shelfEl = $('[data-plan-shelf]'), had = shelfEl.contains(document.activeElement) ? document.activeElement : null;
       const again = had && (had.dataset.spare ? `[data-spare="${CSS.escape(had.dataset.spare)}"]` : had.dataset.equippedEdit ? `[data-equipped-edit="${CSS.escape(had.dataset.equippedEdit)}"]` : null);
-      shelfEl.innerHTML = shelf(getTeam(), { holders, unusedWhy });
+      shelfEl.innerHTML = shelf(getTeam(), holders);
       if (again) shelfEl.querySelector(again)?.focus({ preventScroll: true });
       $('[data-plan-tools-sum]').innerHTML = toolSummary(getTeam(), holders);
     }
@@ -1648,7 +1674,7 @@ const EmployeeAssignments = (() => {
       p.setAttribute('cx', x(d)); p.setAttribute('cy', y(plan[d])); n.setAttribute('cx', x(d)); n.setAttribute('cy', y(now[d]));
       const notes = events.filter(e => e.day > d - 1 && e.day <= d).map(e => `<div class="tr-muted">${esc(e.text)}</div>`).join('');
       tip.innerHTML = `<b>${d ? `Day ${d}` : 'Now'}</b><div>Proposed <b>${num(plan[d], 1)}</b></div><div class="tr-muted">Keep as is <b>${num(now[d], 1)}</b></div>
-        <div class="${plan[d] - now[d] < 0 ? 'tr-asg-neg' : 'tr-asg-pos'}">Gain <b>${signed(plan[d] - now[d], 1)}</b></div>${notes}`;
+        <div class="${plan[d] - now[d] < 0 ? 'tr-neg' : 'tr-pos'}">Gain <b>${signed(plan[d] - now[d], 1)}</b></div>${notes}`;
       tip.hidden = false;
       const px = x(d) / W * r.width;
       tip.style.left = `${px > r.width * 0.6 ? px - tip.offsetWidth - 12 : px + 12}px`;
@@ -1662,22 +1688,23 @@ const EmployeeAssignments = (() => {
       else { status(''); renderResult({ valid: false, errors: [message] }); }
     }
 
-    // auto: started by the page after a load, so a field error doesn't open the editor.
+    // auto: started by the page, which may have a plan kept for this team.
     function run({ auto = false } = {}) {
       const team = getTeam();
       if (!team || !getMarket()?.ppValue) return;
-      const errors = fieldErrors(settings, equippedIds(team));
-      if (errors.length) {
-        status(`<span class="tr-warn">Fix ${plural(errors.length, 'tool')} marked below${auto ? ', then compare' : ' before comparing'}.</span>`);
-        if (auto) return;
-        const [first] = errors[0];
-        openEquipped(first.replace(/^plan-equipped-/, ''), errors.filter(([id]) => id === first));
-        return;
-      }
       const prepared = snapshotOf(team, getMarket(), settings);
       if (prepared.errors.length) { status(''); renderResult({ valid: false, errors: prepared.errors }); return; }
       runId++; stop(); best = shown = null;
       const id = runId, snapshot = prepared.snapshot;
+      const had = auto ? keptValues()?.get('plan', KP.settingOf(settings)) : null;
+      if (had) {
+        shown = { ...had, snapshot };
+        best = { result: shown.result, snapshot };
+        setRunning(false);
+        settled(`Nothing changed since ${esc(time(had.at))}, so this is the plan worked out then.`);
+        renderResult(shown.result, snapshot, { ...shown.view, since: had.at });
+        return;
+      }
       const started = Date.now();
       $('[data-plan-result]').classList.add('is-stale'); $('[data-plan-hero]').classList.add('is-stale');
       busy(`Comparing employee placements and tools ${over(snapshot.days)}…`);
@@ -1702,7 +1729,7 @@ const EmployeeAssignments = (() => {
         if (data.type === 'progress') {
           best = { result: data.result, snapshot };
           const seconds = Math.round((Date.now() - started) / 1000);
-          busy(`Searching… round ${data.result.search.rounds}, ${data.result.search.candidates.toLocaleString()} comparisons${seconds ? `, ${seconds} s` : ''}. Best so far ${signed(data.result.gain)} ${over(snapshot.days)}.`);
+          busy(`Searching… round ${data.result.search.rounds}, ${num(data.result.search.candidates)} comparisons${seconds ? `, ${seconds} s` : ''}. Best so far ${signed(data.result.gain)} ${over(snapshot.days)}.`);
           return;
         }
         stop();
@@ -1721,7 +1748,7 @@ const EmployeeAssignments = (() => {
       best = { result: quick, snapshot };
       const by = kept => kept.asked ? 'your longer search' : 'an earlier search';
       const { plan, gained, kept, runs, next, stopped } = await KP.carryOn({ quick, snapshot, items: toolItems(team, settings), shelf: shelved, setting: KP.settingOf(settings),
-        whole: !team.companies.some(x => x.rosterMissing),
+        whole: isWhole(team),
         onStage: (stage, kept) => busy(stage === 'kept' ? `Checking what is left of the better plan ${by(kept)} found…` : `Trying other ways to arrange your companies, for up to ${KP.AUTO_MS / 1000} seconds…`),
         async search({ plan, wanted = null, ms = 0 }) {
           const search = longer = searchLonger({ plan, snapshot, wanted, ms, workerFactory: take, ...(wanted ? { workers: 1 } : {}) });
@@ -1734,13 +1761,26 @@ const EmployeeAssignments = (() => {
           return found;
         } });
       if (runId !== id) return;
+      if (plan.valid && beforeResult) {
+        await beforeResult(planBrief(plan, snapshot));
+        if (runId !== id) return;
+      }
       const stopFocused = document.activeElement === $('[data-plan-cancel]');
-      if (plan.valid) shown = { result: plan, snapshot, next, runs, kept: !!kept || plan !== quick };
+      const view = kept ? { found: kept.at, by: by(kept) } : { also: runs, search: quick.search };
+      if (plan.valid) shown = { result: plan, snapshot, next, runs, kept: !!kept || plan !== quick, view };
+      if (!stopped) keepShown();
       setRunning(false);
       if (stopFocused) $('[data-plan-run]').focus({ preventScroll: true });
       settled(stopped ? 'Search stopped early. This is the best arrangement it found.'
-        : kept ? `Search finished. This is what is left of the plan ${by(kept)} found on ${esc(day(kept.at))}. It earns <b class="tr-asg-pos">${signed(gained)}</b> more ${over(snapshot.days)} than a new quick search finds.` : 'Search finished.');
-      renderResult(plan, snapshot, kept ? { found: kept.at, by: by(kept) } : { also: runs, search: quick.search });
+        : kept ? `Search finished. This is what is left of the plan ${by(kept)} found on ${esc(dayText(kept.at))}. It earns <b class="tr-pos">${signed(gained)}</b> more ${over(snapshot.days)} than a new quick search finds.` : 'Search finished.');
+      renderResult(plan, snapshot, view);
+    }
+
+    // The plan on screen, for the next load of the same team.
+    function keepShown() {
+      if (!shown) return;
+      const { snapshot, ...rest } = shown;
+      keptValues()?.set('plan', KP.settingOf(settings), { ...rest, at: Date.now() });
     }
 
     // Goes on from the plan on screen, which stays there meanwhile: the page
@@ -1752,7 +1792,7 @@ const EmployeeAssignments = (() => {
       // The seconds and the bar move without the status being read out again.
       const past = () => Math.min(1, (performance.now() - started) / LONGER_MS);
       const left = () => `${Math.ceil((1 - past()) * LONGER_MS / 1000)} s left`;
-      const tell = () => status(`<div class="tr-refine"><span>Searching longer<span aria-hidden="true">, <span data-plan-left>${left()}</span></span>. ${gained ? `<b class="tr-asg-pos">${signed(gained)}</b> more so far ${over(snapshot.days)}.` : 'Nothing better yet.'}</span>${timedBar(past())}</div>`);
+      const tell = () => status(`<div class="tr-refine"><span>Searching longer<span aria-hidden="true">, <span data-plan-left>${left()}</span></span>. ${gained ? `<b class="tr-pos">${signed(gained)}</b> more so far ${over(snapshot.days)}.` : 'Nothing better yet.'}</span>${timedBar(past())}</div>`);
       const tick = () => { $('[data-plan-left]').textContent = left(); $('.tr-refine-bar.is-timed > i').style.width = `${100 * past()}%`; };
       const search = longer = searchLonger({ plan: from.result, snapshot, first: from.next, workerFactory: take,
         onBetter(plan, runs, more) { if (runId !== id) return; gained = more; tell(); } });
@@ -1767,17 +1807,21 @@ const EmployeeAssignments = (() => {
       if (runId !== id) return;
       const stopFocused = document.activeElement === $('[data-plan-cancel]');
       stop();
-      if (found) shown = { result: found.plan, snapshot, next: found.next, runs: from.runs + found.runs, kept: from.kept || found.plan !== from.result };
+      if (found) shown = { result: found.plan, snapshot, next: found.next, runs: from.runs + found.runs, kept: from.kept || found.plan !== from.result,
+        view: found.plan === from.result ? from.view : { runs: from.runs + found.runs } };
+      if (found) keepShown();
       setRunning(false);
       if (stopFocused) $('[data-plan-longer]').focus({ preventScroll: true });
       if (failure) { console.warn('[planner] longer search failed', failure); status('<span class="tr-warn">The longer search could not run. The plan below is unchanged. Reload the page and try again.</span>'); return; }
       const time = `${Math.max(1, Math.round(found.seconds))} s`;
       const setting = KP.settingOf(settings), items = toolItems(getTeam(), settings);
-      shelved.look(setting, { at: Date.now(), ...KP.signOf(snapshot, items), next: found.next, kept: found.plan !== from.result || !!from.kept });
+      // Nothing is kept with employees missing: a plan without them would take a better one's place.
+      const whole = isWhole(getTeam());
+      if (whole) shelved.look(setting, { at: Date.now(), ...KP.signOf(snapshot, items), next: found.next, kept: found.plan !== from.result || !!from.kept });
       if (found.plan === from.result) { settled(`Looked for ${time}, found nothing better.`); return; }
-      shelved.set(setting, { ...KP.of(found.plan, snapshot, items), asked: true });
-      settled(`Looked for ${time}: the plan below earns <b class="tr-asg-pos">${signed(gained)}</b> more ${over(snapshot.days)}.`);
-      renderResult(found.plan, snapshot, { runs: shown.runs });
+      if (whole) shelved.set(setting, { ...KP.of(found.plan, snapshot, items), asked: true });
+      settled(`Looked for ${time}: the plan below earns <b class="tr-pos">${signed(gained)}</b> more ${over(snapshot.days)}.`);
+      renderResult(found.plan, snapshot, shown.view);
     }
 
     function cancel() {
@@ -1797,7 +1841,7 @@ const EmployeeAssignments = (() => {
       const b = ev.target.closest('button'); if (!b || b.disabled) return;
       if (b.dataset.spare) openSpare(b.dataset.spare);
       else if (b.dataset.sparesRestore !== undefined) { settings.gone = []; save(); redrawShelf(null); stale(); }
-      else if (b.dataset.equippedEdit) openEquipped(b.dataset.equippedEdit, fieldErrors({ equippedHours: settings.equippedHours }, [b.dataset.equippedEdit]));
+      else if (b.dataset.equippedEdit) openEquipped(b.dataset.equippedEdit);
       else if (b.dataset.planRuns) setRuns(b.dataset.planRuns);
       else if (b.dataset.planHorizon) {
         if (settings.horizon === b.dataset.planHorizon) return;
@@ -1820,10 +1864,8 @@ const EmployeeAssignments = (() => {
       refresh,
       run,
       cardSettings: () => JSON.parse(JSON.stringify(settings)),
-      // Opened from the roster: focus the planner's Compare button.
-      reveal() {
-        root.querySelector('[data-plan-run]')?.focus({ preventScroll: true });
-      },
+      // The same for a team not refreshed with yet.
+      settingsFor: team => JSON.parse(JSON.stringify(settingsAfter(account === accountOf(team) ? settings : savedSettings(accountOf(team)), team))),
     };
   }
   /* Searches longer for a better plan than `plan` (recommend's result for
@@ -1831,8 +1873,8 @@ const EmployeeAssignments = (() => {
    * `ms` or until stop(), from run `first` (EmployeePlanner.searchLonger). The
    * time counts from when a worker has the model, for at most twice `ms` in
    * all; runs still being made at its end are dropped. `wanted`: a kept plan to take up instead
-   * if it is better, however long that takes. `onBetter(plan, runs)` hears each
-   * better plan. `done` resolves to { plan, runs, next, seconds, took, gained, stopped },
+   * if it is better, however long that takes. `onBetter(plan, runs, gained)`
+   * hears each better plan. `done` resolves to { plan, runs, next, seconds, took, gained, stopped },
    * `plan` as given when nothing better was found, `stopped` whether stop()
    * ended it, and rejects when no worker could search. */
   const LONGER_MS = 15000;
@@ -1899,18 +1941,20 @@ const EmployeeAssignments = (() => {
   // same snapshot. A batch is split by employee, and each idle worker takes
   // the most urgent employee left, preferring ones it has priced before
   // (its caches hold them). Revision changes discard every quote, including
-  // replies already queued by a terminated worker. Settled batches are kept
-  // for reuse, least recently asked for first, up to this many; pending ones
-  // stay until answered or cancelled.
-  // The keep step runs on the same workers, a company per job (`kind:
-  // 'keep'`, subject `keep:<company>`). Its first pass builds tables the
-  // worker keeps for the company's later passes, so a company's jobs go
-  // back to the worker that ran it before, and only the first
-  // `keepWorkers` workers take them.
+  // replies already queued by a terminated worker; idle workers go on with
+  // the new workforce. Settled batches are kept for reuse, least recently
+  // asked for first, up to this many; pending ones stay until answered or
+  // cancelled.
+  // The keep step runs on the same workers, a person per job (`kind:
+  // 'keep'`, subject `keep:<employee>`). Its first pass builds tables the
+  // worker keeps for their later passes, so a person's jobs go back to the
+  // worker that ran them before. Some of those tables outlast the
+  // workforce, for companies a change leaves alone, so on the new one each
+  // worker starts with the people it had. It takes another's before standing
+  // idle: a change can make every table worthless.
   const SETTLED_KEPT = 200;
   const cardWorkers = () => Math.max(1, Math.min(4, (globalThis.navigator?.hardwareConcurrency || 2) - 1));
-  const KEEP_WORKERS = 4;
-  function createCardPricer({ workerFactory, onUpdate = () => {}, workers: size = cardWorkers(), keepWorkers = KEEP_WORKERS }) {
+  function createCardPricer({ workerFactory, onUpdate = () => {}, workers: size = cardWorkers() }) {
     let pool = [], queue = [], revision = null, generation = 0, serial = 0, order = 0, failure = null;
     const batches = new Map();
     function prune() {
@@ -1921,7 +1965,11 @@ const EmployeeAssignments = (() => {
         if (b.status !== 'pending') { batches.delete(key); settled--; }
       }
     }
-    const stopAll = () => { for (const w of pool) w.worker.terminate(); pool = []; queue = []; };
+    // Ends the workers `keeps` doesn't hold for, and drops the queue.
+    const stopAll = (keeps = () => false) => {
+      for (const w of pool) if (!keeps(w)) w.worker.terminate();
+      pool = pool.filter(keeps); queue = [];
+    };
     const fail = reason => {
       stopAll();
       failure = reason;
@@ -1932,53 +1980,67 @@ const EmployeeAssignments = (() => {
       const [only] = batch.groups;
       Object.assign(batch, batch.jobs.length === 1 && only.valid === false
         ? { status: 'fallback', reason: only.reason || 'Projection could not finish.' }
-        : { status: 'done', result: { valid: true, groups: batch.groups } });
+        : { status: 'done', result: { groups: batch.groups } });
       batch.jobs = null;
       prune();
       onUpdate();
     }
-    // The worker that has run a subject, if any.
+    // The worker that has run a subject on this workforce, if any.
     const holder = subjectId => pool.find(slot => slot.seen.has(subjectId));
     function pump() {
-      for (const [n, slot] of pool.entries()) {
+      for (const slot of pool) {
         if (slot.task || !queue.length) continue;
-        const takes = t => t.job.kind !== 'keep' || n < keepWorkers && (holder(t.job.subjectId) ?? slot) === slot;
-        const fresh = t => slot.seen.has(t.job.subjectId) ? 0 : 1;
+        const takes = t => t.job.kind !== 'keep' || (holder(t.job.subjectId) ?? slot) === slot;
+        const fresh = ({ job: { subjectId } }) => slot.seen.has(subjectId) ? 0 : slot.had.has(subjectId) ? 1 : pool.some(w => w.had.has(subjectId)) ? 3 : 2;
         const before = (x, y) => x.batch.priority - y.batch.priority || fresh(x) - fresh(y) || x.order - y.order;
         let at = -1;
         for (let i = 0; i < queue.length; i++) if (takes(queue[i]) && (at < 0 || before(queue[i], queue[at]) < 0)) at = i;
         if (at < 0) continue;
         const [task] = queue.splice(at, 1);
         slot.task = task; slot.seen.add(task.job.subjectId);
+        if (task.job.kind === 'keep') { for (const w of pool) w.had.delete(task.job.subjectId); slot.had.add(task.job.subjectId); }
         try { slot.worker.postMessage({ kind: task.job.kind === 'keep' ? 'keep' : 'cards', generation, id: task.batch.id, index: task.index, job: task.job }); }
         catch { slot.task = null; task.batch.groups[task.index] = { valid: false, reason: 'The worker could not receive this batch.' }; if (!--task.batch.left) settle(task.batch); }
       }
     }
-    function spawn(gen, workforce) {
-      const slot = { worker: workerFactory(), task: null, seen: new Set() };
+    // `seen`: the subjects run on this workforce; `had`: the people it ran
+    // last, on any. `fit`: whether it can go on with another workforce, as
+    // its last answer had it; one that never answered may not have loaded.
+    function spawn(gen, workforce, slot = { worker: workerFactory(), task: null, had: new Set(), fit: false }) {
+      slot.seen = new Set();
       slot.worker.onmessage = ({ data }) => {
         if (gen !== generation || data.generation !== gen) return;
         const task = slot.task;
         slot.task = null;
+        slot.fit = !data.spent;
         if (task && task.batch.id === data.id && task.index === data.index && task.batch.status === 'pending' && !task.batch.cancelled) {
           task.batch.groups[task.index] = data.result;
           if (!--task.batch.left) settle(task.batch);
         }
         pump();
       };
-      slot.worker.onerror = () => { if (gen === generation) fail('The valuation worker failed.'); };
-      slot.worker.onmessageerror = () => { if (gen === generation) fail('The valuation worker returned an unreadable batch.'); };
+      const lost = reason => { slot.fit = false; if (gen === generation) fail(reason); };
+      slot.worker.onerror = () => lost('The valuation worker failed.');
+      slot.worker.onmessageerror = () => lost('The valuation worker returned an unreadable batch.');
       slot.worker.postMessage({ kind: 'cards:begin', generation: gen, ...workforce });
       return slot;
     }
     // `today`: the workforce as it is now, for jobs that ask for it (`today`),
     // when `snapshot` has it as a plan leaves it.
+    // A worker that is idle and well goes on with it, or, without a snapshot,
+    // waits for the next one: it is loaded, and holds tables. One at work
+    // can't be interrupted, so it ends.
     function reset(key, snapshot, today = null) {
       if (revision === key) return;
-      revision = key; generation++; stopAll(); batches.clear(); failure = null;
+      revision = key; generation++; stopAll(w => !w.task && w.fit); batches.clear(); failure = null;
       if (!snapshot) { failure = 'No verified workforce is loaded.'; return; }
-      try { for (let i = 0; i < size; i++) pool.push(spawn(generation, { snapshot, ...(today ? { today } : {}) })); }
-      catch { if (!pool.length) failure = 'A valuation worker is unavailable in this browser.'; }
+      const idle = pool;
+      pool = [];
+      try { for (let i = 0; i < size; i++) pool.push(spawn(generation, { snapshot, ...(today ? { today } : {}) }, idle[i])); }
+      catch {
+        for (const w of idle) if (!pool.includes(w)) w.worker.terminate();
+        if (!pool.length) failure = 'A valuation worker is unavailable in this browser.';
+      }
     }
     // Move a queued batch: up when a prefetched hand comes on screen, back when superseded.
     function reprioritize(key, priority) {
@@ -2016,6 +2078,6 @@ const EmployeeAssignments = (() => {
     return { reset, request, reprioritize, cancel, get generation() { return generation; },
       dispose() { generation++; stopAll(); batches.clear(); } };
   }
-  return { mount, busyBar, timedBar, plannerWorker, plannerWorkers: cardWorkers, searchLonger, sanitize, savedSettings, fieldErrors, snapshotOf, turnedOn, runRange, picksRunning, teamAfter, selfWorkIn, savedSpecializations, dailyTrainings, careerDays, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planCards, planView, planBrief, toolTiers, toolItems, toolNames, toolLabel };
+  return { mount, busyBar, timedBar, plannerWorker, judgeScripts, plannerWorkers: cardWorkers, searchLonger, sanitize, savedSettings, loadedSettings, correctionsLeft, isWhole, snapshotOf, snapshotSteps, inSteps, nextTask, turnedOn, runRange, picksRunning, teamAfter, selfWorkIn, selfWorkPrice, savedSpecializations, dailyTrainings, careerDays, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planCards, planView, planBrief, toolTiers, toolItems, toolNames, toolLabel };
 })();
 if (typeof module !== 'undefined') module.exports = EmployeeAssignments;

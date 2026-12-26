@@ -5,7 +5,23 @@
 # version Cargo.lock pins, and wasm-opt (binaryen) the version below: CI
 # builds the deployed .wasm with the same pins, and another version gives
 # other bytes. js/wasm/ isn't in git; the deploy stamps its cache tag.
+#
+#   wasm/build.sh                    the build the site ships
+#   wasm/build.sh --checked <folder> one that works out in full whatever the
+#                                    rules skip or keep, and stops where a
+#                                    figure differs: slow, for checking a
+#                                    change to the rules, and written to
+#                                    <folder>, never to js/wasm/
 set -euo pipefail
+out=$(realpath "$(dirname "$0")/../js")/wasm
+features=()
+if [ "${1:-}" = --checked ]; then
+  checked=$(realpath -m "${2:?build.sh --checked needs a folder to write to}")
+  [ "$checked" != "$out" ] || { echo "A checked build can't go to js/wasm/, which the site ships." >&2; exit 1; }
+  out=$checked features=(--features checked)
+elif [ $# -gt 0 ]; then
+  echo "Usage: wasm/build.sh [--checked <folder>]" >&2; exit 1
+fi
 cd "$(dirname "$0")"
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 
@@ -34,15 +50,15 @@ cargo fmt --check >/dev/null || { echo "Not formatted: run cargo fmt in wasm/ fi
 cargo fetch --locked --quiet
 remap=()
 for d in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/; do remap+=("--remap-path-prefix=$d="); done
-RUSTFLAGS="${remap[*]}" cargo build --release --locked --target wasm32-unknown-unknown
+RUSTFLAGS="${remap[*]}" cargo build --release --locked --target wasm32-unknown-unknown ${features[@]+"${features[@]}"}
 wasm=${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/employee_model.wasm
-wasm-bindgen --target no-modules --no-typescript --remove-name-section --remove-producers-section --out-dir ../js/wasm "$wasm"
+wasm-bindgen --target no-modules --no-typescript --remove-name-section --remove-producers-section --out-dir "$out" "$wasm"
 
 # The features rustc enables by default for wasm32-unknown-unknown.
-f=../js/wasm/employee_model_bg.wasm
+f=$out/employee_model_bg.wasm
 wasm-opt -O3 --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int \
   --enable-sign-ext --enable-reference-types --enable-multivalue "$f" -o "$f"
 
-for f in ../js/wasm/employee_model.js ../js/wasm/employee_model_bg.wasm; do
-  printf '%-36s %7d B, %6d B gzip\n' "${f#../}" "$(wc -c < "$f")" "$(gzip -9n < "$f" | wc -c)"
+for f in employee_model.js employee_model_bg.wasm; do
+  printf '%-36s %7d B, %6d B gzip\n' "$f" "$(wc -c < "$out/$f")" "$(gzip -9n < "$out/$f" | wc -c)"
 done

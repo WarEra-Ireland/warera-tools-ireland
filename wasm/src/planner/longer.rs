@@ -18,7 +18,7 @@ use super::{
     Priced, ProductMoney, Report, Retool, Search, Step, StepShare, SwapTools, SwitchGain, churn,
     sort_list,
 };
-use crate::check::{ArrangementEntry, Assignment, validate};
+use crate::check::{ArrangementEntry, Assignment, placements, validate};
 use crate::fresh::Mulberry32;
 use crate::project::intern;
 use crate::snapshot::Snapshot;
@@ -161,17 +161,10 @@ impl Search {
             self.env.company_at[slot] = company;
             self.switched.push(CompanySwitch { slot, product });
         }
-        let entries = ArrangementEntry::read(snapshot, &plan.arrangement);
-        if !validate(&self.env, &entries).is_empty() {
+        if !validate(&self.env, &ArrangementEntry::read(snapshot, &plan.arrangement)).is_empty() {
             return false;
         }
-        for x in &entries {
-            let place = (self.env.plan.companies.iter()).position(|c| c.record.id == x.company);
-            if let (Some(e), Some(place)) = (x.employee, place) {
-                let slot = self.env.plan.companies[place].slot;
-                self.assignment[e] = Placement { company: Some(slot), tool: x.tool_at };
-            }
-        }
+        self.assignment = placements(snapshot, &plan.arrangement);
         self.holder.fill(None);
         for (e, placement) in self.assignment.iter().enumerate() {
             if let Some(t) = placement.tool {
@@ -391,16 +384,15 @@ impl Search {
         if self.env.planned.iter().any(|&s| self.env.running.is_some() && !self.env.runs(s)) {
             kinds.push(Forced::Run);
         }
-        let kind = pick(random, &kinds)?;
-        if let Forced::Run = kind {
-            let c = self.force_run(random)?;
-            self.accept(c);
-            return Some(());
-        }
-        let mut c = match kind {
+        let mut c = match pick(random, &kinds)? {
             Forced::Back => self.force_back(random)?,
             Forced::Swap => self.force_swap(random)?,
-            Forced::Switch | Forced::Run => self.force_switch(random)?,
+            Forced::Switch => self.force_switch(random)?,
+            Forced::Run => {
+                let c = self.force_run(random)?;
+                self.accept(c);
+                return Some(());
+            }
         };
         let gain = self.score(&c.changes, &c.key, c.retool, /* bound */ false).gain?;
         self.price(&mut c, gain);

@@ -29,7 +29,6 @@ invocation_logs = true
 #                                              #   procedures (work.getStats*)
 #                                              #   refuse other keys, and the
 #                                              #   pool routes them accordingly.
-#   wrangler secret put DISCORD_WEBHOOK_URL    # optional: Discord webhook
 #   wrangler secret put POOL_TOKEN_KEY         # needed for lent tokens: 32 random
 #                                              #   bytes, base64 (openssl rand
 #                                              #   -base64 32). Encrypts the tokens

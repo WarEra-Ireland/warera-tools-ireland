@@ -8,27 +8,31 @@
  *  and what they have equipped, with the food they eat and the pill they
  *  take: the game's API says neither, so both start from what the game's
  *  page shows (the food they hold most of, a pill when one is running
- *  now) and are the player's to set here, kept with the extension. A pick opens to what it wears and uses, with
- *  what the player has on already told apart from what is to be bought.
+ *  now) and are the player's to set here, kept with the extension. A pick
+ *  opens to what it wears and uses, with what the player has on already
+ *  told apart from what is to be bought. It can be saved, and tracked as a
+ *  shopping list (FightingList) for a number of days of fighting: what is
+ *  still to buy, from the inventory the game loaded and the player's own
+ *  purchases.
  *
  *  The game's page has no employee model, and the builds' income rests on
  *  it, so this view only fetches, as the site's tool does (FightingInputs,
  *  through the tools' server, for the player the game says is playing),
  *  and the model worker values and searches (ModelWorker.fighting). The
- *  search keeps the player's skills as they are and runs a quarter of a
- *  minute on one seed: the full tool searches longer and can move skill
- *  points. Nothing is fetched or searched until the view is shown. While a
- *  newer search runs, the last whole one stays on screen.
+ *  search keeps the player's skills as they are and runs two seconds on
+ *  one seed: the full tool searches longer and can move skill points.
+ *  Nothing is searched until the view is shown, and nothing fetched but the
+ *  player's purchases, read after one they make while a list is kept. While
+ *  a newer search runs, the last whole one stays on screen.
  */
 const FightingView = (() => {
   // A search older than this is run again when the view is shown.
   const STALE_MS = 15 * 60 * 1000;
   // How long the worker searches.
-  const SEARCH_MS = 15000;
+  const SEARCH_MS = 2000;
   // What is being done, in the order it is done: FightingInputs' steps 2 to 4 are the middle three.
-  const STAGES = ['start', 'profile', 'companies', 'market', 'value', 'search'];
-  const STAGE_TEXT = { start: 'Starting the model', profile: 'Reading your profile', companies: 'Reading your companies', market: 'Reading the market',
-                       value: 'Valuing your build', search: 'Searching builds' };
+  const STAGES = [['start', 'Starting the model'], ['profile', 'Reading your profile'], ['companies', 'Reading your companies'],
+                  ['market', 'Reading the market'], ['value', 'Valuing your build'], ['search', 'Searching builds']];
   const SLOT = { weapon: 'Weapon', helmet: 'Helmet', chest: 'Chest', gloves: 'Gloves', pants: 'Pants', boots: 'Boots' };
   const PHASE = { buff: 'On the pill', debuff: 'After the pill' };
   // Each pick's rule, in a few words: what the search held it to.
@@ -39,16 +43,6 @@ const FightingView = (() => {
     full: s => `Most damage losing up to ${coins(s.lossAllowance, 0)} a day`,
   };
   const CSS = `
-    .fv-bar { display: flex; align-items: center; gap: 8px; min-height: 22px; padding: 0 4px; font-size: .75rem; color: var(--muted); }
-    .fv-bar button { margin-left: auto; padding: 0 8px; }
-    .fv-steps { display: flex; gap: 3px; padding: 0 4px; }
-    .fv-steps i { flex: 1; height: 6px; border-radius: 99px; background: rgb(0 0 0 / .5); overflow: hidden; }
-    .fv-steps i.done { background: ${GameLook.bar('green')}; }
-    .fv-steps i.on b { display: block; width: 45%; height: 100%; border-radius: 99px; background: ${GameLook.bar('green')}; animation: fv-slide 1s ease-in-out infinite alternate; }
-    @keyframes fv-slide { from { transform: translateX(0); } to { transform: translateX(122%); } }
-    @media (prefers-reduced-motion: reduce) { .fv-steps i.on b { animation: none; width: 100%; opacity: .5; } }
-    .fv-figure { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; color: var(--muted); }
-    .fv-figure b { font-size: 1.5rem; line-height: 1.1; color: var(--text); font-variant-numeric: tabular-nums; ${GameLook.titleFont} ${GameLook.stroke} }
     .fv-choose { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 6px 8px; align-items: center; margin-top: 9px; }
     .fv-chips { display: flex; flex-wrap: wrap; gap: 4px; }
     .fv-chip { padding: 1px 7px; border: 1px solid var(--line); border-radius: 6px; background: none; font-size: .75rem; color: var(--muted); white-space: nowrap; }
@@ -81,12 +75,9 @@ const FightingView = (() => {
     .fv-dmg { text-align: right; white-space: nowrap; }
     .fv-track { grid-column: 1 / -1; position: relative; height: 8px; border-radius: 99px; background: rgb(0 0 0 / .5); }
     .fv-track b { display: block; height: 100%; border-radius: 99px; background: ${GameLook.bar('green')}; }
-    .fv-track.mine b { background: ${GameLook.bar('gray')}; }
     .fv-track u { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--text); box-shadow: 0 0 0 1px var(--edge); }
     .fv-sub { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; }
     .fv-why { grid-column: 1 / -1; font-size: .75rem; color: var(--muted); }
-    .pos { color: var(--go); }
-    .neg { color: var(--bad); }
     .fv-wear { margin: 0 0 8px; padding: 0; list-style: none; }
     .fv-wear li { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--line);
       font-variant-numeric: tabular-nums; }
@@ -96,26 +87,19 @@ const FightingView = (() => {
     .fv-item small { font-size: .75rem; color: var(--muted); text-shadow: none; }
     .fv-price { text-align: right; white-space: nowrap; }
     .fv-price small { font-size: .75rem; color: var(--muted); }
-    .fv-key { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: .75rem; color: var(--muted); }
-    .fv-key span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-    .fv-key u { display: inline-block; width: 2px; height: 10px; background: var(--text); }
-    .fv-full { display: block; padding-top: 6px; border-top: 1px solid var(--line); font-size: .75rem; color: var(--muted); }
-    .fv-full:hover { color: var(--text); }
+    .legend u { display: inline-block; width: 2px; height: 10px; background: var(--text); }
   `;
 
   const esc = escapeHtml;
-  const cap = (x) => x ? x[0].toUpperCase() + x.slice(1) : x;
-  const count = (x) => Math.round(x).toLocaleString('en');
   // An amount of money without a sign, and one that says whether it is gained or lost.
-  const coins = (x, dp = 2) => x == null ? '—' : `₿${Math.abs(x).toLocaleString('en', { minimumFractionDigits: dp, maximumFractionDigits: dp })}`;
-  const signed = (x, dp = 2) => x == null ? '—' : `${x < 0 ? '−' : '+'}${coins(x, Math.abs(x) >= 1000 ? 0 : dp)}`;
-  const clock = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const coins = (x, dp = 2) => x == null ? '—' : `₿${Figures.num(Math.abs(x), dp)}`;
+  const signed = (x) => x == null ? '—' : `${x < 0 ? '−' : '+'}${coins(x, Math.abs(x) >= 1000 ? 0 : 2)}`;
   const tag = (text, tone = '') => `<span class="tag${tone ? ` ${tone}` : ''}">${text}</span>`;
   const verb = (text, go) => `<b class="verb ${go ? 'go' : 'hold'}">${text}</b>`;
   // An item by the name the game's tiles go by: a weapon by its own, armour by its slot.
   const gearName = (slot, it) => `<span style="color:${rarityColour(it.rarity)}">${esc(cap(it.rarity || ''))} ${esc(slot === 'weapon' ? cap(it.code) : SLOT[slot])}</span>`;
   // Something used up: by the game's name for it where the tools know one.
-  const plainName = (code) => esc((typeof ITEMS !== 'undefined' && ITEMS[code]?.name) || cap(code.replace(/([a-z])([A-Z0-9])/g, '$1 $2').toLowerCase()));
+  const plainName = (code) => esc(ITEMS[code]?.name || cap(code.replace(/([a-z])([A-Z0-9])/g, '$1 $2').toLowerCase()));
   const usedName = (it) => `<span style="color:${rarityColour(it.rarity)}">${plainName(it.code)}</span>`;
 
   let el = null, visible = false, loadToken = 0, error = '';
@@ -142,7 +126,7 @@ const FightingView = (() => {
     const kept = Bridge.get(KEPT(username), null);
     if (kept && typeof kept === 'object') return { food: kept.food ?? null, pill: kept.pill ?? null, set: true };
     const items = Object.values(config?.items || {});
-    const held = ['inventory.getById', 'inventory.getMyInventory'].map(name => GameData.get(name)).find(inv => inv?.items)?.items.basics || {};
+    const held = Player.inventory()?.items.basics || {};
     const foods = items.filter(it => typeof it.flatStats?.healthRegenPercent === 'number' && held[it.code] > 0).sort((a, b) => held[b.code] - held[a.code]);
     const pills = items.filter(it => typeof it.flatStats?.buffDurationHours === 'number');
     const { buffEnd, debuffEnd } = Player.effects(), now = Date.now();
@@ -169,18 +153,16 @@ const FightingView = (() => {
   async function load() {
     const token = ++loadToken, began = performance.now(), mine = () => token === loadToken;
     const at = (stage, note = '') => { if (mine()) { busy = { stage, note }; render(); } };
-    const username = asked = Player.me().username;
+    const player = Player.me(), username = asked = player.username;
     error = '';
     coming = null;
     if (whole?.username !== username) whole = null;
     at('start');
     try {
-      // The worker starts while the player is looked up: it holds how many trades a product's price is read from.
-      const [tables, player] = await Promise.all([ModelWorker.tables(), resolveUsername(username)]);
-      if (!player) throw new Error(`No War Era player is called "${username}".`);
-      await checkAlliance(player);
-      const raw = await FightingInputs.load(player, { sample: tables.priceSample, tools: ToolHistory.read,
-        step: (n, state, info) => { if (state === 'active') at(STAGES[n - 1], ''); else if (info?.count) at(STAGES[n - 1], info.count); } });
+      // The worker holds how many trades a product's price is read from.
+      const tables = await ModelWorker.tables();
+      const raw = await FightingInputs.load(player, { sample: tables.priceSample, tools: ToolHistory.read, early: true,
+        step: (n, state, info) => { if (state === 'active') at(STAGES[n - 1][0], ''); else if (info?.count) at(STAGES[n - 1][0], info.count); } });
       if (!mine()) return;
       own = ownFor(username, raw.gameConfig.data);
       const readAt = Date.now(), readMs = performance.now() - began;
@@ -223,13 +205,15 @@ const FightingView = (() => {
       `<button type="button" class="fv-chip" data-${kind}="${esc(o.code)}" aria-pressed="${(chosen || '') === o.code}">${o.code ? plainName(o.code) : none}</button>`).join('')}</div>`;
     return `<section class="sec">
       <div class="sec-head"><h3>Your build</h3><span class="grow"></span>${tag('Your skills and equipped gear')}</div>
-      <div class="fv-figure"><b>${count(f.dailyDamage)}</b><span>damage a day</span></div>
+      <div class="figure"><b>${count(f.dailyDamage)}</b><span>damage a day</span></div>
       <div class="fv-choose"><span class="fv-slot">Food</span>${chips('food', options.foods, mine.food, 'None')}
         <span class="fv-slot">Pill</span>${chips('pill', options.pills, mine.pill, 'No pill')}</div>
-      ${own?.set ? '' : '<div class="fv-from">Food from your inventory, pill if one is running now. Tap to change.</div>'}
+      ${own.set ? '' : '<div class="fv-from">Food from your inventory, pill if one is running now. Tap to change.</div>'}
       <div class="tags">${!mine.priced ? tag('Some prices unavailable', 'warn') : mine.estimated ? tag('Similar roll pricing') : ''}
+        ${mine.unread.map(name => tag(`${name} prize not counted: it couldn't be read`, 'warn')).join('')}
         ${dailyFigures(f)}
         ${f.costPer1000Damage == null ? '' : tag(`${coins(f.costPer1000Damage)} per 1,000 damage`)}</div>
+      ${mine.leftOut.length ? `<p class="note warn">${esc(EmployeeSummaryCard.leftOutText(mine.leftOut))}</p>` : ''}
       ${mine.issues.map(text => `<p class="note warn">${esc(text)}</p>`).join('')}
     </section>`;
   }
@@ -242,7 +226,7 @@ const FightingView = (() => {
     const have = (same) => same ? verb('Worn', false) : verb('Buy', true);
     const use = (same) => same ? verb('Yours', false) : verb('Use', true);
     const rows = phases.flatMap(p => [
-      phases.length > 1 ? `<li class="head">${PHASE[p.phase] || esc(p.phase)}</li>` : '',
+      phases.length > 1 ? `<li class="head">${PHASE[p.phase]}</li>` : '',
       ...p.gear.map(g => !g.item ? `<li><span class="fv-slot">${SLOT[g.slot]}</span><span class="fv-item"><small>nothing</small></span><span></span><span></span></li>`
         : `<li><span class="fv-slot">${SLOT[g.slot]}</span><span class="fv-item">${gearName(g.slot, g.item)} <small>${Object.values(g.item.stats).join(' / ')}</small></span>
             <span class="fv-price">${g.item.price == null ? '<small>no price</small>' : coins(g.item.price, g.item.price >= 1000 ? 0 : 2)}</span>${have(g.same)}</li>`),
@@ -276,10 +260,10 @@ const FightingView = (() => {
     }).join('');
     return `<section class="sec">
       <div class="sec-head"><h3>Builds to fight with</h3><span class="grow"></span>${brief.searched ? tag(`${count(brief.searched.builds)} tried`) : ''}</div>
-      <div class="fv-key"><span>Damage a day</span><span><u></u>yours</span></div>
+      <div class="legend"><span>Damage a day</span><span><u></u>yours</span></div>
       <div class="fv-picks">${rows || `<p class="note">${busy ? 'Searching…' : 'No builds found.'}</p>`}</div>
       ${brief.infeasible.map(text => `<p class="note warn">${esc(text)}</p>`).join('')}
-      <a class="fv-full" href="${Dock.site}${href()}" target="_blank" rel="noopener">Your skills are kept as they are. Search longer, move skill points, edit a build ↗</a>
+      <a class="more" href="${Dock.site}${href()}" target="_blank" rel="noopener">Your skills are kept as they are. Search longer, move skill points, edit a build ↗</a>
     </section>`;
   }
 
@@ -292,16 +276,13 @@ const FightingView = (() => {
       <button class="key" type="submit">Save &amp; track</button><button type="button" class="key" data-save="${esc(role)}">Save build only</button></form>`;
   }
 
-  const inventories = ['inventory.getById', 'inventory.getMyInventory'];
   function withStock(plan) {
     if (!plan) return null;
-    const source = inventories.filter(name => GameData.get(name)?.items)
-      .sort((a,b) => GameData.at(b) - GameData.at(a))[0];
-    return source ? FightingList.stock(plan, GameData.get(source).items, GameData.at(source), Player.equipped()) : plan;
+    const held = Player.inventory();
+    return held ? FightingList.stock(plan, held.items, held.at, Player.equipped()) : plan;
   }
 
   // Keep the original gear and supplies independently of purchase progress.
-  // Older lists already recorded the phases for each roll.
   const buildKey = () => 'fighting-saved:' + Player.me()._id;
   function saveBuild(plan) {
     const rows = plan.rows.map(({ code, role, slot, rarity, stats, phases }) =>
@@ -311,22 +292,16 @@ const FightingView = (() => {
 
   let expanded = false;
   function savedBuild(plan) {
-    let saved = Bridge.get(buildKey(), null);
-    if (!saved) {
-      if (!plan) return '';
-      saveBuild(plan);
-      saved = plan;
-    }
+    const saved = Bridge.get(buildKey(), null);
+    if (!saved) return '';
     const { rows } = withStock(saved);
     const pill = rows.find(r => r.role === 'pill');
     const phases = pill ? ['buff', 'debuff'] : ['unpilled'];
     const line = r => {
       const name = r.slot ? gearName(r.slot, r) : plainName(r.code);
-      const stats = Object.entries(r.stats || {}).map(([key,v]) =>
-        esc(cap(key.replace(/([A-Z])/g, ' $1').toLowerCase())) + ' ' + esc(String(v))).join(' · ');
       const status = r.held == null ? '' : r.equipped ? tag('Worn', 'up') :
         r.held ? tag(count(r.held) + ' held') : tag('Missing', 'down');
-      return `<div class="fv-line"><span>${name}<small>${stats}</small></span>${status}</div>`;
+      return `<div class="fv-line"><span>${name}<small>${statText(r)}</small></span>${status}</div>`;
     };
     const active = plan || saved;
     const title = p => esc(p.label) + ' · ' + p.days + (p.days === 1 ? ' day' : ' days');
@@ -400,7 +375,7 @@ const FightingView = (() => {
         ${supplies.length ? fold('supplies','Supplies ' + stocked + '/' + supplies.length) : ''}</div>
       ${groups.has('ready') ? gearGrid(plan,ready) : ''}
       ${groups.has('supplies') ? supplies.map(i => itemDetail(plan.rows[i],i)).join('') : ''}
-      ${expanded ? `<div class="fv-plan"><small>Started ${new Date(plan.started).toLocaleDateString()}${plan.checked ? ' · Checked ' + clock(plan.checked) : ''}</small><button class="key" data-stop>Stop tracking</button></div>` : ''}
+      ${expanded ? `<div class="fv-plan"><small>Started ${Figures.day(plan.started)}${plan.checked ? ' · Checked ' + Figures.time(plan.checked) : ''}</small><button class="key" data-stop>Stop tracking</button></div>` : ''}
     </section>`;
   }
 
@@ -418,7 +393,7 @@ const FightingView = (() => {
     }
     if (document.hidden && !purchase) return;
     const key = listKey(), plan = withStock(Bridge.get(key, null));
-    if (!plan || (plan.minimumRolls && !purchase && !plan.rows.some(FightingList.remaining) && plan.checked >= plan.stockAt)) return;
+    if (!plan || (!purchase && !plan.rows.some(FightingList.remaining) && plan.checked >= plan.stockAt)) return;
     checking = key;
     failed = false;
     try {
@@ -445,8 +420,7 @@ const FightingView = (() => {
   function render() {
     if (!el || !visible) return;
     const who = Player.gate();
-    if (who.wait) { el.innerHTML = `<p class="note">${esc(who.wait)}</p>`; return; }
-    if (!who.ok) { el.innerHTML = `<p class="note">${esc(who.message)}</p>`; return; }
+    if (!who.ok) { el.innerHTML = `<p class="note">${esc(who.wait || who.message)}</p>`; return; }
     if (asked !== Player.me().username || (!whole && !busy && !error)) { load(); return; }
     // Replacing a focused input disconnects the Android keyboard even if
     // we immediately focus its replacement. Let the edit finish first.
@@ -454,24 +428,16 @@ const FightingView = (() => {
     deferred = false;
     // The last whole brief stays until the newer search has ended; with none yet, the one being searched shows as it grows.
     const shown = whole || coming;
-    const stage = busy ? STAGES.indexOf(busy.stage) : -1;
-    const steps = busy ? `<div class="fv-steps" role="progressbar" aria-valuemin="0" aria-valuemax="${STAGES.length}" aria-valuenow="${stage}" aria-valuetext="${esc(STAGE_TEXT[busy.stage])}">${
-      STAGES.map((_, i) => `<i class="${i < stage ? 'done' : i === stage ? 'on' : ''}">${i === stage ? '<b></b>' : ''}</i>`).join('')}</div>` : '';
-    const status = busy ? `${STAGE_TEXT[busy.stage]}${busy.note ? ` · ${esc(busy.note)}` : ''}…` : error ? `<span class="warn">${esc(error)}</span>` : `Read at ${clock(whole.at)}`;
-    el.innerHTML = `<div class="fv-bar"><span role="status">${status}</span>
-        <button type="button" class="key" data-refresh ${busy ? 'disabled' : ''} title="Read your build and the market again">${error && !shown ? 'Try again' : '↻'}</button></div>
-      ${steps}${checklist()}${shown ? mineSection(shown.brief) + pickSection(shown.brief) : ''}`;
+    el.innerHTML = Dock.progress({ stages: STAGES, busy, error, readAt: whole?.at, again: 'Read your build and the market again', empty: !shown })
+      + checklist() + (shown ? mineSection(shown.brief) + pickSection(shown.brief) : '');
   }
 
   // The view waits for the game to load the player and the alliance to answer, and follows who they are.
-  GameData.onChange(names => { if (names.some(n => inventories.includes(n) || n === 'inventory.equippedItems' || n === 'user.getMe')) render(); });
+  GameData.onChange(names => { if (names.some(n => Player.INVENTORIES.includes(n) || n === 'inventory.equippedItems' || n === 'user.getMe')) render(); });
   Player.onGate(render);
-  if (typeof PerformanceObserver !== 'undefined') {
-    const market = new PerformanceObserver(entries => {
-      if (entries.getEntries().some(entry => FightingList.marketEvent(entry.name))) purchaseCompleted();
-    });
-    market.observe({ entryTypes: ['resource'] });
-  }
+  new PerformanceObserver(entries => {
+    if (entries.getEntries().some(entry => FightingList.marketEvent(entry.name))) purchaseCompleted();
+  }).observe({ entryTypes: ['resource'] });
   setInterval(sync, 30000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
 
@@ -559,7 +525,7 @@ const FightingView = (() => {
         const pick = e.target.closest('[data-pick]');
         if (pick) { opened = opened === pick.dataset.pick ? null : pick.dataset.pick; render(); return; }
         const chip = e.target.closest('.fv-chip');
-        if (chip && own) choose('food' in chip.dataset ? { food: chip.dataset.food || null } : { pill: chip.dataset.pill || null });
+        if (chip) choose('food' in chip.dataset ? { food: chip.dataset.food || null } : { pill: chip.dataset.pill || null });
       });
     },
     shown() {

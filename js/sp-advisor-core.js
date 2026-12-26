@@ -28,17 +28,6 @@ const SkillPointAdvisorCore = (() => {
   // A gain smaller than this is no gain.
   const EPS = 1e-9;
 
-  // The config's skill tables: { skill: { values, unlockAtLevel } }, values
-  // by ordinary level.
-  function tablesOf(gameConfig) {
-    const out = {};
-    for (const [name, s] of Object.entries(gameConfig?.skills || {})) {
-      const levels = Object.entries(s.levels || {}).sort((a, b) => +a[0] - +b[0]).map(([, l]) => l);
-      out[name] = { values: levels.map(l => l.value), unlockAtLevel: levels.map(l => l.unlockAtLevel ?? 1) };
-    }
-    return out;
-  }
-
   /*
    *  The player's skills as the advisor reads them, from user.getUserById
    *  and the game config: ordinary levels, mastery and strategic bonuses
@@ -47,7 +36,7 @@ const SkillPointAdvisorCore = (() => {
    *  offers one) and when one is next allowed (one per 7 days).
    */
   function playerOf(user, gameConfig, now = Date.now()) {
-    const tables = tablesOf(gameConfig);
+    const tables = Skills.tablesOf(gameConfig);
     const skills = Object.fromEntries(Object.keys(tables).map(k => {
       const s = user.skills?.[k] || {};
       return [k, { level: s.level || 0, mastery: Skills.masteryOf(s), strategic: s.strategic || 0 }];
@@ -78,16 +67,26 @@ const SkillPointAdvisorCore = (() => {
 
   // A skill's value at an ordinary level: its table at the level with
   // mastery, plus strategic resources.
-  function valueAt(player, skill, level, { strategic = true } = {}) {
+  function valueAt(player, skill, level) {
     const s = player.skills[skill], table = player.tables[skill];
     const effective = Skills.effectiveLevel(level, s.mastery);
-    return Skills.skillValueAtLevel(table.values, effective) + (strategic ? s.strategic : 0);
+    return Skills.skillValueAtLevel(table.values, effective) + s.strategic;
   }
 
   // The highest ordinary level a skill has, and whether a level is open at
   // a player level.
   const maxLevel = (player, skill) => player.tables[skill].values.length - 1;
   const unlocked = (player, skill, level, at = player.level) => !(player.tables[skill].unlockAtLevel[level] > at);
+
+  // The highest level of a skill the advice asks about with the plan going
+  // `levelsAhead` levels on: one more than all the points until then could
+  // buy, put in that skill alone (the level nextUpgrades weighs next).
+  function reach(player, skill, levelsAhead) {
+    let level = player.levels[skill] || 0, points = player.free;
+    for (let at = player.level + 1; at <= player.level + levelsAhead; at++) points += pointsAtLevel(player, at);
+    while (points > level) points -= ++level;
+    return Math.min(maxLevel(player, skill), level + 1);
+  }
 
   // Scores memoised by levels and `stage(at)`, what of the player level
   // the score depends on, for a scorer called again and again.
@@ -121,8 +120,7 @@ const SkillPointAdvisorCore = (() => {
 
   // Whether the game refuses `strategy`'s attacks: a gun with no
   // ammunition (only a knife fights without).
-  const refusedAttacks = (snapshot, strategy) => !strategy.ammo && Object.values(strategy.equipment || {})
-    .some(e => e && snapshot.config.items[e.code]?.slot === 'weapon' && snapshot.config.items[e.code]?.usesAmmo);
+  const refusedAttacks = (snapshot, strategy) => !strategy.ammo && !!snapshot.config.items[strategy.equipment?.weapon?.code]?.usesAmmo;
 
   /*
    *  A war build's scorer: the Fighting Build's evaluation of `strategy`
@@ -225,7 +223,7 @@ const SkillPointAdvisorCore = (() => {
    *  economy skills tried; the others at 0), by money a day. Ties keep the
    *  cheaper split. { levels, spent, money } or null when nothing is priced.
    */
-  function bestEconomySplit(player, score, budget = player.budget) {
+  function bestEconomySplit(player, score) {
     const skills = ECONOMY_SKILLS.filter(k => player.tables[k]);
     let best = null;
     const walk = (i, levels, spent) => {
@@ -237,7 +235,7 @@ const SkillPointAdvisorCore = (() => {
         return;
       }
       const k = skills[i];
-      for (let l = 0; l <= maxLevel(player, k) && spent + Skills.costToReachLevel(l) <= budget && unlocked(player, k, l); l++) {
+      for (let l = 0; l <= maxLevel(player, k) && spent + Skills.costToReachLevel(l) <= player.budget && unlocked(player, k, l); l++) {
         walk(i + 1, { ...levels, [k]: l }, spent + Skills.costToReachLevel(l));
       }
     };
@@ -245,23 +243,13 @@ const SkillPointAdvisorCore = (() => {
     return best;
   }
 
-  /*
-   *  A reset to `split` against keeping today's levels and spending the
-   *  free points as the plan would (an economy build's): what it gains a
-   *  day, what it costs, and the days it takes to pay back (null when it
-   *  gains nothing). With no point spent there's nothing to reset.
-   */
-  function resetPayback(player, score, split) {
-    const kept = plan(player, score, { levelsAhead: 0, skills: ECONOMY_SKILLS.filter(k => player.tables[k]) });
-    const keep = score(kept.levels).money;
-    const gain = split?.money == null || keep == null ? null : split.money - keep;
-    const cost = player.reset.cost;
-    return { needed: player.spent > 0, keep, keepLevels: kept.levels, gain, cost, free: player.reset.free,
-             availableAt: player.reset.availableAt, days: gain > EPS ? cost / gain : null };
-  }
+  // Money a day at today's levels with the free points spent as the plan
+  // would (an economy build's), what a reset is weighed against.
+  const moneyWithoutReset = (player, score) =>
+    score(plan(player, score, { levelsAhead: 0, skills: ECONOMY_SKILLS.filter(k => player.tables[k]) }).levels).money;
 
-  return { ECONOMY_SKILLS, SKILL_POINT_LEVELS, tablesOf, playerOf, pointsAtLevel, valueAt, maxLevel, economyScorer, refusedAttacks, warScorer, nextUpgrades, choose, plan,
-           bestEconomySplit, resetPayback };
+  return { ECONOMY_SKILLS, SKILL_POINT_LEVELS, playerOf, pointsAtLevel, valueAt, reach, economyScorer, refusedAttacks, warScorer, nextUpgrades, choose, plan,
+           bestEconomySplit, moneyWithoutReset };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = SkillPointAdvisorCore;

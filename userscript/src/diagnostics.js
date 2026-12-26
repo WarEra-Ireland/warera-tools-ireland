@@ -1,28 +1,19 @@
 /*
  *  DIAGNOSTICS
- *  What the game's page lets the script do, and what it has seen of the
- *  game's data: whether WebAssembly runs here, whether the extension's
- *  frame and the tools' server answer, whether the employee model's worker
- *  starts and plans as it should, how long the Employee Training summary took, which
- *  of the player's bars are on the page, and which of the game's procedures
- *  have passed by. The report carries counts and names only, so it can be copied into
- *  a bug report. A second report sketches the page's markup (PageSketch),
- *  for placing a tool on it.
+ *  What the game's page lets the script do, and what it has seen there.
+ *  The report carries counts and names only, so it can be copied into a bug
+ *  report. A second report sketches the page's markup (PageSketch), for
+ *  placing a tool on it.
  */
 const DiagnosticsView = (() => {
   // How far the page had loaded when the script started: `loading` is in
   // time to hear the game's first requests.
   const STARTED = document.readyState;
-  // The smallest WebAssembly module: its header alone.
-  const WASM = [0, 97, 115, 109, 1, 0, 0, 0];
   const CSS = `
     .dg textarea { width: 100%; height: 320px; padding: 8px; resize: vertical; font: .75rem/1.45 ui-monospace, monospace; color: inherit;
       background: var(--field); border: 1px solid var(--line); border-radius: 6px; }
     .dg button { margin-top: 8px; padding: 2px 10px; }
   `;
-
-  const outcome = (run) => run().then(() => 'runs', e => `blocked (${e?.name || 'error'}: ${String(e?.message || e).slice(0, 90)})`);
-  const wasmHere = () => outcome(() => WebAssembly.compile(new Uint8Array(WASM)));
 
   const server = () => fetch(`${WORKER_BASE}/healthz`, { signal: AbortSignal.timeout(8000) })
     .then(res => `answers ${res.status}`, e => `no answer (${e?.name || 'error'})`);
@@ -53,11 +44,11 @@ const DiagnosticsView = (() => {
     const kept = ModelWorker.running(), ms = (t) => `${Math.round(t)} ms`;
     const late = seenFor(60000);
     const check = (async () => {
-      const { version, ms: startup, model } = await ModelWorker.start();
+      const { version, ms: startup } = await ModelWorker.start();
       const began = performance.now();
       const figure = ModelCheck.figure(await ModelWorker.plan(ModelCheck.roster()));
       const restarts = ModelWorker.restarts();
-      return `${kept ? 'already running' : `started in ${ms(startup)}`} (employee model ${version}, ${model})${restarts ? ` · started again ${restarts}× after losing it` : ''}`
+      return `${kept ? 'already running' : `started in ${ms(startup)}`} (employee model ${version})${restarts ? ` · started again ${restarts}× after losing it` : ''}`
         + ` · self-check plan in ${ms(performance.now() - began)}: `
         + (figure === MODEL_CHECK_EXPECTED ? 'the expected answer' : `NOT the expected answer (${figure}, expected ${MODEL_CHECK_EXPECTED})`);
     })();
@@ -81,9 +72,7 @@ const DiagnosticsView = (() => {
       return `  ${label}: ${inv ? `seen (weapons ${inv.items?.weapons?.length ?? 'none'}, equipments ${inv.items?.equipments?.length ?? 'none'}, ` +
         `scraps ${held('scraps')}, case1 ${held('case1')}, case2 ${held('case2')})` : 'not seen'}`;
     };
-    const records = ['inventory.getById', 'inventory.getMyInventory'].flatMap(name => GameData.get(name)?.items ? [GameData.get(name).items] : [])
-      .flatMap(items => [...(items.weapons || []), ...(items.equipments || [])]);
-    const ids = new Set(records.map(r => r._id)), tiles = ItemTiles.all();
+    const ids = new Set(heldRecords().map(r => r._id)), tiles = ItemTiles.all();
     return [
       `  item tiles on this page: ${tiles.length} drawn, ${tiles.filter(t => ids.has(t.id)).length} of items in the inventory, ${ItemTiles.marks()} marked`,
       `  user.getMe: ${player ? `seen (country ${mark(player.country)}, username ${mark(player.username)}, equipment ${mark(player.equipment)})`
@@ -97,7 +86,7 @@ const DiagnosticsView = (() => {
   // The items the script knows the player holds, for the page sketch.
   function heldRecords() {
     const kinds = [['weapons', 'weapon'], ['equipments', 'equipment']];
-    return ['inventory.getById', 'inventory.getMyInventory'].flatMap(name => {
+    return Player.INVENTORIES.flatMap(name => {
       const items = GameData.get(name)?.items;
       return items ? kinds.flatMap(([list, kind]) => (items[list] || []).map(r => ({ _id: r._id, code: r.code, kind }))) : [];
     });
@@ -105,8 +94,8 @@ const DiagnosticsView = (() => {
 
   async function report() {
     const world = Bridge.pageLink ? `apart from the page, which the extension's script in it reads (${Bridge.pageLink.report()})`
-      : `apart from the page${Bridge.handOver ? '' : ', with no way to hand it a function'}`;
-    const [wasm, healthz, extension] = await Promise.all([wasmHere(), server(), Bridge.extension.report()]);
+      : 'apart from the page';
+    const [healthz, extension] = await Promise.all([server(), Bridge.extension.report()]);
     // After the others, so its times are its own.
     const model = await modelWorker();
     const seen = [...GameData.seen()].sort((a, b) => a[0].localeCompare(b[0]));
@@ -115,7 +104,6 @@ const DiagnosticsView = (() => {
       `Page: ${location.pathname} · started while the page was ${STARTED}`,
       `Extension: ${extension}`,
       `Tools server: ${healthz}`,
-      `WebAssembly in the script: ${wasm}`,
       `Model worker: ${model}`,
       `Employee Training: ${TrainingView.timing()}`,
       `Fighting Build: ${FightingView.timing()}`,

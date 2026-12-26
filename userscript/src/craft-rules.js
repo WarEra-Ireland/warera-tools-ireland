@@ -22,17 +22,16 @@ const CraftRules = (() => {
 
   /**
    * The marks for LootMarket's figures: { rarities: { rarity: { x, go } },
-   * options: { rarity: { code or RANDOM: { x, go } } }, pick }. `x` is what
-   * a scrap gains crafted over sold, as a share of its sale price; `go` is
-   * true on the craft to go for, and on its rarity. `pick` is that craft,
-   * or null when selling the scraps beats every one.
+   * options: { rarity: { code or RANDOM: { x, go } } } }. `x` is what a scrap
+   * gains crafted over sold, as a share of its sale price; `go` is true on
+   * the craft to go for, and on its rarity.
    */
   function marks(f) {
     const over = (o) => o.value / f.p.scrapPrice - 1;
     const rarities = {}, options = {};
     for (const [first] of f.groups) rarities[first.rarity] = { x: over(first), go: first === f.top };
     for (const o of f.opts) (options[o.rarity] = options[o.rarity] || {})[o.code || RANDOM] = { x: over(o), go: o === f.top };
-    return { rarities, options, pick: f.top || null };
+    return { rarities, options };
   }
 
   return { RANDOM, percent, marks };

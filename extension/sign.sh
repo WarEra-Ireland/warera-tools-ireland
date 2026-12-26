@@ -14,7 +14,7 @@
 # From the commit checked out, which must have no changes:
 #   1. builds the model (wasm/build.sh) and the extension (extension/build.sh);
 #   2. writes the source package Mozilla asks for with every version, the
-#      commit's wasm/, js/, userscript/ and extension/ with a README
+#      commit's wasm/, js/, userscript/, extension/ and images/ with a README
 #      (extension/amo/README.md) and a package.json whose build-for-amo
 #      script builds it;
 #   3. builds that package again in a new folder, and stops unless the
@@ -104,7 +104,6 @@ echo "sign: the source package builds the same files"
 # --- To the store ---
 if [[ -n $pack ]]; then
   zip=$out/$name.zip
-  rm -f -- "$zip"
   (cd "$build" && zip -q -X -r - .) > "$zip"
   echo "sign: nothing uploaded. To submit on the Developer Hub: $zip, with $source as its source code"
   exit 0
@@ -120,7 +119,7 @@ fi
 # web-ext keeps the upload's id in the build (.amo-upload-uuid), and takes it
 # up again if signing is run again on the same build. The signed file goes
 # straight to extension/dist/signed/, so a failed check below keeps it.
-npx --yes web-ext@10.10.0 sign --channel unlisted --source-dir extension/dist/firefox --artifacts-dir "$out/web-ext" --upload-source-code "$source"
+npx --yes web-ext@10.10.0 sign --channel unlisted --source-dir "$build" --artifacts-dir "$out/web-ext" --upload-source-code "$source"
 xpi=$out/$name.xpi
 shopt -s nullglob
 signed=("$out"/web-ext/*-"$version".xpi)
@@ -129,18 +128,16 @@ mv -- "${signed[0]}" "$xpi"
 rmdir -- "$out/web-ext" 2>/dev/null || true
 
 # Mozilla writes the manifest out again: the same JSON, other text.
-mkdir "$work/unpacked"
 unzip -q "$xpi" -d "$work/unpacked"
 [[ -f $work/unpacked/META-INF/cose.sig ]] || { echo "sign: $xpi carries no signature" >&2; exit 1; }
-diff -r -x META-INF -x manifest.json -x .amo-upload-uuid extension/dist/firefox "$work/unpacked" &&
+diff -r -x META-INF -x manifest.json -x .amo-upload-uuid "$build" "$work/unpacked" &&
   node -e 'const [a, b] = process.argv.slice(1).map(f => JSON.parse(require("fs").readFileSync(f, "utf8"))); process.exit(require("util").isDeepStrictEqual(a, b) ? 0 : 1)' \
-    extension/dist/firefox/manifest.json "$work/unpacked/manifest.json" ||
+    "./$build/manifest.json" "$work/unpacked/manifest.json" ||
   { echo "sign: $xpi holds something else than the build" >&2; exit 1; }
 echo "sign: $xpi, sha256 $(sha256sum < "$xpi" | cut -d' ' -f1)"
 
 if [[ -n $release ]]; then
   zip=extension/dist/irish-tools-$version.zip
-  [[ -f $zip ]] || { echo "sign: no $zip" >&2; exit 1; }
   gh release create "extension-v$version" "$xpi" "$zip" --target "$commit" --latest=false \
     --title "Extension $version" \
     --notes "The in-game tools as a browser extension, built from $commit: for Firefox, signed by Mozilla; for Chrome and Brave, a zip to load unpacked. Install either from https://we.hawtre.net/extension/."

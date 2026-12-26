@@ -26,7 +26,7 @@ const FightingList = (() => {
       const target = gear ? Math.max(1, units) : units;
       return { ...u, target, worn: Number(worn), bought: 0, manual: false };
     });
-    return { label: pick.label, days, started: now, rows, since: now, seen: [], minimumRolls: true };
+    return { label: pick.label, days, started: now, rows, since: now, seen: [] };
   }
 
   // Inventory includes equipped items. Count each instance once and keep
@@ -66,9 +66,6 @@ const FightingList = (() => {
   // Read newest first. Overlap the last minute for delayed trades and deduplicate
   // across page boundaries. Only advance the checkpoint after a complete read.
   async function check(plan, userId, request, now) {
-    // Replay old exact-match lists once, without changing manual checks.
-    if (!plan.minimumRolls) plan = { ...plan, minimumRolls: true, since: plan.started, seen: [],
-      rows: plan.rows.map(r => ({ ...r, bought: 0, afterStock: 0 })) };
     const rows = plan.rows.map(r => ({ ...r }));
     const ids = new Set(plan.seen), recent = new Set(), cursors = new Set();
     const since = Math.max(plan.started, now - 60000);

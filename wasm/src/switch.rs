@@ -1,31 +1,23 @@
-//! Product switching (the planner's `priceSets`, `retool`, `switchContext`,
-//! `singleSwitches` and `evaluateRetooled`): the
-//! two price sets, a company re-tooled onto another good, Top Products'
-//! single switches, and one company re-tooled where it stands and projected.
-//!
-//! A regional bonus per company and good comes from the facade
-//! (`regional`). Regions have none since v0.27, so the pages pass none.
+//! Product switching (the planner's `priceSets`, `retool`, `switchContext`
+//! and `singleSwitches`): the two price sets, a company re-tooled onto
+//! another good, and Top Products' single switches.
 //!
 //! The game's rules for a switch:
 //! - It costs `changeItemCost` (5) concrete. There is no cooldown and
 //!   nothing else resets: employees stay, so tenure and Creature of Habit
 //!   stay as they are. Stored production is PP and carries over to the new
 //!   good.
-//! - Saved specialisation is stored per good in days and never decays; the
-//!   game reads it as min(days * percentPerDay, maxPercent). Only the
-//!   current good gains a day. Switching back resumes from the saved days.
+//! - Saved specialisation is stored per good in days and never decays; a day
+//!   is 1%, up to `CFG.specialization_max`. Only the current good gains a
+//!   day. Switching back resumes from the saved days.
 //! - Held tools stay equipped: every tool works in every company.
-//! - The regional bonus is per good and boosts the automated engine only.
-//!   It has been 0 everywhere since v0.27 removed deposits.
 //! - Specialist's good is its trait arg; Craftsman and Laborer follow the
 //!   item type. The planner reads both from the company, so they follow a
 //!   switch with no change to the employees.
 
-use crate::check::Assignment;
 use crate::model::known;
 use crate::planner::{
-    Env, Holder, LiveAndGame, Placement, PlanCompany, SavedDaysOverride, Totals, churn,
-    sort_best_tool_first, tool_type_id,
+    Env, Holder, LiveAndGame, PlanCompany, Totals, churn, sort_best_tool_first, tool_type_id,
 };
 use crate::project::{intern, string};
 use crate::snapshot::OrderedMap;
@@ -35,17 +27,11 @@ use serde::{Deserialize, Serialize, Serializer};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-pub const PERCENT_PER_DAY: f64 = 1.0;
-pub const MAX_PERCENT: f64 = 20.0;
-pub const CHANGE_ITEM_COST: f64 = 5.0;
+/// The concrete a switch takes, unless the caller says otherwise.
+const CHANGE_ITEM_COST: f64 = 5.0;
 /// Live margin over the game's average margin above which a good's price
 /// is treated as a spike that may soon drop.
 pub const SPIKE_RATIO: f64 = 1.25;
-
-/// Saved specialisation as a percentage, from the days saved on a good.
-pub fn saved_specialization(days: f64) -> f64 {
-    (days * PERCENT_PER_DAY).clamp(0.0, MAX_PERCENT)
-}
 
 /// Days for a switch's cost to pay back at `gross` a day: 0 without a cost,
 /// infinite without a gain.
@@ -70,29 +56,18 @@ pub struct CodeMargin {
 }
 
 /// The price sets: `live` from the market list, `game` from the game's
-/// average margins, each a list of margins by code in the order given (a
-/// repeated code keeps its first place and its last value).
+/// average margins, each a list of margins by code in the order given.
 #[derive(Clone)]
 pub struct PriceSets {
     pub live_entries: Vec<CodeMargin>,
     pub game_entries: Vec<CodeMargin>,
     live_map: HashMap<u32, f64>,
     game_map: HashMap<u32, f64>,
-    pub spike_ratio: f64,
 }
 
-/// A set's margins by code, a later margin for a code replacing the first
-/// in its place.
+/// A set's margins by code.
 fn entries(list: &[(String, f64)]) -> Vec<CodeMargin> {
-    let mut out: Vec<CodeMargin> = Vec::new();
-    for (code, v) in list {
-        let k = intern(code);
-        match out.iter_mut().find(|x| x.code == k) {
-            Some(x) => x.margin = *v,
-            None => out.push(CodeMargin { code: k, margin: *v }),
-        }
-    }
-    out
+    list.iter().map(|(code, margin)| CodeMargin { code: intern(code), margin: *margin }).collect()
 }
 
 /// The known margins of a `{ code: margin }` object, in its order.
@@ -101,14 +76,13 @@ fn known_margins(map: OrderedMap<Option<f64>>) -> Vec<(String, f64)> {
 }
 
 /// `priceSets`' input: `{ list: [{ code, perPP }], gameMargin: { code:
-/// margin }, spikeRatio }`, today's margins from the market list and the
-/// game's average ones. A margin that isn't a finite number is left out.
+/// margin } }`, today's margins from the market list and the game's average
+/// ones. A margin that isn't a finite number is left out.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PriceSetsInput {
     list: Vec<ListedPrice>,
     game_margin: Option<OrderedMap<Option<f64>>>,
-    spike_ratio: Option<f64>,
 }
 
 /// A market list entry: `{ code, perPP }`.
@@ -120,26 +94,22 @@ struct ListedPrice {
 }
 
 impl From<PriceSetsInput> for PriceSets {
-    /// An unknown spike ratio is `SPIKE_RATIO`.
     fn from(input: PriceSetsInput) -> PriceSets {
         let live: Vec<(String, f64)> =
             input.list.into_iter().filter_map(|x| Some((x.code, known(x.per_pp)?))).collect();
         let game = input.game_margin.map(known_margins).unwrap_or_default();
-        PriceSets::new(&live, &game, known(input.spike_ratio).unwrap_or(SPIKE_RATIO))
+        PriceSets::new(&live, &game)
     }
 }
 
-/// `{ live: { code: margin }, game: { code: margin }, codes: [{ code, live,
-/// game, worse, ratio, spike }] }`: per code (live's first, then game's),
-/// the two margins (null if unset), the lower of them, live over game and
-/// whether live spikes.
+/// `{ live: { code: margin }, game: { code: margin }, codes: [{ code,
+/// worse, ratio, spike }] }`: per code (live's first, then game's), the
+/// lower of the two margins, live over game and whether live spikes.
 impl Serialize for PriceSets {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct CodeRow {
             code: Rc<str>,
-            live: Option<f64>,
-            game: Option<f64>,
             worse: Option<f64>,
             ratio: Option<f64>,
             spike: bool,
@@ -149,8 +119,6 @@ impl Serialize for PriceSets {
             .into_iter()
             .map(|c| CodeRow {
                 code: string(c).unwrap_or_default(),
-                live: self.live(c),
-                game: self.game(c),
                 worse: self.worse(c),
                 ratio: self.ratio(c),
                 spike: self.spike(c),
@@ -172,14 +140,13 @@ impl Serialize for PriceSets {
 }
 
 impl PriceSets {
-    pub fn new(list: &[(String, f64)], game: &[(String, f64)], spike_ratio: f64) -> PriceSets {
+    pub fn new(list: &[(String, f64)], game: &[(String, f64)]) -> PriceSets {
         let (live, game) = (entries(list), entries(game));
         PriceSets {
             live_map: live.iter().map(|x| (x.code, x.margin)).collect(),
             game_map: game.iter().map(|x| (x.code, x.margin)).collect(),
             live_entries: live,
             game_entries: game,
-            spike_ratio,
         }
     }
     pub fn live(&self, code: u32) -> Option<f64> {
@@ -206,7 +173,7 @@ impl PriceSets {
         let (Some(l), Some(g)) = (self.live(code), self.game(code)) else {
             return false;
         };
-        if g > 0.0 { l / g > self.spike_ratio } else { l > 0.0 }
+        if g > 0.0 { l / g > SPIKE_RATIO } else { l > 0.0 }
     }
     /// Every code either set has, live's first.
     pub fn codes(&self) -> Vec<u32> {
@@ -234,8 +201,6 @@ pub struct CompanyBase {
     pub item_type: u32,
     /// Its margin, when known.
     pub margin: Option<f64>,
-    pub engine_bonus: f64,
-    pub engine_daily_prod: f64,
     /// `company.switch`, if it has one.
     pub switch: Option<SwitchOrigin>,
 }
@@ -244,41 +209,27 @@ pub struct Retooled {
     pub item_type: u32,
     /// The margin on the good, when known.
     pub margin: Option<f64>,
-    pub engine_bonus: f64,
     pub from: u32,
     pub from_type: u32,
     pub cost: Option<f64>,
     pub concrete: f64,
-    pub engine_daily: f64,
 }
 
 /// `retool`: `margin` is `ctx.margins?.[product]` when known, `item_type`
-/// is `ctx.types?.[product]` (None for null or undefined), `regional` the
-/// regional bonus's total / 100 if there is one. The same good is no
-/// switch and costs nothing, and keeps the company's margin when the
+/// is `ctx.types?.[product]` (None for null or undefined). The same good is
+/// no switch and costs nothing, and keeps the company's margin when the
 /// context has none for it.
 pub fn retool(
     company: &CompanyBase,
     product: u32,
     margin: Option<f64>,
     item_type: Option<u32>,
-    regional: Option<f64>,
     change_item_cost: Option<f64>,
     concrete_price: Option<f64>,
 ) -> Retooled {
     let same = product == company.product;
     let margin = margin.or(if same { company.margin } else { None });
     let item_type = item_type.unwrap_or(if same { company.item_type } else { 0 });
-    let engine_bonus = match regional {
-        Some(r) => r,
-        None => {
-            if same {
-                company.engine_bonus
-            } else {
-                0.0
-            }
-        }
-    };
     let concrete = if same { 0.0 } else { change_item_cost.unwrap_or(CHANGE_ITEM_COST) };
     let cost =
         if concrete == 0.0 { Some(0.0) } else { concrete_price.map(|price| concrete * price) };
@@ -289,23 +240,14 @@ pub fn retool(
         ),
         None => (company.product, company.item_type),
     };
-    Retooled {
-        item_type,
-        margin,
-        engine_bonus,
-        from,
-        from_type,
-        cost,
-        concrete,
-        engine_daily: company.engine_daily_prod * (1.0 + engine_bonus),
-    }
+    Retooled { item_type, margin, from, from_type, cost, concrete }
 }
 
-/// `retool`'s input: `{ company, product, margin, type, regional,
-/// changeItemCost, concretePrice }`: a snapshot company and the good, with
-/// the good's margin, item type and regional bonus from the caller's
-/// switch context (unknown when unset), a switch's concrete (unknown:
-/// `CHANGE_ITEM_COST`) and concrete's unit price (unknown: no cost).
+/// `retool`'s input: `{ company, product, margin, type, changeItemCost,
+/// concretePrice }`: a snapshot company and the good, with the good's
+/// margin and item type from the caller's switch context (unknown when
+/// unset), a switch's concrete (unknown: `CHANGE_ITEM_COST`) and concrete's
+/// unit price (unknown: no cost).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RetoolInput {
@@ -314,14 +256,13 @@ pub struct RetoolInput {
     margin: Option<f64>,
     #[serde(rename = "type")]
     item_type: Option<String>,
-    regional: Option<f64>,
     change_item_cost: Option<f64>,
     concrete_price: Option<f64>,
 }
 
 /// What `retool` reads of a snapshot company: `{ product, type, margin,
-/// engineBonus, engineDailyProd, switch: { from, fromType } }`. A margin
-/// that isn't a finite number is unknown; unknown engine numbers are 0.
+/// switch: { from, fromType } }`. A margin that isn't a finite
+/// number is unknown.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RetoolCompany {
@@ -329,8 +270,6 @@ struct RetoolCompany {
     #[serde(rename = "type")]
     item_type: Option<String>,
     margin: Option<f64>,
-    engine_bonus: Option<f64>,
-    engine_daily_prod: Option<f64>,
     switch: Option<SwitchOriginInput>,
 }
 
@@ -341,7 +280,7 @@ struct SwitchOriginInput {
     from_type: Option<String>,
 }
 
-/// A company re-tooled: `{ type, margin, engineBonus, switch }`; the
+/// A company re-tooled: `{ type, margin, switch }`; the
 /// margin is null when neither the context nor (on its own good) the
 /// company has one.
 #[derive(Serialize)]
@@ -349,21 +288,16 @@ struct SwitchOriginInput {
 pub struct RetoolOut {
     r#type: Option<Rc<str>>,
     margin: Option<f64>,
-    engine_bonus: f64,
     switch: SwitchOut,
 }
 
-/// A company's switch: `{ from, fromType, to, cost, concrete,
-/// engineDaily }` (engineDaily: engine PP a day).
+/// A company's switch: `{ from, fromType, cost }`.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SwitchOut {
     from: Option<Rc<str>>,
     from_type: Option<Rc<str>>,
-    to: String,
     cost: Option<f64>,
-    concrete: f64,
-    engine_daily: f64,
 }
 
 impl RetoolInput {
@@ -374,8 +308,6 @@ impl RetoolInput {
             product: id(&c.product),
             item_type: id(&c.item_type),
             margin: known(c.margin),
-            engine_bonus: known(c.engine_bonus).unwrap_or(0.0),
-            engine_daily_prod: known(c.engine_daily_prod).unwrap_or(0.0),
             switch: c.switch.as_ref().map(|origin| SwitchOrigin {
                 from: id(&origin.from),
                 from_type: id(&origin.from_type),
@@ -386,31 +318,26 @@ impl RetoolInput {
             intern(&self.product),
             known(self.margin),
             self.item_type.as_deref().map(intern),
-            known(self.regional),
             known(self.change_item_cost),
             known(self.concrete_price),
         );
         RetoolOut {
             r#type: string(r.item_type),
             margin: r.margin,
-            engine_bonus: r.engine_bonus,
             switch: SwitchOut {
                 from: string(r.from),
                 from_type: string(r.from_type),
-                to: self.product,
                 cost: r.cost,
-                concrete: r.concrete,
-                engine_daily: r.engine_daily,
             },
         }
     }
 }
 
 /// The switch options as the facade hands them over (`switchContext`):
-/// `{ live, game, types, concretePrice, changeItemCost, regional }`, the two
-/// price sets and the item types as `{ code: value }` objects (a margin that
-/// isn't a finite number, or a type that is null, left out), concrete's
-/// unit price and a switch's concrete (unknown: none and `CHANGE_ITEM_COST`).
+/// `{ live, game, types, concretePrice, changeItemCost }`, the two price
+/// sets and the item types as `{ code: value }` objects (a margin that isn't
+/// a finite number, or a type that is null, left out), concrete's unit price
+/// and a switch's concrete (unknown: none and `CHANGE_ITEM_COST`).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchInput {
@@ -419,16 +346,6 @@ pub struct SwitchInput {
     types: OrderedMap<Option<String>>,
     concrete_price: Option<f64>,
     change_item_cost: Option<f64>,
-    regional: Vec<RegionalBonus>,
-}
-
-/// A company's regional bonus on a good, where the page has one: `{
-/// company, product, bonus }`, the bonus's total / 100.
-#[derive(Deserialize)]
-struct RegionalBonus {
-    company: String,
-    product: String,
-    bonus: f64,
 }
 
 /// `switchContext`: the price sets, goods a company can be re-tooled onto
@@ -441,13 +358,11 @@ pub struct SwitchContext {
     pub codes: Vec<u32>,
     concrete_price: Option<f64>,
     change_item_cost: Option<f64>,
-    regional: HashMap<(u32, u32), f64>,
 }
 
 impl SwitchContext {
     pub fn new(input: SwitchInput) -> SwitchContext {
-        let price_sets =
-            PriceSets::new(&known_margins(input.live), &known_margins(input.game), SPIKE_RATIO);
+        let price_sets = PriceSets::new(&known_margins(input.live), &known_margins(input.game));
         let item_types: HashMap<u32, u32> = input
             .types
             .0
@@ -466,18 +381,12 @@ impl SwitchContext {
             let worse = |code| price_sets.worse(code).unwrap_or(0.0);
             worse(b).total_cmp(&worse(a))
         });
-        let regional = input
-            .regional
-            .iter()
-            .map(|r| ((intern(&r.company), intern(&r.product)), r.bonus))
-            .collect();
         SwitchContext {
             price_sets,
             item_types,
             codes,
             concrete_price: known(input.concrete_price),
             change_item_cost: known(input.change_item_cost),
-            regional,
         }
     }
     /// The game's margin for a company's good, or its own (live) when the game has none.
@@ -488,12 +397,6 @@ impl SwitchContext {
     pub fn products(&self, product: u32) -> Vec<u32> {
         self.codes.iter().copied().filter(|&c| c != product).collect()
     }
-    pub fn spike(&self, code: u32) -> bool {
-        self.price_sets.spike(code)
-    }
-    pub fn ratio(&self, code: u32) -> Option<f64> {
-        self.price_sets.ratio(code)
-    }
 
     /// The company at its place re-tooled onto `product`, from its record;
     /// None onto a good without a known margin, which can't be planned.
@@ -502,8 +405,6 @@ impl SwitchContext {
             product: c.record.product,
             item_type: c.item_type,
             margin: Some(c.record.margin).filter(|m| m.is_finite()),
-            engine_bonus: c.record.engine_bonus,
-            engine_daily_prod: c.record.engine_daily_prod,
             switch: c
                 .record
                 .switched
@@ -514,7 +415,6 @@ impl SwitchContext {
             product,
             self.price_sets.live(product),
             self.item_types.get(&product).copied(),
-            self.regional.get(&(c.record.id, product)).copied(),
             self.change_item_cost,
             self.concrete_price,
         );
@@ -526,7 +426,6 @@ impl SwitchContext {
         retooled.item_type = r.item_type;
         retooled.record.tool_type = tool_type_id(product);
         retooled.record.margin = margin;
-        retooled.record.engine_bonus = r.engine_bonus;
         retooled.record.switched = true;
         retooled.record.switch_cost = r.cost.unwrap_or(0.0);
         retooled.from = r.from;
@@ -540,110 +439,39 @@ impl SwitchContext {
 // --- A company re-tooled where it stands ---
 
 /// A company re-tooled where it stands, as Top Products tries each good:
-/// the re-tooled record takes the company's place, its members read their
-/// saved days on the new good (capped), and keep their tools.
+/// the re-tooled record takes the company's place, and its members keep
+/// their tools.
 pub struct InPlace {
     /// The re-tooled record's index in `plan.companies`.
     at: usize,
-    /// `validate` on the re-tooled snapshot: only the company's record
-    /// changed, and its margin is known (`retool`).
+    /// `validate` on the re-tooled snapshot: of what it reads only the item
+    /// type changed, the margin being known (`retool`).
     valid: bool,
 }
 
 impl InPlace {
-    /// The company at `slot` re-tooled onto `product` in `env`, `members`
-    /// its employees; None onto a good without a known margin. `undo` puts
-    /// it back.
+    /// The company at `slot` re-tooled onto `product` in `env`; None onto a
+    /// good without a known margin. `undo` puts it back.
     fn apply(
         env: &mut Env,
         switches: &SwitchContext,
         slot: usize,
-        members: &[usize],
         product: u32,
     ) -> Option<InPlace> {
         let company = switches.retool(&env.plan.companies[slot], product)?;
-        let overrides = members
-            .iter()
-            .map(|&e| SavedDaysOverride {
-                employee: e,
-                product,
-                days: saved_specialization(env.saved_days(e, product)),
-            })
-            .collect();
         let valid =
-            matches!(company.record.item_type_text.as_deref(), Some("raw" | "product" | "weapon"))
-                && company.record.bonus.is_finite()
-                && company.record.tax.is_finite()
-                && company.capacity.fract() == 0.0
-                && company.capacity >= 1.0;
+            matches!(company.record.item_type_text.as_deref(), Some("raw" | "product" | "weapon"));
         env.plan.companies.push(company);
         let at = env.plan.companies.len() - 1;
         env.company_at[slot] = at;
-        env.set_saved_days_overrides(overrides);
         Some(InPlace { at, valid })
     }
 
     /// The company at `slot` back as it was.
     fn undo(env: &mut Env, slot: usize) {
         env.company_at[slot] = slot;
-        env.set_saved_days_overrides(Vec::new());
         env.plan.companies.pop();
     }
-}
-
-/// `evaluateRetooled`'s input: `{ company, product, switches, arrangement }`,
-/// the company's place in the snapshot, the good, the switch context's
-/// input (`SwitchInput`) and an arrangement (unset: as it stands).
-#[derive(Deserialize)]
-pub struct RetooledInput {
-    pub company: usize,
-    pub product: String,
-    pub switches: SwitchInput,
-    pub arrangement: Option<Vec<Assignment>>,
-}
-
-/// `evaluateRetooled`'s result: the totals with rows; or why the company
-/// can't be projected on the good,
-/// `problem`: `unknownCompany`, `noMargin` (the good has no known margin)
-/// or `notPlannable` (the re-tooled company fails `validate`).
-#[derive(Serialize)]
-pub struct RetooledTotals {
-    totals: Option<Totals>,
-    problem: Option<&'static str>,
-}
-
-impl RetooledTotals {
-    fn problem(kind: &'static str) -> RetooledTotals {
-        RetooledTotals { totals: None, problem: Some(kind) }
-    }
-}
-
-/// The company at place `slot` re-tooled where it stands onto `product`,
-/// as Top Products tries it, and projected over `arrangement` (None: as it
-/// stands).
-pub fn evaluate_retooled(
-    mut env: Env,
-    switches: &SwitchContext,
-    slot: usize,
-    product: &str,
-    arrangement: Option<Vec<Placement>>,
-) -> RetooledTotals {
-    if slot >= env.plan.company_count {
-        return RetooledTotals::problem("unknownCompany");
-    }
-    let id = env.plan.companies[slot].id.clone();
-    let members: Vec<usize> = (0..env.plan.people.len())
-        .filter(|&e| env.plan.company_of[e].is_some_and(|x| env.plan.companies[x].id == id))
-        .collect();
-    let Some(retooled) = InPlace::apply(&mut env, switches, slot, &members, intern(product)) else {
-        return RetooledTotals::problem("noMargin");
-    };
-    if !retooled.valid {
-        return RetooledTotals::problem("notPlannable");
-    }
-    let placements = arrangement.unwrap_or_else(|| env.initial());
-    let totals = env.totals(&placements, /* rows */ true);
-    RetooledTotals { totals: Some(totals), problem: None }
 }
 
 // --- Top Products: each company's best switch on its own ---
@@ -653,7 +481,6 @@ pub fn evaluate_retooled(
 #[derive(Clone)]
 pub struct SwitchCandidate {
     to: u32,
-    tools: f64,
     tool_ids: Vec<usize>,
     live: f64,
     game: f64,
@@ -665,7 +492,7 @@ pub struct SwitchCandidate {
     ratio: Option<f64>,
     payback: f64,
 }
-/// A company's verdict, the candidate picked and every candidate.
+/// A company's verdict, the candidate picked and the ones it is picked from.
 pub struct Row {
     slot: usize,
     verdict: &'static str,
@@ -675,7 +502,6 @@ pub struct Row {
 /// `singleSwitches`' result.
 pub struct SingleSwitches {
     days: f64,
-    floor: f64,
     rows: Vec<Row>,
     env: Env,
 }
@@ -747,7 +573,7 @@ pub fn single_switches(mut env: Env, switches: &SwitchContext) -> SingleSwitches
             (r.value, game_value(&env, &r))
         });
         for product in switches.products(c.record.product) {
-            let Some(retooled) = InPlace::apply(&mut env, switches, slot, &members, product) else {
+            let Some(retooled) = InPlace::apply(&mut env, switches, slot, product) else {
                 continue;
             };
             // The arrangement as it is, and (if anyone is bare) with free tools.
@@ -769,7 +595,6 @@ pub fn single_switches(mut env: Env, switches: &SwitchContext) -> SingleSwitches
                 let n = if tools { bare.len() } else { 0 };
                 row.candidates.push(SwitchCandidate {
                     to: product,
-                    tools: n as f64,
                     tool_ids: free[..n].to_vec(),
                     live,
                     game,
@@ -777,8 +602,8 @@ pub fn single_switches(mut env: Env, switches: &SwitchContext) -> SingleSwitches
                     need,
                     cost,
                     concrete: env.plan.companies[retooled.at].concrete,
-                    spike: switches.spike(product),
-                    ratio: switches.ratio(product),
+                    spike: switches.price_sets.spike(product),
+                    ratio: switches.price_sets.ratio(product),
                     payback: payback(cost, gross),
                 });
             }
@@ -786,7 +611,7 @@ pub fn single_switches(mut env: Env, switches: &SwitchContext) -> SingleSwitches
         }
         // Ties stay in the order the goods were tried.
         sort_list(&mut row.candidates, &|a, b| {
-            b.worse.total_cmp(&a.worse).then(a.tools.total_cmp(&b.tools))
+            b.worse.total_cmp(&a.worse).then(a.tool_ids.len().cmp(&b.tool_ids.len()))
         });
         rows.push(row);
     }
@@ -808,7 +633,7 @@ pub fn single_switches(mut env: Env, switches: &SwitchContext) -> SingleSwitches
             .collect();
         sort_places(&mut holds, &|a, b| {
             let (x, y) = (&row.candidates[a], &row.candidates[b]);
-            y.live.total_cmp(&x.live).then(x.tools.total_cmp(&y.tools)).then(a.cmp(&b))
+            y.live.total_cmp(&x.live).then(x.tool_ids.len().cmp(&y.tool_ids.len())).then(a.cmp(&b))
         });
         holds.first().copied()
     };
@@ -824,7 +649,7 @@ pub fn single_switches(mut env: Env, switches: &SwitchContext) -> SingleSwitches
             .filter_map(|r| pick(r, &free).map(|x| (r.slot, x)))
             .filter(|&(s, x)| {
                 let c = &rows[s].candidates[x];
-                pays(c) && c.tools != 0.0
+                pays(c) && !c.tool_ids.is_empty()
             })
             .collect();
         sort_list(&mut next, &|&(slot_a, a), &(slot_b, b)| {
@@ -855,49 +680,11 @@ pub fn single_switches(mut env: Env, switches: &SwitchContext) -> SingleSwitches
         };
         row.pick = Some(x);
     }
-    SingleSwitches { days, floor, rows, env }
+    SingleSwitches { days, rows, env }
 }
 
 impl Serialize for SingleSwitches {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        // Tools by their ids.
-        struct ToolIds<'a> {
-            env: &'a Env,
-            tools: &'a [usize],
-        }
-        impl Serialize for ToolIds<'_> {
-            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-                self.tools
-                    .iter()
-                    .map(|&t| &*self.env.plan.tools[t].id)
-                    .collect::<Vec<_>>()
-                    .serialize(s)
-            }
-        }
-        struct CandidateOut<'a> {
-            env: &'a Env,
-            candidate: &'a SwitchCandidate,
-        }
-        impl Serialize for CandidateOut<'_> {
-            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-                let x = self.candidate;
-                let mut m = s.serialize_map(None)?;
-                m.serialize_entry("to", &*string(x.to).unwrap_or_default())?;
-                m.serialize_entry("tools", &x.tools)?;
-                m.serialize_entry("toolIds", &ToolIds { env: self.env, tools: &x.tool_ids })?;
-                for (k, v) in
-                    [("live", x.live), ("game", x.game), ("worse", x.worse), ("need", x.need)]
-                {
-                    m.serialize_entry(k, &v)?;
-                }
-                m.serialize_entry("cost", &x.cost)?;
-                m.serialize_entry("concrete", &x.concrete)?;
-                m.serialize_entry("spike", &x.spike)?;
-                m.serialize_entry("ratio", &x.ratio)?;
-                m.serialize_entry("payback", &x.payback)?;
-                m.end()
-            }
-        }
         struct RowOut<'a> {
             result: &'a SingleSwitches,
             row: &'a Row,
@@ -914,11 +701,7 @@ impl Serialize for SingleSwitches {
                 }
                 m.serialize_entry("verdict", r.verdict)?;
                 m.serialize_entry("to", &x.map(|x| string(x.to).unwrap_or_default()).as_deref())?;
-                m.serialize_entry("tools", &x.map_or(0.0, |x| x.tools))?;
-                m.serialize_entry(
-                    "toolIds",
-                    &ToolIds { env, tools: x.map_or(&[][..], |x| &x.tool_ids) },
-                )?;
+                m.serialize_entry("tools", &x.map_or(0, |x| x.tool_ids.len()))?;
                 m.serialize_entry(
                     "gain",
                     &x.map(|x| LiveAndGame { live: x.live / days, game: x.game / days }),
@@ -928,19 +711,11 @@ impl Serialize for SingleSwitches {
                 m.serialize_entry("cost", &x.and_then(|x| x.cost))?;
                 m.serialize_entry("concrete", &x.map_or(0.0, |x| x.concrete))?;
                 m.serialize_entry("payback", &x.map(|x| x.payback))?;
-                m.serialize_entry(
-                    "candidates",
-                    &r.candidates
-                        .iter()
-                        .map(|candidate| CandidateOut { env, candidate })
-                        .collect::<Vec<_>>(),
-                )?;
                 m.end()
             }
         }
-        let mut m = s.serialize_map(Some(3))?;
+        let mut m = s.serialize_map(Some(2))?;
         m.serialize_entry("days", &self.days)?;
-        m.serialize_entry("floor", &self.floor)?;
         m.serialize_entry(
             "rows",
             &self.rows.iter().map(|row| RowOut { result: self, row }).collect::<Vec<_>>(),

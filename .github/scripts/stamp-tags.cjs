@@ -16,7 +16,9 @@
 // The ?w= tags go first, so the tag of the script that holds them covers
 // the stamped text. A ?v= or ?w= tag this can't stamp stops it.
 //
-// Usage: node .github/scripts/stamp-tags.cjs <site directory>
+// Usage: node .github/scripts/stamp-tags.cjs <site directory> [list file]
+//   The list, for keep-files.cjs: every stamped address (the .wasm's and the
+//   workers' imports' too) with the sha256 of its file, as JSON.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -30,8 +32,8 @@ function fail(message) {
   process.exit(1);
 }
 
-const [site, ...extra] = process.argv.slice(2);
-if (!site || extra.length) fail('takes one argument, the site directory.');
+const [site, listFile, ...extra] = process.argv.slice(2);
+if (!site || extra.length) fail('takes the site directory and, if wanted, a file for the list.');
 
 const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
 function read(rel, from) {
@@ -39,11 +41,14 @@ function read(rel, from) {
   if (!fs.existsSync(file)) fail(`${from} names ${rel}, which isn't in ${site}.`);
   return fs.readFileSync(file);
 }
+const addresses = new Map();   // each stamped address, and its file
 // One file: its sha256. Several: the sha256 of their `sha256sum` lines.
-function tagOf(files, from) {
+function tagOf(files, from, key) {
   const digest = files.length === 1 ? sha256(read(files[0], from))
     : sha256(files.map(f => `${sha256(read(f, from))}  ${f}\n`).join(''));
-  return digest.slice(0, 8);
+  const tag = digest.slice(0, 8);
+  for (const f of files) addresses.set(`${f}?${key}=${tag}`, f);
+  return tag;
 }
 
 // Replaces every match of `url` (flags dg, the tag's text in the group
@@ -80,7 +85,7 @@ for (const name of fs.readdirSync(path.join(site, 'js')).filter(f => f.endsWith(
   const rel = `js/${name}`, file = path.join(site, rel);
   const { text, count } = stampAll(fs.readFileSync(file, 'utf8'), rel,
     /(?<q>['"`])(?<worker>js\/[\w./-]+\.js)\?w=(?<tag>[\w.-]*)\k<q>/dg, /(?<=\?w=)[\w.-]/g, "a quoted 'js/….js?w=…' URL",
-    ({ q, worker }) => `${q}${worker}?w=${tagOf([worker, ...importsOf(worker, rel)], rel)}${q}`);
+    ({ q, worker }) => `${q}${worker}?w=${tagOf([worker, ...importsOf(worker, rel)], rel, 'w')}${q}`);
   if (count) fs.writeFileSync(file, text);
   workerTags += count;
 }
@@ -89,7 +94,8 @@ for (const name of fs.readdirSync(path.join(site, 'js')).filter(f => f.endsWith(
 const page = path.join(site, 'index.html');
 const { text, count: pageTags } = stampAll(fs.readFileSync(page, 'utf8'), 'index.html',
   /\b(?<attr>src|href|data-worker)="(?<url>[^"?#]+)\?v=(?<tag>[\w.-]*)"/dg, /(?<=\?v=)/g, 'src="…?v=…", href or data-worker',
-  ({ attr, url }) => `${attr}="${url}?v=${tagOf(SHARED[url] || [url], 'index.html')}"`);
+  ({ attr, url }) => `${attr}="${url}?v=${tagOf(SHARED[url] || [url], 'index.html', 'v')}"`);
 fs.writeFileSync(page, text);
+if (listFile) fs.writeFileSync(listFile, JSON.stringify(Object.fromEntries([...addresses].map(([address, file]) => [address, sha256(read(file, address))]))));
 
 console.log(`stamp-tags: ${pageTags} ?v= tags in index.html, ${workerTags} ?w= worker tags in js/`);

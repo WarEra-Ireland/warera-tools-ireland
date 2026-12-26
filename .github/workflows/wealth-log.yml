@@ -2,10 +2,10 @@ name: Wealth logger
 
 on:
   schedule:
-    # Twice a day, late UTC, for redundancy: if one run fails (API hiccup,
-    # etc.) the other still captures the day. History is daily-deduped, so
-    # both land on the same day's single point (latest wins) — the page reads
-    # the live value for "today" regardless.
+    # Twice a day for redundancy: if one run fails (API hiccup, etc.) the
+    # other still captures the day. GitHub often starts them hours late,
+    # usually after midnight. Two runs on one UTC day leave one point, the
+    # later one's, and the page reads the live value for "today" regardless.
     - cron: "37 21 * * *"   # 21:37 UTC
     - cron: "37 23 * * *"   # 23:37 UTC
   workflow_dispatch:
@@ -41,7 +41,7 @@ jobs:
         run: |
           git config user.name "wealth-log-bot"
           git config user.email "wealth-log-bot@users.noreply.github.com"
-          git add data/wealth 2>/dev/null || true
+          git add data/wealth
           if git diff --cached --quiet; then
             echo "no changes"
           else
@@ -63,5 +63,3 @@ jobs:
     uses: ./.github/workflows/site.yml
     with:
       ref: ${{ needs.log.outputs.pushed }}
-
-# registered on fork 2026-09-01

@@ -31,6 +31,17 @@ const BattleIntel = (() => {
     const saved = players.get(id);
     return saved && now - saved.at < TTL ? saved : null;
   };
+  /** Reads these players' records: a map of those that came back, by id. */
+  async function readPlayers(ids, source, options) {
+    const at = Date.now(), read = new Map();
+    const users = await trpcManyValues('user.getUserById', ids.map(userId => ({ userId })), { fresh: true, ...options });
+    users.forEach((user, i) => {
+      if (user?._id !== ids[i]) return;
+      remember(user, at, source);
+      read.set(user._id, user);
+    });
+    return read;
+  }
   if (typeof GameData !== 'undefined') {
     const profiles = new Set(['user.getMe', 'user.getUserById', 'user.getUserLite']);
     for (const name of [...profiles, 'mu.getById', 'battle.getById', 'country.getAllCountries', 'round.getLastHits']) GameData.want(name);
@@ -78,10 +89,6 @@ const BattleIntel = (() => {
     return ['HP ' + read('health'), 'Food slots ' + read('hunger')];
   }
 
-  const bars = user => readings(user).join('  ·  ');
-
-  const duration = DamageRules.duration;
-
   // The pill phase running now, or '' for neither. The game sets the
   // debuff's end only once the buff is over, and a player with neither has
   // no effects on their record.
@@ -89,7 +96,7 @@ const BattleIntel = (() => {
     for (const [name, key] of [['Buff', 'buffEndAt'], ['Debuff', 'debuffEndAt']]) {
       const end = user?.buffs?.[key];
       const left = (typeof end === 'number' ? end : Date.parse(end)) - now;
-      if (left > 0) return name + ' ends in ' + duration(Math.ceil(left / 60000));
+      if (left > 0) return name + ' ends in ' + formatDuration(Math.ceil(left / 60000) * 60000);
     }
     return '';
   }
@@ -132,11 +139,8 @@ const BattleIntel = (() => {
       rememberHits({ data: got, input: { roundId: state.round } });
       const hits = [...heard.values()].filter(h => h.round === state.round && !state.hits.has(h._id));
       // The newest first: a pill taken since a hit leaves it saying nothing.
-      const unread = [...new Set(hits.map(h => h.user).reverse())].filter(id => !players.has(id)).slice(0, 20), at = Date.now();
-      if (unread.length) {
-        const users = await trpcManyValues('user.getUserById', unread.map(userId => ({ userId })), { fresh: true, retry: false });
-        users.forEach((user, i) => { if (user?._id === unread[i]) remember(user, at, 'batch'); });
-      }
+      const unread = [...new Set(hits.map(h => h.user).reverse())].filter(id => !players.has(id)).slice(0, 20);
+      if (unread.length) await readPlayers(unread, 'batch', { retry: false });
       for (const h of hits) {
         const bonus = DamageRules.battleBonus(h, players.get(h.user)?.user.fight, config, Date.now());
         if (bonus) state.hits.set(h._id, { user: h.user, side: h.side, ordered: hasOrder(state, h.user, h.side), bonus });
@@ -212,21 +216,27 @@ const BattleIntel = (() => {
     return ties.join(' + ');
   }
 
+  // Every row of a list the game gives in pages, read while `active` holds.
+  async function pages(name, input, active = () => true) {
+    const rows = [], seen = new Set();
+    let cursor;
+    do {
+      const page = await trpc(name, { ...input, limit: 100, ...(cursor ? { cursor } : {}) }, { fresh: true });
+      if (!Array.isArray(page?.items)) throw Error('Missing rows');
+      rows.push(...page.items);
+      cursor = page.nextCursor;
+      if (cursor && seen.has(cursor)) throw Error('Repeated page');
+      seen.add(cursor);
+    } while (cursor && active());
+    return rows;
+  }
+
   async function battles(id) {
     if (id) {
       const loaded = recent('battle.getById');
       return [loaded?._id === id ? loaded : await trpc('battle.getById', { battleId: id }, { fresh: true })];
     }
-    const rows = [], seen = new Set();
-    let cursor;
-    do {
-      const page = await trpc('battle.getBattles', { isActive: true, limit: 100, ...(cursor ? { cursor } : {}) }, { fresh: true });
-      rows.push(...(Array.isArray(page) ? page : page.items));
-      cursor = page.nextCursor;
-      if (cursor && seen.has(cursor)) throw Error('Repeated battle page');
-      seen.add(cursor);
-    } while (cursor);
-    return rows;
+    return pages('battle.getBattles', { isActive: true });
   }
 
   const profile = /^\/user\/([a-f0-9]{24})\/?$/i;
@@ -277,12 +287,11 @@ const BattleIntel = (() => {
     const icon = skillIcon(fill);
     const value = caption?.cloneNode(false) || document.createElement('span');
     shell.style.cssText += ';position:relative;display:flex;flex:1 1 98px;min-width:0;width:100%;max-width:175px;align-items:center;';
-    const height = 16;
     shell.style.height = '16px';
     shell.style.minHeight = '0';
     track.style.minHeight = '0';
-    track.style.cssText += ';display:block;position:relative;width:100%;overflow:hidden;height:' + height + 'px;';
-    if (!fill) track.style.cssText += 'background:#172225;border-radius:4px;box-shadow:0 0 0 1px #090e0f;';
+    track.style.cssText += ';display:block;position:relative;width:100%;overflow:hidden;height:16px;';
+    if (!fill) track.style.cssText += `background:${GameLook.colour.field};border-radius:4px;box-shadow:0 0 0 1px ${GameLook.colour.edge};`;
     if (!fill) ink.style.background = GameLook.bar(colour);
     ink.style.cssText += ';display:block;width:100%;height:100%;transform-origin:left;transform:scaleX(' +
       (Number.isFinite(fraction) ? Math.min(1, Math.max(0, fraction)) : 0) + ');';
@@ -316,7 +325,7 @@ const BattleIntel = (() => {
     track.setAttribute('role', 'img');
     track.setAttribute('aria-label', label);
     track.style.cssText = 'display:flex;align-items:center;justify-content:center;position:relative;isolation:isolate;overflow:hidden;'
-      + 'height:100%;border-radius:4px;background:#111b1e;box-shadow:0 0 0 1px #090e0f,inset 0 0 0 1px #243437;'
+      + 'height:100%;border-radius:4px;background:#111b1e;box-shadow:0 0 0 1px ' + GameLook.colour.edge + ',inset 0 0 0 1px #243437;'
       + 'min-width:max-content;box-sizing:border-box;padding:0 1px;gap:var(--icon-gap,2px);color:#f1f6f7;flex:0 1 var(--' + skill + ');';
     ink.style.cssText = 'position:absolute;inset:0 auto 0 0;z-index:-1;width:' + Math.min(100, Math.max(0, fraction * 100)) + '%;'
       + 'background:linear-gradient(45deg,' + (health ? '#166947,#258458' : '#8a3f35,#b15242') + ')';
@@ -402,13 +411,13 @@ const BattleIntel = (() => {
           // A pill counted but not taken yet, where a running one has its timer.
           if (pill && items.length < 2) {
             const icon = markIcon('green');
-            icon.style.color = '#7aa1a9';
+            icon.style.color = GameLook.colour.muted;
             mark.append(icon);
           }
           continue;
         }
         if (!skill) {
-          tag.style.cssText = tagStyle + 'color:' + (colour === 'green' ? '#9fccaa' : '#f6a7a4');
+          tag.style.cssText = tagStyle + 'color:' + GameLook.schemes[colour].text;
           tag.setAttribute('aria-label', label);
           timer = document.createElement('span');
           timer.textContent = label.split(' in ')[1].replace(' 0m', '').replace(' ', '');
@@ -477,7 +486,6 @@ const BattleIntel = (() => {
   }
 
   function markSides(state, root, sides) {
-    if (sides.length !== 2) return;
     // The scoreboard puts defenders on the left. The flag links are
     // fixed-size images, so use a separate line on their shared card.
     const [attacker, defender] = sides;
@@ -488,6 +496,8 @@ const BattleIntel = (() => {
     }
     if (attacker.tie && defender.tie) items.push(['Check MU orders', 'red']);
     if (!items.length && state.id) items.push([state.complete ? 'No listed ties' : 'Ties unavailable', 'gray']);
+    // A card in the list without a tie gets no line, so its layout isn't read.
+    if (!items.length) return;
     if (state.id) {
       const flags = sides.map(side => document.querySelector('a[href$="/country/' + CSS.escape(side._id) + '"]'));
       if (flags.every(Boolean)) {
@@ -504,9 +514,11 @@ const BattleIntel = (() => {
     if (!state.id && root.clientWidth < 260) {
       for (const item of items) item[0] = item[0].replace('Alliance + Defensive pact', 'Alliance + Pact').replace('Defensive pact', 'Def. pact');
     }
+    const before = state.marks.get(root);
     put(state, root, items);
     const strip = state.marks.get(root);
-    if (strip) {
+    // Styled once: a line that says the same in the same place is the one already there.
+    if (strip && strip !== before) {
       strip.style.cssText += ';flex:0 0 auto;align-self:stretch;align-items:center;width:100%;min-width:0;justify-content:' +
         (attacker.tie && !defender.tie ? 'flex-end' : defender.tie && !attacker.tie ? 'flex-start' : 'center');
       for (const chip of strip.children) chip.style.cssText += ';font-size:11px;white-space:normal;text-align:center;max-width:100%';
@@ -514,7 +526,7 @@ const BattleIntel = (() => {
     if (state.id) {
       const headings = [label(document.body, 'Defenders'), label(document.body, 'Attackers')];
       [defender, attacker].forEach((side, i) => {
-        if (headings[i]) put(state, headings[i], [[side.name + (side.tie ? ' · ' + side.tie : ''),
+        put(state, headings[i], [[side.name + (side.tie ? ' · ' + side.tie : ''),
           side.tie ? (side.tie === 'Defensive pact' ? 'amber' : 'green') : 'gray']]);
       });
     }
@@ -557,7 +569,7 @@ const BattleIntel = (() => {
     } catch { entries = []; }
     if (!entries.length) entries = [...document.querySelectorAll(select)].map(a => [a, linkId(a, profile)]);
     for (const [el, id, rank] of entries) {
-      if (!id || !/^[a-f0-9]{24}$/i.test(id) || !el?.textContent.trim() || el.closest('nav,aside,[role="tooltip"]')) continue;
+      if (!/^[a-f0-9]{24}$/i.test(id) || !el?.textContent.trim() || el.closest('nav,aside,[role="tooltip"]')) continue;
       const box = el.getBoundingClientRect();
       if (!box.width) continue;
       if (warming && rank <= 10 && !state.initial.has(id) && !freshPlayer(id, now)) early.add(id);
@@ -625,50 +637,57 @@ const BattleIntel = (() => {
   // Reads these players' records again, but for those just read.
   async function refreshPlayers(ids) {
     const at = Date.now(), due = ids.filter(id => !freshPlayer(id, at));
-    if (!due.length) return;
-    const users = await trpcManyValues('user.getUserById', due.map(userId => ({ userId })), { fresh: true });
-    users.forEach((user, i) => { if (user?._id === due[i]) remember(user, at, 'batch'); });
+    if (due.length) await readPlayers(due, 'batch');
   }
   // Everyone who has dealt damage in the battle, each on the side they
   // dealt most for, from its rankings. A page is asked for by the rank it
-  // starts after, so all of them can be read together.
+  // starts after, so all of them can be read together. Resolves to { sides
+  // (each fighter's, by id), unread (how many each side has on pages that
+  // didn't load) }.
   const PAGE = 100;
-  const after = rank => 'v2.' + btoa(JSON.stringify([{ t: 'num', v: rank }, { t: 'str', v: 'f'.repeat(24) }])).replace(/=+$/, '');
   async function everyoneIn(battleId) {
-    const input = (side, rank) => ({ battleId, dataType: 'damage', type: 'user', side, limit: PAGE, ...(rank ? { cursor: after(rank) } : {}) });
+    const input = (side, rank) => ({ battleId, dataType: 'damage', type: 'user', side, limit: PAGE, ...(rank ? { cursor: BattleLootCore.cursorAfter(rank) } : {}) });
     const sides = ['defender', 'attacker'];
     const firsts = await Promise.all(sides.map(side => trpc('battleRanking.getRanking', input(side, 0), { fresh: true, retry: true })));
-    const rest = firsts.flatMap((page, i) => Array.from({ length: Math.max(0, Math.ceil((page.itemCount || 0) / PAGE) - 1) }, (_, n) => input(sides[i], (n + 1) * PAGE)));
-    const pages = [...firsts.map((page, i) => [sides[i], page]), ...(await trpcManyValues('battleRanking.getRanking', rest, { fresh: true, maxChunk: 10 })).map((page, i) => [rest[i].side, page])];
-    const most = new Map();
-    for (const [side, page] of pages) for (const row of page?.items || [])
-      if (!(most.get(row.user)?.value >= row.value)) most.set(row.user, { side, value: row.value });
-    return new Map([...most].sort((a, b) => b[1].value - a[1].value).map(([id, { side }]) => [id, side]));
+    const rest = firsts.flatMap((page, i) => Array.from({ length: Math.max(0, Math.ceil((page.itemCount || 0) / PAGE) - 1) }, (_, n) => {
+      const from = (n + 1) * PAGE;
+      return { side: sides[i], from, size: Math.min(PAGE, page.itemCount - from) };
+    }));
+    const later = await trpcManyValues('battleRanking.getRanking', rest.map(({ side, from }) => input(side, from)), { fresh: true, maxChunk: 10 });
+    const most = new Map(), unread = { defender: 0, attacker: 0 };
+    const pages = [...firsts.map((page, i) => ({ side: sides[i], page })), ...rest.map((of, i) => ({ ...of, page: later[i] }))];
+    for (const { side, page, size } of pages) {
+      if (!page) unread[side] += size;
+      for (const row of page?.items || [])
+        if (!(most.get(row.user)?.value >= row.value)) most.set(row.user, { side, value: row.value });
+    }
+    return { sides: new Map([...most].sort((a, b) => b[1].value - a[1].value).map(([id, { side }]) => [id, side])), unread };
   }
   async function everyone(state) {
-    if (state.id) state.sides = await everyoneIn(state.id);
+    let unread = {};
+    if (state.id) ({ sides: state.sides, unread } = await everyoneIn(state.id));
     else {
-      const loaded = recent('mu.getById'), mu = loaded?._id === state.groupId ? loaded : await trpc('mu.getById', { muId: state.groupId }, { fresh: true });
-      state.sides = new Map((mu?.members || []).map(member => [typeof member === 'string' ? member : member._id, 'member']));
+      state.sides = new Map((await roster('mu', state.groupId)).map(member => [typeof member === 'string' ? member : member._id, 'member']));
     }
-    return [...state.sides.keys()];
+    return { sides: state.sides, unread };
   }
 
   /** The ranges of the players in the rows, by id: none until they are asked for. */
   function rangesOf(state, columns) {
     if (columns.size < 2 && !state.ranges) return new Map();
     const HOURS = 12 * DamageRules.HOUR;
+    const sideOf = id => !state.id ? 'member' : state.sides?.get(id) || (sidesOf.get(state.id) || sidesOf.get(state.round))?.get(id);
     state.ranges ??= DamageRanges.create({
       sides: state.id ? [{ key: 'defender', name: 'Defenders' }, { key: 'attacker', name: 'Attackers' }] : [{ key: 'member', name: 'Members' }],
-      everyone: () => everyone(state), refresh: refreshPlayers, tax: id => marketTax(id, true),
+      everyone: () => everyone(state), refresh: refreshPlayers, side: sideOf, tax: id => marketTax(id, true),
       settle: async () => { if (state.id) { await Promise.all([readRound(state), readHits(state)]); await readBonuses(state); } },
       // A military unit's members are in no battle, so they carry no bonus.
       fighter: id => {
         const saved = players.get(id);
         if (!saved) return null;
         const { username, fight, country, mu, cash, gearValue } = saved.user;
-        const side = !state.id ? 'member' : state.sides?.get(id) || (sidesOf.get(state.id) || sidesOf.get(state.round))?.get(id);
-        return { id, name: username, fight, at: saved.at, country, side, cash, value: gearValue,
+        const side = sideOf(id);
+        return { id, name: username, fight, country, side, cash, value: gearValue,
           bonus: state.id ? bonusOf([...state.hits.values()], { id, side, ordered: hasOrder(state, id, side), counted: side && state.bonus?.of({ country, mu, side }) || null }) : 1 };
       },
       periods: now => state.id ? state.standing && DamageOutlook.periods({ ...state.battle, currentRound: state.standing }, DamageView.config(), now)
@@ -714,16 +733,11 @@ const BattleIntel = (() => {
     if (!ids.length) return;
     state.batches++;
     if (warming) for (const id of ids) state.initial.add(id);
-    const requested = Date.now();
     state.loading = true;
-    trpcManyValues('user.getUserById', ids.map(userId => ({ userId })), { fresh: true, retry: false })
-      .then(users => {
+    readPlayers(ids, 'batch', { retry: false })
+      .then(read => {
+        state.playerError = !read.size;
         if (state !== current || location.pathname !== state.pathname) return;
-        state.playerError = false;
-        users.forEach((user, i) => {
-          if (user?._id === ids[i]) remember(user, requested, 'batch');
-        });
-
         if (!document.hidden) draw(state);
       }).catch(() => { state.playerError = true; }).finally(() => {
         state.loading = false;
@@ -799,25 +813,26 @@ const BattleIntel = (() => {
     const end = resetAt(last, days);
     if (!Number.isFinite(end)) return 'Respec unknown';
     if (end <= now) return 'Respec ready';
-    return 'Respec in ' + duration(Math.ceil((end - now) / 60000));
+    return 'Respec in ' + formatDuration(Math.ceil((end - now) / 60000) * 60000);
   }
 
   const builds = {
     combat: ['War', 'red'], economy: ['Eco', 'green'], mixed: ['Mixed', 'amber'], unknown: ['Unknown', 'gray'],
   };
   function profileItems(user) {
-    const [name, colour] = builds[user.build || 'unknown'];
+    const [name, colour] = builds[user.build];
     const reset = resetLabel(user.lastReset, cooldown(), Date.now());
     return [...vitals(user), ...pillItems(user), [name + ' build', colour], [reset, reset === 'Respec ready' ? 'green' : 'gray']];
   }
 
-  function breakdown(kinds) {
+  // `unread`: how many more are on the roster whose build didn't load.
+  function breakdown(kinds, unread = 0) {
     if (!kinds.length) return 'No listed players';
     const counts = { combat: 0, economy: 0, mixed: 0, unknown: 0 };
     for (const kind of kinds) counts[kind]++;
     return Object.entries(counts).filter(([kind, n]) => n || kind === 'combat')
       .map(([kind, n]) => builds[kind][0] + ' ' + Math.round(100 * n / kinds.length) + '% (' + n + ')')
-      .join(' · ') + ' · ' + kinds.length + ' listed';
+      .join(' · ') + ' · ' + kinds.length + (unread ? ' of ' + (kinds.length + unread) + ' read' : ' listed');
   }
 
   const horizons = ['Now', 'In 24h', 'In 3d', 'In 7d'];
@@ -862,11 +877,12 @@ const BattleIntel = (() => {
     else horizons.forEach((label, i) => {
       const row = add(panel, 'div', '', 'display:grid;grid-template-columns:52px 1fr auto;gap:8px;align-items:center;line-height:20px');
       add(row, 'span', label, '');
-      const track = add(row, 'div', '', 'height:9px;overflow:hidden;border-radius:3px;background:#203033');
+      const track = add(row, 'div', '', 'height:9px;overflow:hidden;border-radius:3px;background:' + GameLook.schemes.gray.flat);
       add(track, 'div', '', 'height:100%;background:' + GameLook.bar('green') + ';width:' + counts[i] * 100 / total + '%');
-      add(row, 'span', counts[i] + '/' + total, 'text-align:right;min-width:' + (2 * String(total).length + 2) + 'ch;color:#9fccaa');
+      add(row, 'span', counts[i] + '/' + total, 'text-align:right;min-width:' + (2 * String(total).length + 2) + 'ch;color:' + GameLook.schemes.green.text);
     });
     if (unknown) add(panel, 'div', unknown + ' with unknown timing', 'color:#8daeb4;margin-top:4px');
+    if (state.unread) add(panel, 'div', state.unread + ' could not be read', 'color:#8daeb4;margin-top:4px');
     state.next = Date.now() + 30000;
   }
 
@@ -877,18 +893,7 @@ const BattleIntel = (() => {
       if (!Array.isArray(mu?.members)) throw Error('Missing members');
       return mu.members;
     }
-    const rows = [], seen = new Set();
-    let cursor;
-    do {
-      const page = await trpc('user.getUsersByCountry', { countryId: id, limit: 100, ...(cursor ? { cursor } : {}) }, { fresh: true });
-      const items = page?.items ?? page?.data ?? page;
-      if (!Array.isArray(items)) throw Error('Missing citizens');
-      rows.push(...items);
-      cursor = page.nextCursor ?? page.cursor;
-      if (cursor && seen.has(cursor)) throw Error('Repeated citizen page');
-      seen.add(cursor);
-    } while (cursor && active());
-    return rows;
+    return pages('user.getUsersByCountry', { countryId: id }, active);
   }
 
   async function scan(state, button) {
@@ -901,7 +906,7 @@ const BattleIntel = (() => {
     try {
       const rows = await roster(state.type, state.groupId, active);
       if (!active()) return;
-      const members = new Map(), missing = [];
+      const members = new Map(), missing = [], lost = new Set();
       for (const row of rows) {
         const id = typeof row === 'string' ? row : row?._id;
         if (!id || members.has(id)) continue;
@@ -913,21 +918,24 @@ const BattleIntel = (() => {
       }
       while (missing.length && active()) {
         button.textContent = 'Checking builds · ' + (members.size - missing.length) + '/' + members.size;
-        const ids = missing.splice(0, 100), at = Date.now();
-        const users = await trpcManyValues('user.getUserById', ids.map(userId => ({ userId })),
-          { fresh: true, retry: false, concurrency: 1 });
-        users.forEach((user, i) => {
-          if (user?._id !== ids[i]) return;
-          remember(user, at, 'roster');
-          const member = members.get(user._id);
+        const ids = missing.splice(0, 100), read = await readPlayers(ids, 'roster', { retry: false, concurrency: 1 });
+        for (const id of ids) {
+          const user = read.get(id), member = members.get(id);
+          if (!user) {
+            // The roster may have had their build all the same.
+            if (member.build === 'unknown') lost.add(id);
+            continue;
+          }
           const kind = skillBuild(user.skills).kind;
           if (kind !== 'unknown') member.build = kind;
           if (user.dates) member.lastReset = user.dates.lastSkillsResetAt ?? null;
-        });
+        }
       }
       if (!active()) return;
-      state.members = [...members.values()];
-      button.textContent = breakdown(state.members.map(m => m.build)) + ' ↻';
+      if (lost.size && lost.size === members.size) throw Error('No builds came back');
+      state.unread = lost.size;
+      state.members = [...members].filter(([id]) => !lost.has(id)).map(([, member]) => member);
+      button.textContent = breakdown(state.members.map(m => m.build), lost.size) + ' ↻';
       timeline(state);
     } catch {
       button.textContent = 'Builds unavailable · Retry';
@@ -960,7 +968,7 @@ const BattleIntel = (() => {
       state.panel = document.createElement('div');
       state.panel.style.cssText = 'width:min(100%,420px);margin:0 auto;flex-shrink:0';
       state.timeline = document.createElement('div');
-      state.timeline.style.cssText = 'font-size:12px;color:#b5cbcf;background:#131c1e;border-radius:5px;font-variant-numeric:tabular-nums';
+      state.timeline.style.cssText = `font-size:12px;color:${GameLook.colour.text};background:${GameLook.colour.card};border-radius:5px;font-variant-numeric:tabular-nums`;
       state.panel.append(button, state.timeline);
     }
     row.after(state.panel);
@@ -974,8 +982,7 @@ const BattleIntel = (() => {
       countriesRead = { value: null };
       trpc('country.getAllCountries', {}).then(c => { countriesRead.value = c; }, () => { countriesRead = null; });
     }
-    const list = Array.isArray(loaded) ? loaded : loaded?.items;
-    return list?.find(c => c._id === id)?.taxes?.market || 0;
+    return loaded?.find(c => c._id === id)?.taxes?.market || 0;
   }
 
   // The player's own fight goes by the bars the game draws, which move as
@@ -1019,7 +1026,7 @@ const BattleIntel = (() => {
   }
 
   function diplomacy(state, [countries, rows], country) {
-    const byId = new Map((Array.isArray(countries) ? countries : countries.items).map(c => [c._id, c]));
+    const byId = new Map(countries.map(c => [c._id, c]));
     const home = byId.get(country);
     if (!home) throw Error('Missing diplomacy');
     state.complete = Array.isArray(home.defensivePacts) && [...byId.values()].some(c => c.allianceId);
@@ -1099,7 +1106,7 @@ const BattleIntel = (() => {
   }
   function report() {
     if (!current) return 'inactive';
-    if (current.groupId) return [current.button?.textContent || 'Waiting for roster tabs', current.ranges?.report()].filter(Boolean).join(' · ');
+    if (current.groupId) return [current.button?.textContent || 'Waiting for roster tabs', current.playerError && 'player lookup failed', current.ranges?.report()].filter(Boolean).join(' · ');
     if (current.failed) return 'lookup failed';
     return [current.user ? 'profile' : (current.cards || 0) + ' battle cards',
       current.id && current.visible + ' fighter rows', current.id && current.batches + ' player batches', current.id && current.reused + ' from game', current.playerError && 'player lookup failed',
@@ -1108,6 +1115,6 @@ const BattleIntel = (() => {
       current.marks.size + ' marks', current.templates && current.templates.size + ' native bars',
       current.partial ? 'battle API unavailable' : '', current.busy ? 'loading' : ''].filter(Boolean).join(' · ');
   }
-  return { keep, bars, relation, report, pillLabel, bonusOf, resetLabel, breakdown, availability };
+  return { keep, readings, relation, report, pillLabel, bonusOf, resetLabel, breakdown, availability };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = BattleIntel;

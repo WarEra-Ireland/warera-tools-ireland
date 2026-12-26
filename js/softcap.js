@@ -42,36 +42,28 @@
  *
  *  Priced against the real market. transaction.getPaginatedTransactions with
  *  transactionType 'itemMarket' returns, for every completed sale, both the
- *  price and the item's rolled stat. Reading a page of those per item code
- *  gives a price for each individual roll.
+ *  price and the item's rolled stat. LootCore turns a page of those per item
+ *  code into a price for each individual roll, by the same rules as in the
+ *  tools that sell gear.
  *
  *  Caveats worth keeping in mind: these are prices people PAID in each code's
  *  last 100 sales (a few hours of trading for most gear, about a day for
- *  mythic), not prices currently listed; and a roll with no recent sales
- *  is interpolated from its neighbours and flagged as estimated in the UI. cheapestGear()
- *  survives as the fallback for when the market data doesn't load, and uses a heuristic
+ *  mythic), not prices currently listed; and a roll with too few recent sales
+ *  is priced on the rolls nearest it and flagged as estimated in the UI. cheapestGear()
+ *  is the fallback for when the market data doesn't load, and uses a heuristic
  *  based around the equipment rarity levels.
  *
  *  Access: citizens of The Emerald Accord's member countries (the shared checkAlliance).
  *  The bypass=1 URL param lifts the restriction.
  */
 const GearSoftcapTool = (() => {
-  const $username = document.getElementById('sc-username');
-  const $go       = document.getElementById('sc-go');
-  const $hint     = document.getElementById('sc-hint');
   const $out      = document.getElementById('sc-out');
   const $howto    = document.getElementById('sc-howto');
-  const steps     = makeSteps(document.getElementById('sc-steps'));
+  const steps     = makeSteps(document.getElementById('sc-steps'), ['Finding user', 'Loading game config', 'Reading gear stats', 'Pricing gear']);
   const setStatus = makeStatus(document.getElementById('sc-status'));
 
   const sc_trpc = (endpoint, input) => trpc(endpoint, input, { retry: true });
 
-  // Ascending, so a lower index is the cheaper tier. Mirrors the game's own
-  // rarity enum (common1 ... mythic6).
-  const RARITY_ORDER = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic'];
-
-  // Market pricing. An `itemMarket` transaction carries the sale price AND the item's rolled stat,
-  // so a page of recent sales per item code provides a price-per-ROLL curve.
   const PRICE_SAMPLES = 100;              // per item code; hours of sales for most tiers, about a day for mythic
   const PRICE_TTL_MS  = 10 * 60 * 1000;   // prices move; config doesn't
 
@@ -148,7 +140,7 @@ const GearSoftcapTool = (() => {
         tiersBySlot[item.usage].push({
           code: item.code, rarity: item.rarity,
           min: Number(range[0]), max: Number(range[1]),
-          rank: RARITY_ORDER.indexOf(item.rarity),
+          rank: RARITY_TIERS.indexOf(item.rarity),
         });
       }
       for (const slot of meta.slots) {
@@ -158,82 +150,28 @@ const GearSoftcapTool = (() => {
         }
       }
 
-      const maxSkill = levels.length ? levels[levels.length - 1].value : 0;
       const maxGear = meta.slots.reduce(
         (sum, slot) => sum + Math.max(...tiersBySlot[slot].map(t => t.max)), 0);
 
-      stats[key] = { ...meta, key, softCap, levels, tiersBySlot, maxSkill, maxGear, maxTotal: maxSkill + maxGear };
+      stats[key] = { ...meta, key, softCap, levels, tiersBySlot, maxGear };
     }
     return stats;
   }
 
   // Market prices
-  const median = xs => {
-    const sorted = [...xs].sort((a, b) => a - b);
-    const mid = sorted.length >> 1;
-    return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-  };
-
-  /**
-   * Turn one item code's sales into a price for every roll in its range.
-   *
-   * Each roll's price is the MEDIAN of its sales, not the mean: a single
-   * panic sale or a fat-fingered listing shouldn't move the recommendation.
-   * Coverage is near-complete in practice (every roll of every tier had
-   * sales in the sample except one), but ranges up to 15 wide will
-   * occasionally have a hole, so gaps are linearly interpolated between
-   * their neighbours and the ends are extended proportionally.
-   *
-   * Returns null when the code had no usable sales at all.
-   */
-  function buildCurve(txs, statKey, lo, hi) {
-    const byRoll = new Map();
-    let from = null, to = null;
-    for (const tx of txs) {
-      const item = tx?.item;
-      const roll = Number(item?.skills?.[statKey]);
-      const money = Number(tx?.money);
-      if (!Number.isFinite(roll) || roll < lo || roll > hi) continue;
-      if (!Number.isFinite(money) || money <= 0) continue;
-      if (!byRoll.has(roll)) byRoll.set(roll, []);
-      byRoll.get(roll).push(money);
-      const at = tx.createdAt;
-      if (at) { if (!from || at < from) from = at; if (!to || at > to) to = at; }
-    }
-    const observed = [...byRoll.entries()]
-      .map(([roll, sales]) => ({ roll, price: median(sales), n: sales.length }))
-      .sort((a, b) => a.roll - b.roll);
-    if (!observed.length) return null;
-
-    const curve = new Map();
-    for (const o of observed) curve.set(o.roll, { price: o.price, n: o.n });
-    for (let roll = lo; roll <= hi; roll++) {
-      if (curve.has(roll)) continue;
-      let below = null, above = null;
-      for (const o of observed) {
-        if (o.roll < roll) below = o;
-        else if (!above) above = o;
-      }
-      const price = (below && above)
-        ? below.price + (above.price - below.price) * (roll - below.roll) / (above.roll - below.roll)
-        : (below || above).price * (roll / (below || above).roll);
-      curve.set(roll, { price, n: 0 });   // n = 0 marks an interpolated point
-    }
-    return { byRoll: curve, samples: observed.reduce((s, o) => s + o.n, 0), from, to };
-  }
 
   /**
    * Fetch recent market sales for every gear code the soft-capped stats can
-   * use and build the price curves. All 18 codes are the same procedure with
+   * use and price every roll. All 18 codes are the same procedure with
    * different inputs, so they go out as a single tRPC batch - one round trip
    * and one rate-limit hit instead of eighteen. Cached for PRICE_TTL_MS.
    *
    * Degrades rather than fails: a code that errors or has never sold is
    * simply absent, and if a whole slot ends up unpriced the recommender
-   * falls back to the old rarity ordering. Losing prices should cost you
+   * falls back to the rarity ordering. Losing prices should cost you
    * precision, not the tool.
    */
-  async function loadPrices(stats) {
+  async function loadPrices(stats, step) {
     if (priceCache && Date.now() - priceCache.at < PRICE_TTL_MS) return priceCache.prices;
 
     const wanted = [];
@@ -243,33 +181,30 @@ const GearSoftcapTool = (() => {
       }
     }
 
-    const byCode = {};
+    const byCode = {}, now = Date.now();
+    let samples = 0, to = null;
     const pages = await trpcManyValues('transaction.getPaginatedTransactions',
       wanted.map(({ tier }) => ({
         transactionType: 'itemMarket', itemCode: tier.code, limit: PRICE_SAMPLES,
       })),
       { onProgress: (done, total) => {
-        steps.setStep(4, 'active', { count: `${done}/${total}` });
+        step(4, 'active', { count: `${done}/${total}` });
       } });
     pages.forEach((page, index) => {
       const { tier, statKey } = wanted[index];
-      const items = page?.items;
-      if (!Array.isArray(items) || !items.length) return;
-      const curve = buildCurve(items, statKey, tier.min, tier.max);
-      if (curve) byCode[tier.code] = curve;
+      const item = { stats: [{ key: statKey, lo: tier.min, hi: tier.max }] };
+      const sales = LootCore.salesOf(item, page?.items), grid = LootCore.priceGrid(item, sales, { now });
+      if (!grid) return;
+      byCode[tier.code] = grid.cells;
+      samples += grid.samples;
+      for (const { at } of sales) if (at > to) to = at;
     });
 
     // Don't cache a total failure - that's an outage, and the next click
     // should be a real retry rather than 10 minutes of cached nothing.
     if (!Object.keys(byCode).length) return null;
 
-    let samples = 0, from = null, to = null;
-    for (const c of Object.values(byCode)) {
-      samples += c.samples;
-      if (c.from && (!from || c.from < from)) from = c.from;
-      if (c.to && (!to || c.to > to)) to = c.to;
-    }
-    const prices = { byCode, samples, from, to, codes: Object.keys(byCode).length, wanted: wanted.length };
+    const prices = { byCode, samples, to, codes: Object.keys(byCode).length, wanted: wanted.length };
     priceCache = { at: Date.now(), prices };
     return prices;
   }
@@ -290,8 +225,6 @@ const GearSoftcapTool = (() => {
    * Returns null when `need` is beyond even full mythic in every slot.
    */
   function cheapestGear(stat, need) {
-    if (need <= 0) return { combo: [], need: 0 };
-
     const slots = stat.slots;
     let best = null;
 
@@ -325,69 +258,61 @@ const GearSoftcapTool = (() => {
       combo.push({ slot: slots[i], ...tier, spec });
       remaining -= spec;
     });
-    return { combo, need };
+    return { combo };
   }
 
   /**
    * Cheapest way to buy `need` points, priced against real market sales.
    *
-   * This supersedes cheapestGear's rarity ordering wherever prices are
-   * available. The rarity heuristic's blind spot was never the ordering
-   * of tiers - it was that it treated every roll inside a tier as
-   * interchangeable. It isn't: an epic chest rolled at 25 sells for about
-   * a third less than one rolled at 30, so "one uncommon plus a max-roll
-   * epic" loses badly to "a mid-roll epic plus an uncommon" even though
-   * the rarity combination looks worse on paper.
-   *
-   * Solved as a small knapsack over slots. Each slot offers every priced
-   * (tier, roll) pair plus the empty slot - leaving a slot bare is a real
-   * option when the target is low enough, and the old code could never
-   * express it. States are capped at `need`, because overshooting the bar
-   * is free: the extra points do nothing, so all that matters is the bill.
+   * Rolls inside a tier differ in price: an epic chest rolled at 25 sells
+   * for about a third less than one rolled at 30. So it is a small knapsack
+   * over slots, where each slot offers every priced (tier, roll) pair, or
+   * nothing. Points are capped at `need`, because overshooting is free: the
+   * extra points do nothing, so all that matters is the bill. Of two equal
+   * bills the one with more points wins: rolls that share a price do so
+   * because the better one sold for no more than the worse.
    *
    * Returns null if any slot has no priced tier at all, which sends the
    * caller back to the rarity ordering rather than quoting half a loadout.
    */
   function cheapestPricedGear(stat, need, prices) {
-    if (need <= 0) return { combo: [], need: 0, total: 0, priced: true };
-
     const slots = stat.slots;
     const options = slots.map(slot => {
       const opts = [{ roll: 0, price: 0, tier: null }];
       for (const tier of stat.tiersBySlot[slot]) {
-        const curve = prices.byCode[tier.code];
-        if (!curve) continue;
-        for (let roll = tier.min; roll <= tier.max; roll++) {
-          const point = curve.byRoll.get(roll);
-          if (point) opts.push({ roll, price: point.price, tier, n: point.n });
-        }
+        for (const { roll: [roll], price, own } of prices.byCode[tier.code] || []) opts.push({ roll, price, tier, own });
       }
       return opts;
     });
     if (options.some(o => o.length <= 1)) return null;
 
-    // dp[j] = cheapest bill covering j points, j clamped at `need`.
-    let dp = new Array(need + 1).fill(Infinity);
-    dp[0] = 0;
+    // dp[j] = cheapest bill covering j points, j clamped at `need`, and the
+    // points it really buys.
+    const none = { cost: Infinity, points: 0 };
+    let dp = new Array(need + 1).fill(none);
+    dp[0] = { cost: 0, points: 0 };
     const trail = [];
     for (const opts of options) {
-      const next = new Array(need + 1).fill(Infinity);
+      const next = new Array(need + 1).fill(none);
       const pick = new Array(need + 1).fill(null);
       for (let j = 0; j <= need; j++) {
-        if (dp[j] === Infinity) continue;
+        if (dp[j] === none) continue;
         for (const o of opts) {
           const k = Math.min(need, j + o.roll);
-          const cost = dp[j] + o.price;
-          if (cost < next[k]) { next[k] = cost; pick[k] = { from: j, opt: o }; }
+          const cost = dp[j].cost + o.price, points = dp[j].points + o.roll;
+          if (cost < next[k].cost || (cost === next[k].cost && points > next[k].points)) {
+            next[k] = { cost, points };
+            pick[k] = { from: j, opt: o };
+          }
         }
       }
       dp = next;
       trail.push(pick);
     }
-    if (dp[need] === Infinity) return null;
+    if (dp[need] === none) return null;
 
     // Overshoot has two very different causes. Either landing exactly on
-    // `need` was possible and clearing it just came out cheaper, or the
+    // `need` was possible and clearing it just cost no more, or the
     // tiers leave a gap over it - epic boots stop at 25 and legendary
     // start at 31, so a target of 28 cannot be hit at all. The advice
     // should say which, so walk the same options for exact reachability.
@@ -411,10 +336,10 @@ const GearSoftcapTool = (() => {
       j = step.from;
     }
     const combo = chosen.map((o, i) => o.tier
-      ? { slot: slots[i], ...o.tier, spec: o.roll, price: o.price, samples: o.n }
+      ? { slot: slots[i], ...o.tier, spec: o.roll, price: o.price, own: o.own }
       : { slot: slots[i], empty: true, spec: 0, price: 0 });
 
-    return { combo, need, exact, total: combo.reduce((sum, c) => sum + c.price, 0), priced: true };
+    return { combo, exact, total: combo.reduce((sum, c) => sum + c.price, 0), priced: true };
   }
 
   /** Price-optimal when the market data is there, rarity ordering when it isn't. */
@@ -428,43 +353,6 @@ const GearSoftcapTool = (() => {
   }
 
   // Data loading
-
-  /**
-   * Resolve a username to the correct user ID.
-   *
-   * search.searchAnything is fuzzy and relevance-ranked, so userIds[0] is
-   * NOT guaranteed to be an exact username match. Pull lite profiles for
-   * the top results and keep the exact case-insensitive match; never fall
-   * back to the top hit, report what came back instead.
-   */
-  async function resolveUser(username) {
-    const search = await sc_trpc('search.searchAnything', { searchText: username });
-    const candidateIds = search?.userIds || [];
-    if (!candidateIds.length) throw new Error(`No user found matching "${username}"`);
-
-    const top = candidateIds.slice(0, 10);
-    steps.setStep(1, 'active', {
-      sub: `Verifying username among ${candidateIds.length} match${candidateIds.length === 1 ? '' : 'es'}`,
-      count: `0/${top.length}`,
-    });
-
-    const profiles = await trpcManyValues('user.getUserLite',
-      top.map(userId => ({ userId })));
-    steps.setStep(1, 'active', { count: `${profiles.filter(Boolean).length}/${top.length}` });
-
-    const normalise = s => (s || '').toLowerCase().trim();
-    const target = normalise(username);
-    const known = profiles.filter(Boolean);
-    const exact = known.find(u => normalise(u.username) === target);
-    if (exact) return { userId: exact._id, username: exact.username, country: exact.country };
-
-    const found = known.map(u => u.username).filter(Boolean);
-    if (!found.length) throw new Error(`Could not verify any username matching "${username}"`);
-    throw new Error(
-      `No exact match for "${username}". ` +
-      `Search returned: ${found.slice(0, 5).join(', ')}${found.length > 5 ? '…' : ''}`
-    );
-  }
 
   /**
    * Compare our local formula against the server's own totalAfterSoftCap.
@@ -482,66 +370,68 @@ const GearSoftcapTool = (() => {
     return mismatches;
   }
 
-  async function analyse(username) {
-    steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
-    const resolved = await resolveUser(username);
-    steps.setStep(1, 'done', { count: `→ ${resolved.username}` });
+  // `live`: whether this is still the player asked for. An overtaken run
+  // leaves the steps panel to the new one.
+  async function analyse(username, live) {
+    const step = steps.setStepWhile(live);
+    step(1, 'active', { sub: `Searching for "${username}"` });
+    const { user: player } = await findPlayer(username, { onProgress: (done, total, matches) => step(1, 'active', {
+      sub: `Verifying username among ${matches} match${matches === 1 ? '' : 'es'}`, count: `${done}/${total}` }) });
+    step(1, 'done', { count: `→ ${player.username}` });
 
-    // The alliance gate, before any further loading. bypass=1 lifts it.
-    await checkAlliance(resolved);
-
-    steps.setStep(2, 'active', { sub: 'Reading soft caps and equipment tiers' });
+    step(2, 'active', { sub: 'Reading soft caps and equipment tiers' });
     if (!config) config = parseConfig(await sc_trpc('gameConfig.getGameConfig', {}));
-    steps.setStep(2, 'done', {
+    step(2, 'done', {
       count: Object.values(config).map(s => `${s.label} cap ${s.softCap}`).join(' · '),
     });
 
-    steps.setStep(3, 'active', { sub: `Reading ${resolved.username}'s armor and dodge` });
-    const user = await sc_trpc('user.getUserById', { userId: resolved.userId });
+    step(3, 'active', { sub: `Reading ${player.username}'s armor and dodge` });
+    const user = await sc_trpc('user.getUserById', { userId: player._id });
     const skills = user?.skills;
-    if (!skills) throw new Error(`Could not read skills for "${resolved.username}"`);
+    if (!skills) throw new Error(`Could not read skills for "${player.username}"`);
 
     const rows = Object.values(config).map(stat => {
       const s = skills[stat.key] || {};
       const total = Number(s.total) || 0;
       const skill = Number(s.value) || 0;              // null when no points spent
       const gear = Number(s.equipment) || 0;
-      return { stat, total, skill, gear, apiPct: Number.isFinite(s.totalAfterSoftCap) ? s.totalAfterSoftCap : null };
+      return { stat, total, skill, gear, level: Number(s.level) || 0, mastery: SkillRules.masteryOf(s) };
     });
-    steps.setStep(3, 'done', { count: rows.map(r => `${r.stat.label} ${effective(r.total, r.stat.softCap)}%`).join(' · ') });
+    step(3, 'done', { count: rows.map(r => `${r.stat.label} ${effective(r.total, r.stat.softCap)}%`).join(' · ') });
 
     // If the market data doesn't come back, the recommender falls back to
     // rarity ordering, so a failure here must never take the whole analysis down with it.
-    steps.setStep(4, 'active', { sub: 'Reading recent gear sales' });
-    const prices = await loadPrices(config).catch(() => null);
-    steps.setStep(4, 'done', {
+    step(4, 'active', { sub: 'Reading recent gear sales' });
+    const prices = await loadPrices(config, step).catch(() => null);
+    step(4, 'done', {
       count: prices
         ? `${prices.samples} sales · ${prices.codes}/${prices.wanted} items`
         : 'unavailable — ranking by rarity',
     });
 
-    return { username: resolved.username, rows, prices, mismatches: checkAgainstApi(config, skills) };
+    return { username: player.username, rows, prices, mismatches: checkAgainstApi(config, skills) };
   }
 
   // Rendering
 
-  const pct = n => `${n}%`;
-  const coins = v => (v >= 100 ? Math.round(v).toLocaleString() : v.toFixed(2));
+  const pct = n => `${Figures.num(n)}%`;
+  const coins = v => Figures.num(v, v >= 100 ? 0 : 2);
 
   function renderCard(row, prices) {
-    const { stat, total, skill, gear } = row;
+    const { stat, gear } = row;
     // Plan-ahead: the skill level selector may differ from what's equipped.
-    const planLevel = Number.isFinite(row.planLevel) ? row.planLevel : levelForValue(stat, skill);
-    const planSkill = stat.levels.find(l => l.level === planLevel)?.value ?? skill;
+    const levels = levelsOf(row);
+    const planLevel = Number.isFinite(row.planLevel) ? row.planLevel : row.level;
+    const planSkill = levels.find(l => l.level === planLevel).value;
     const planTotal = planSkill + gear;
 
-    // The ceiling is skill max + gear max, straight from gameConfig - armor
-    // and dodge have no separate hard cap (no skillOverflow entry, unlike
+    // The ceiling is skill max (with the player's mastery) + gear max, straight
+    // from gameConfig - armor and dodge have no separate hard cap (no skillOverflow entry, unlike
     // criticalChance and precision). Take the player's own total if it ever
     // exceeds that, so a balance patch that raises the real ceiling degrades
     // into a slightly long band table rather than a table missing the band
     // the player is actually standing in.
-    const ceiling = Math.max(stat.maxTotal, planTotal);
+    const ceiling = Math.max(levels[levels.length - 1].value + stat.maxGear, planTotal);
     const band = bandFor(planTotal, stat.softCap, ceiling);
     const wasted = planTotal - band.lo;
     // Assuming skill points can't be unspent, so the skill contribution is a floor:
@@ -560,8 +450,8 @@ const GearSoftcapTool = (() => {
       ? '<span class="verdict optimal">No wasted points</span>'
       : `<span class="verdict ${wasted > 2 ? 'huge' : 'move'}">${wasted} wasted point${wasted === 1 ? '' : 's'}</span>`;
 
-    const levelOpts = stat.levels.map(l =>
-      `<option value="${l.level}"${l.level === planLevel ? ' selected' : ''}>Lv ${l.level} (+${l.value})</option>`
+    const levelOpts = levels.map(l =>
+      `<option value="${l.level}"${l.level === planLevel ? ' selected' : ''}>Lv ${l.level}${row.mastery ? ` + ${row.mastery} mastery` : ''} (+${Figures.num(l.value)})</option>`
     ).join('');
 
     const targetOpts = bands.map(b =>
@@ -582,7 +472,7 @@ const GearSoftcapTool = (() => {
     }).join('');
 
     return `
-    <div class="sc-card" data-stat="${escapeHtml(stat.key)}">
+    <div class="sc-card">
       <div class="sc-head">
         <span class="sc-icon">${stat.icon}</span>
         <span class="sc-name">${escapeHtml(stat.label)}</span>
@@ -652,10 +542,10 @@ const GearSoftcapTool = (() => {
     const buy = rec.combo.filter(c => !c.empty);
     const parts = buy.map(c => {
       const piece = `<strong>${escapeHtml(c.rarity)} ${escapeHtml(c.slot)}</strong> with ${escapeHtml(stat.key)} ${c.spec}`;
-      // A roll nobody has actually sold recently is a modelled price, not an
-      // observed one - say so rather than quoting it with false confidence.
+      // A roll without enough recent sales of its own is priced on its
+      // neighbours' - say so rather than quoting it with false confidence.
       return rec.priced
-        ? `${piece} <span class="sc-price">(~${coins(c.price)}${c.samples ? '' : ', estimated'})</span>`
+        ? `${piece} <span class="sc-price">(~${coins(c.price)}${c.own ? '' : ', estimated'})</span>`
         : piece;
     }).join(' and ');
     const bare = rec.combo.filter(c => c.empty).map(c => c.slot);
@@ -665,11 +555,11 @@ const GearSoftcapTool = (() => {
       ? `That's the cap — anything above it is wasted outright.`
       : `Anything above that is wasted until <strong>${pct(targetBand.pct + 1)}</strong>.`;
     // Overshoot means two different things depending on how we got here. On
-    // prices it's a deliberate choice - clearing the bar came out cheaper
+    // prices it's a deliberate choice - clearing the bar costs no more
     // than landing on it. On rarity alone it's just the tier's floor.
     const over = overshoot > 0
       ? (rec.priced && rec.exact
-        ? `<span class="sc-dead">(${overshoot} over — clearing the bar came out cheaper than landing on it.)</span>`
+        ? `<span class="sc-dead">(${overshoot} over — clearing the bar costs no more than landing on it.)</span>`
         : `<span class="sc-dead">(${overshoot} over — nothing rolls exactly there, so it can't be avoided.)</span>`)
       : '';
     return `For <strong>${pct(targetBand.pct)}</strong> you need total <strong>${targetBand.lo}</strong>,
@@ -692,14 +582,21 @@ const GearSoftcapTool = (() => {
             Those are what people paid, not what's listed right now.</div>`;
   }
 
-  /** Nearest skill level for a raw skill value (levels are a fixed table). */
-  function levelForValue(stat, value) {
-    const hit = stat.levels.find(l => l.value === value);
-    return hit ? hit.level : 0;
+  /**
+   * What the skill gives at each ordinary level, with the player's mastery
+   * points on top (a level each). At the player's own level it is the value
+   * the game reports, in or out of the config's table.
+   */
+  function levelsOf({ stat, skill, level, mastery }) {
+    const values = [];
+    for (const l of stat.levels) values[l.level] = l.value;
+    const levels = stat.levels.some(l => l.level === level) ? stat.levels
+      : [...stat.levels, { level }].sort((a, b) => a.level - b.level);
+    return levels.map(l => ({ level: l.level, value: l.level === level ? skill
+      : SkillRules.skillValueAtLevel(values, SkillRules.effectiveLevel(l.level, mastery)) }));
   }
 
   function render() {
-    if (!lastResult) { $out.innerHTML = ''; return; }
     const warn = lastResult.mismatches.length
       ? `<div class="sc-mismatch">The game's own numbers no longer match this tool's formula for
          <strong>${lastResult.mismatches.map(escapeHtml).join(', ')}</strong>. The soft cap rule has
@@ -711,11 +608,9 @@ const GearSoftcapTool = (() => {
 
   // Wiring
 
-  let runId = 0;
-  async function run() {
-    const username = $username.value.trim();
-    if (!username) { $username.focus(); return; }
-
+  let runId = 0, asked = '';
+  async function run(username) {
+    asked = username;
     // Make the view shareable as a URL (writeHash keeps bypass=1).
     // replaceState doesn't fire hashchange, so this can't loop back into
     // activate().
@@ -723,14 +618,12 @@ const GearSoftcapTool = (() => {
 
     // A run still going for another player is overtaken: its result is dropped.
     const id = ++runId;
-    $go.disabled = true;
     setStatus('');
     $out.innerHTML = '';
-    $hint.classList.add('hidden');
     $howto.classList.add('hidden');
     steps.reset();
     try {
-      const result = await analyse(username);
+      const result = await analyse(username, () => id === runId);
       if (id !== runId) return;
       lastResult = result;
       RecentPlayers.remember(lastResult.username);
@@ -740,8 +633,6 @@ const GearSoftcapTool = (() => {
       if (id !== runId) return;
       steps.hide();
       setStatus(e.message, true);
-    } finally {
-      if (id === runId) $go.disabled = false;
     }
   }
 
@@ -761,26 +652,15 @@ const GearSoftcapTool = (() => {
     render();
   });
 
-  $go.addEventListener('click', run);
-  $username.addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
-  RecentPlayers.mount(document.getElementById('sc-recent'), u => { $username.value = u; run(); });
-
   return {
     /**
-     * Called by the router every time this view becomes active. Idempotent:
-     * re-runs only when the username param differs from what's already
-     * loaded, otherwise focuses the empty field.
-     * @param {URLSearchParams} [params]
+     * Called by the router every time this view becomes active. Runs again
+     * only for another name, or with `refresh`.
+     * @param {URLSearchParams} params
      */
     activate(params, { refresh = false } = {}) {
-      const u = (params && params.get('u'))
-             || new URLSearchParams(location.search).get('u');
-      if (u && (refresh || $username.value !== u)) {
-        $username.value = u;
-        run();
-      } else if (!$username.value) {
-        $username.focus();
-      }
+      const u = params.get('u');
+      if (refresh || asked !== u) run(u);
     }
   };
 })();

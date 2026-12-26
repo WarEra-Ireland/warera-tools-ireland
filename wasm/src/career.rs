@@ -26,13 +26,14 @@ use crate::cache::Recent;
 use crate::cards::Stat;
 use crate::cfg::{CFG, Rarity};
 use crate::check;
-use crate::model::{Card, Code, Context, Energy, Kind, ProductionEvent, RulesEmployee, Situation};
+use crate::hash::{FastHasher, murmur_finalize};
+use crate::model::{Card, Code, Context, Energy, Kind, RulesEmployee, Situation};
 use crate::planner::{Env, Plan};
 use crate::project::{
-    self, CompanyRecord, DirectProjector, EmployeeRecord, HeldMember, Scouting, Segment,
-    TimedEvent, Tool, TrainingRow, TraitRecord, flag::RECRUITER, runs_out,
+    self, CompanyRecord, DirectProjector, EmployeeRecord, HeldMember, Scouting, Segment, Tool,
+    TrainingRow, flag::RECRUITER, runs_out,
 };
-use crate::rules::{self, FieldChange, Memo, Outcome, OutcomeTrait, Pool, Price};
+use crate::rules::{self, Memo, Outcome, Pool, PoolCard, Price};
 use crate::snapshot::Snapshot;
 use crate::traits::Trait;
 use serde::{Deserialize, Serialize};
@@ -41,7 +42,6 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::{Rc, Weak};
 
-pub const VERSION: f64 = 8.0;
 /// A new hand from Reroll costs no potential; this caps a run of them.
 pub const MAX_REROLLS: u32 = 8;
 /// The tolerance on times in days: a time this near a whole day is on it.
@@ -100,16 +100,6 @@ impl Hasher for IdentityHasher {
 /// A map keyed by a hash made already (a state's signature).
 type ByHash = BuildHasherDefault<IdentityHasher>;
 
-/// murmur3's 64-bit finalizer (`fmix64`).
-#[inline]
-fn murmur_finalize(mut x: u64) -> u64 {
-    x ^= x >> 33;
-    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
-    x ^= x >> 33;
-    x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
-    x ^ x >> 33
-}
-
 /// A 64-bit structural hash of a state's fields, in order. Two different
 /// states share one with odds of about n² / 2^65 for n states: under 1e-8
 /// for the million a long session might see.
@@ -121,7 +111,8 @@ impl KeyHasher {
         KeyHasher { hash: 0xcbf2_9ce4_8422_2325 }
     }
     /// Each word through the murmur3 finalizer first: float bits differ in
-    /// few, structured places, which a plain xor-multiply lets collide.
+    /// few, structured places, which a plain xor-multiply lets collide (two
+    /// states did within 4,096 careers).
     #[inline]
     fn write_word(&mut self, x: u64) {
         self.hash = (self.hash.rotate_left(29) ^ murmur_finalize(x ^ self.hash))
@@ -220,7 +211,8 @@ struct CardKeys {
     habits: Vec<KeyedCard>,
 }
 impl CardKeys {
-    fn of(card: &Card) -> CardKeys {
+    /// Those of `card`, whose `card_key` is `key`.
+    fn of(card: &Card, key: u64) -> CardKeys {
         let habits = if card.kind == Kind::HabitPair {
             card.codes
                 .iter()
@@ -230,28 +222,51 @@ impl CardKeys {
         } else {
             Vec::new()
         };
-        CardKeys { key: card_key(card), habits }
+        CardKeys { key, habits }
+    }
+}
+
+/// A card of a pool with its keys.
+struct KeyedPoolCard {
+    pooled: PoolCard,
+    keys: CardKeys,
+}
+
+/// The distinct cards of every pool so far, by `card_key`. Pools differ in
+/// a few of their hundreds of cards, so they share each card.
+#[derive(Default)]
+struct CardsSeen(HashMap<u64, Vec<Rc<KeyedPoolCard>>, ByHash>);
+impl CardsSeen {
+    fn keyed(&mut self, pooled: PoolCard) -> Rc<KeyedPoolCard> {
+        let key = card_key(&pooled.card);
+        let same = self.0.entry(key).or_default();
+        if let Some(known) = same.iter().find(|x| x.pooled == pooled) {
+            return known.clone();
+        }
+        let keys = CardKeys::of(&pooled.card, key);
+        let card = Rc::new(KeyedPoolCard { pooled, keys });
+        same.push(card.clone());
+        card
     }
 }
 
 /// A card pool with its cards' keys, worked out once per distinct pool.
 struct KeyedPool {
-    cards: Pool,
-    /// By rarity and place, as `cards`.
-    keys: [Vec<CardKeys>; 5],
+    /// By rarity.
+    cards: [Vec<Rc<KeyedPoolCard>>; 5],
     /// By rarity: the places of each group a hand deals as one card
     /// (`rules::hand_group`), in first-seen order.
     groups: [Vec<Vec<usize>>; 5],
 }
 impl KeyedPool {
-    fn new(cards: Pool) -> KeyedPool {
-        let keys =
-            std::array::from_fn(|r| cards.0[r].iter().map(|x| CardKeys::of(&x.card)).collect());
+    fn new(pool: Pool, seen: &mut CardsSeen) -> KeyedPool {
+        let cards = pool.0.map(|cards| cards.into_iter().map(|x| seen.keyed(x)).collect());
         let groups = std::array::from_fn(|r| {
+            let cards: &Vec<Rc<KeyedPoolCard>> = &cards[r];
             let mut seen: Vec<u32> = Vec::new();
             let mut groups: Vec<Vec<usize>> = Vec::new();
-            for (i, x) in cards.0[r].iter().enumerate() {
-                let key = rules::hand_group(&x.card);
+            for (i, x) in cards.iter().enumerate() {
+                let key = rules::hand_group(&x.pooled.card);
                 match seen.iter().position(|&k| k == key) {
                     Some(g) => groups[g].push(i),
                     None => {
@@ -262,15 +277,22 @@ impl KeyedPool {
             }
             groups
         });
-        KeyedPool { cards, keys, groups }
+        KeyedPool { cards, groups }
+    }
+
+    /// Whether these are the cards of `pool`, in its order.
+    fn is(&self, pool: &Pool) -> bool {
+        self.cards.iter().zip(&pool.0).all(|(cards, others)| {
+            cards.len() == others.len() && cards.iter().zip(others).all(|(x, y)| x.pooled == *y)
+        })
     }
 }
 
 /// A quick hash of a pool (each card's kind, stat, numbers, code and
 /// value), to find an equal pool to share: equality is checked after.
 fn pool_key(pool: &Pool) -> u64 {
-    let mut hash: u64 = 0;
-    let mut add = |x: u64| hash = (hash.rotate_left(5) ^ x).wrapping_mul(0x517c_c1b7_2722_0a95);
+    let mut hasher = FastHasher::default();
+    let mut add = |x: u64| hasher.write_u64(x);
     for cards in &pool.0 {
         add(cards.len() as u64);
         for pooled in cards {
@@ -287,7 +309,7 @@ fn pool_key(pool: &Pool) -> u64 {
             add(pooled.value.to_bits());
         }
     }
-    hash
+    hasher.finish()
 }
 
 // --- Career states ---
@@ -351,9 +373,8 @@ impl State {
     /// out within the day. With it, the capture careers came out bit for bit
     /// the same for 4-11% more projections. Only whether a training is left
     /// after this one counts, as Cram and Double down are dealt only then.
-    /// What a decision reads besides (Cram's cost, a Second Wind's added
-    /// hands) takes the exact count: only states a hand is dealt in work it
-    /// out (`draw`), never the state before the draw at the same signature.
+    /// What a fresh hand is worth reads the exact count too (Cram's cost, a
+    /// Second Wind's added hands), so it is kept by it (`HandValue`).
     fn signature(&self) -> u64 {
         if let Some(signature) = self.cached_signature.get() {
             return signature;
@@ -481,7 +502,8 @@ fn shift_record(
         begun - std::mem::take(&mut record.missed_days)
     };
     specialization.map(|n| {
-        (n + gained * if has_trait(record, Trait::QuickStudy) { 2.0 } else { 1.0 }).min(20.0)
+        (n + gained * if has_trait(record, Trait::QuickStudy) { 2.0 } else { 1.0 })
+            .min(CFG.specialization_max)
     })
 }
 
@@ -507,11 +529,7 @@ fn shifted(state: &State, from: f64, to: f64) -> State {
         };
         employee.negotiation_expectation = Some(expectation + raise);
     }
-    employee.events = record
-        .production_events
-        .iter()
-        .map(|x| ProductionEvent { delta: x.delta, hours_left: x.hours_left })
-        .collect();
+    employee.events = record.production_events.clone().into();
     employee.tool_events = Rc::new([]);
     employee.away_hours = record.away_hours;
     employee.missed_days = record.missed_days;
@@ -524,35 +542,7 @@ fn shifted(state: &State, from: f64, to: f64) -> State {
 /// The employee after an outcome of `card` taken in `state`: Study buddy
 /// gives the coworker it names its points too.
 fn after(state: &State, card: &Card, outcome: &Outcome) -> State {
-    let mut record = state.record.clone();
-    if let Some(items) = &outcome.traits {
-        record.traits = items
-            .iter()
-            .map(|item| match item {
-                OutcomeTrait::Held(i) => state.record.traits[*i].clone(),
-                OutcomeTrait::New { trait_id, arg } => {
-                    TraitRecord::new(Some(*trait_id), arg.as_deref().map_or(0, project::intern))
-                }
-            })
-            .collect();
-        record.update_flags();
-    }
-    for &FieldChange { name, value } in &outcome.set {
-        match name {
-            "production" => record.production = value,
-            "responsibility" => record.responsibility = value,
-            "luck" => {
-                record.luck = value;
-            }
-            "traitProduction" => record.trait_production = value,
-            "wage" => record.wage = value,
-            "climberRaise" => record.climber_raise = value,
-            "potentialLeft" => record.potential_left = Some(value),
-            "age" => record.age = value,
-            "retireInDays" => record.retire_in_days = Some(value),
-            _ => {}
-        }
-    }
+    let record = outcome.applied(&state.record);
     let mut peer_gains = state.peer_gains.clone();
     if card.kind == Kind::StudyBuddy
         && let (Some(stat), Some(id)) = (card.stat, card.coworker.as_deref())
@@ -572,10 +562,9 @@ fn after(state: &State, card: &Card, outcome: &Outcome) -> State {
 pub(crate) fn gain_record(record: &mut EmployeeRecord, stat: Stat, points: f64) {
     match stat {
         Stat::Production => {
-            let before = project::paid_production(record.production, record.trait_production);
+            let before = project::paid_production(record.production);
             record.production += points;
-            let ratio =
-                project::paid_production(record.production, record.trait_production) / before;
+            let ratio = project::paid_production(record.production) / before;
             record.wage *= ratio;
             record.climber_raise *= ratio;
         }
@@ -688,17 +677,29 @@ struct StateValues {
     decision: Option<Box<DecisionValues>>,
 }
 
+/// What a fresh hand is worth with `left` potential left. States with one
+/// signature can differ in it, and a Cram's cost and a Second Wind's added
+/// hands hang on when the last training comes.
+struct HandValue {
+    left: Option<f64>,
+    value: f64,
+}
+impl HandValue {
+    fn find(kept: &[HandValue], state: &State) -> Option<f64> {
+        kept.iter().find(|x| x.left == state.record.potential_left).map(|x| x.value)
+    }
+}
+
 #[derive(Default)]
 struct DecisionValues {
     base: Option<f64>,
     card_pool: Option<Rc<KeyedPool>>,
     rarity_odds: Option<Rc<[RarityOdds]>>,
     card_values: Vec<CardValue>,
-    /// The stretches `lasting` values over; none when one day as now
-    /// counts for all.
-    stretches: Option<Option<Rc<[Stretch]>>>,
-    plain_hand: Option<f64>,
-    fresh_hand: Option<f64>,
+    /// The stretches `lasting` values over.
+    stretches: Option<Rc<[Stretch]>>,
+    plain_hand: Vec<HandValue>,
+    fresh_hand: Vec<HandValue>,
     reference: Option<f64>,
 }
 
@@ -796,21 +797,10 @@ impl ToolLine {
     }
 }
 
-/// The work a career model has done: `{ projections, pools }`.
-#[derive(Serialize)]
-pub struct Metrics {
-    pub projections: f64,
-    pub pools: f64,
-}
-
-/// How far a batch has got: `{ completed, decisions, candidates,
-/// transitions }`.
+/// How far a batch has got.
 #[derive(Serialize)]
 pub struct Progress {
     pub completed: f64,
-    pub decisions: f64,
-    pub candidates: f64,
-    pub transitions: f64,
 }
 
 /// The rules of one employee's careers (`careerOptions`): the subject, the
@@ -849,6 +839,8 @@ pub struct Model {
     /// The pools kept states hold, by `pool_key`: states with equal pools
     /// share one.
     pools_seen: HashMap<u64, Vec<Weak<KeyedPool>>, ByHash>,
+    /// The cards those pools share.
+    cards_seen: CardsSeen,
     /// The cards `reference` prices: a +1 drill of each stat, then a 5%
     /// Negotiation.
     reference_cards: Rc<[KeyedCard]>,
@@ -968,6 +960,7 @@ impl Model {
             shared: Recent::new(STATES_KEPT),
             peers_at: Recent::new(PEERS_KEPT),
             pools_seen: HashMap::default(),
+            cards_seen: CardsSeen::default(),
             reference_cards: crate::cards::Stat::ALL
                 .into_iter()
                 .map(|stat| Card::drill(stat, 1.0))
@@ -981,10 +974,9 @@ impl Model {
         };
         let subject = model.subject.clone();
         for (slot, card) in hand.into_iter().enumerate() {
-            let takeable = card.as_ref().is_some_and(|c| {
-                c.kind == Kind::Reroll
-                    || !model.capped(&subject, c) && !model.outcomes(&subject, c).is_empty()
-            });
+            let takeable = card
+                .as_ref()
+                .is_some_and(|c| c.kind == Kind::Reroll || !model.outcomes(&subject, c).is_empty());
             if takeable {
                 model.arms.push(card);
                 model.arm_draws.push(draws.get(slot).cloned().flatten().map(Rc::from));
@@ -994,10 +986,6 @@ impl Model {
             }
         }
         Ok(model)
-    }
-
-    pub fn metrics(&self) -> Metrics {
-        Metrics { projections: self.projections, pools: self.pools }
     }
 
     pub fn energy_cost(&self, time: f64) -> f64 {
@@ -1068,7 +1056,6 @@ impl Model {
                 .collect(),
             ..Situation::default()
         };
-        drop(roster);
         let shifted =
             Rc::new(PeersAt { peers, line: self.line.clone(), situation, alone: Cell::new(None) });
         self.peers_at.insert(key, shifted.clone());
@@ -1090,17 +1077,9 @@ impl Model {
         }
         Some(records)
     }
-    /// The state and its coworkers then, with their tools (`gained`: their
-    /// records with Study buddy's points, when the state gave any).
-    fn members<'a>(
-        &self,
-        state: &'a State,
-        peers_at: &'a PeersAt,
-        gained: Option<&'a [EmployeeRecord]>,
-    ) -> Vec<HeldMember<'a>> {
-        self.members_at(state, peers_at, state.elapsed, gained)
-    }
-    /// The state with the coworkers at `at` (`peers_at`), the tools as then.
+    /// The state with the coworkers at `at` (`peers_at`), the tools as then
+    /// (`gained`: the coworkers' records with Study buddy's points, when the
+    /// state gave any).
     fn members_at<'a>(
         &self,
         state: &'a State,
@@ -1128,11 +1107,7 @@ impl Model {
     /// `project(e, days)`: a day's (or `days`') company profit, in PP,
     /// recruiting left out.
     fn project(&mut self, state: &State, days: f64) -> f64 {
-        self.projections += 1.0;
-        let peers_at = self.peers_at(state.elapsed);
-        let gained = Self::gained(state, &peers_at);
-        let members = self.members(state, &peers_at, gained.as_deref());
-        self.projector.value(days * 24.0, &members) / self.pp_value
+        self.project_there(state, state.elapsed, days)
     }
 
     /// A day's company profit with the state's subject among the coworkers
@@ -1149,17 +1124,18 @@ impl Model {
                 // A day as now holds the points saved now (`specializing`).
                 later.record.missed_days = 0.0;
             }
-            return self.project_there(&later, at, days);
+            return self.project_there(&later, at, days) / days;
         }
-        self.project_there(state, at, days)
+        self.project_there(state, at, days) / days
     }
-    /// `project_at` with the state's record as it is.
+    /// The first `days` from day `at` with the state's record as it is:
+    /// their company profit, in PP.
     fn project_there(&mut self, state: &State, at: f64, days: f64) -> f64 {
         self.projections += 1.0;
         let peers_at = self.peers_at(at);
         let gained = Self::gained(state, &peers_at);
         let members = self.members_at(state, &peers_at, at, gained.as_deref());
-        self.projector.value(days * 24.0, &members) / self.pp_value / days
+        self.projector.value(days * 24.0, &members) / self.pp_value
     }
 
     /// The part of a day a card's day is measured over: the whole day, or
@@ -1172,7 +1148,7 @@ impl Model {
     }
 
     /// The coworkers at `peers_at`, without the subject (`gained` as in
-    /// `members`).
+    /// `members_at`).
     fn coworkers<'a>(
         peers_at: &'a PeersAt,
         gained: Option<&'a [EmployeeRecord]>,
@@ -1346,7 +1322,9 @@ impl Model {
             .get_or_init(|| {
                 let employee = &state.employee;
                 let wage_expectation = match employee.wage {
-                    Some(wage) => wage / (rules::paid_production(employee) / 4.0 * pp_value),
+                    Some(wage) => {
+                        wage / (rules::paid_production(employee) / CFG.output_divisor * pp_value)
+                    }
                     None => employee.wage_expectation,
                 };
                 Rc::new(RulesEmployee { wage_expectation, training_luck, ..employee.clone() })
@@ -1387,7 +1365,7 @@ impl Model {
         }
         let peers_at = self.peers_at(state.elapsed);
         let gained = Self::gained(state, &peers_at);
-        let members = self.members(state, &peers_at, gained.as_deref());
+        let members = self.members_at(state, &peers_at, state.elapsed, gained.as_deref());
         let row = self.projector.row(&members, state.record.id);
         self.shared(state).training_row = Some(row);
         row
@@ -1432,10 +1410,10 @@ impl Model {
         ));
         let seen = self.pools_seen.entry(pool_key(&pool)).or_default();
         seen.retain(|x| x.strong_count() > 0);
-        let pool = match seen.iter().filter_map(Weak::upgrade).find(|x| x.cards == pool) {
+        let pool = match seen.iter().filter_map(Weak::upgrade).find(|x| x.is(&pool)) {
             Some(x) => x,
             None => {
-                let pool = Rc::new(KeyedPool::new(pool));
+                let pool = Rc::new(KeyedPool::new(pool, &mut self.cards_seen));
                 seen.push(Rc::downgrade(&pool));
                 pool
             }
@@ -1453,7 +1431,7 @@ impl Model {
         let luck = self.dealing_row(state).map_or(state.record.luck, |row| row.luck);
         let all = rules::hand_odds(luck, self.management, state.employee.training_boost);
         let open: Vec<usize> = (0..Rarity::ALL.len())
-            .filter(|&r| pool.cards.0[r].len() as f64 >= CFG.hand_size && all[r] > 0.0)
+            .filter(|&r| pool.cards[r].len() as f64 >= CFG.hand_size && all[r] > 0.0)
             .collect();
         let total = open.iter().fold(0.0, |sum, &r| sum + all[r]);
         let odds: Rc<[RarityOdds]> = open
@@ -1467,10 +1445,10 @@ impl Model {
     /// The stretches `lasting` values a card over: cut where a coworker
     /// retires or returns or a tool runs out with at least `CHANGE_SHARE` of
     /// the subject's working days left, and where the subject returns, as
-    /// the days before earn nothing of their own. None without such a
+    /// the days before earn nothing of their own. One without such a
     /// change: a day as now counts for all. A stretch that ends at a return
     /// is measured up to it at most: the day after would count as it.
-    fn stretches(&mut self, state: &State) -> Option<Rc<[Stretch]>> {
+    fn stretches(&mut self, state: &State) -> Rc<[Stretch]> {
         if let Some(stretches) = &self.decision(state).stretches {
             return stretches.clone();
         }
@@ -1488,26 +1466,22 @@ impl Model {
             cuts.push(Change { at: back, back: true });
             cuts = in_order(cuts);
         }
-        let stretches = if cuts.is_empty() {
-            None
-        } else {
-            cuts.push(Change { at: end, back: false });
-            let full = Self::window(state);
-            let mut stretches = Vec::with_capacity(cuts.len());
-            let mut at = start;
-            for to in cuts {
-                let length = to.at - at;
-                let window = if to.back { full.min(length) } else { full };
-                let base = if at == start && window == full {
-                    self.base(state)
-                } else {
-                    self.project_at(state, at, window)
-                };
-                stretches.push(Stretch { at, length, window, base });
-                at = to.at;
-            }
-            Some(Rc::from(stretches))
-        };
+        cuts.push(Change { at: end, back: false });
+        let full = Self::window(state);
+        let mut stretches = Vec::with_capacity(cuts.len());
+        let mut at = start;
+        for to in cuts {
+            let length = to.at - at;
+            let window = if to.back { full.min(length) } else { full };
+            let base = if at == start && window == full {
+                self.base(state)
+            } else {
+                self.project_at(state, at, window)
+            };
+            stretches.push(Stretch { at, length, window, base });
+            at = to.at;
+        }
+        let stretches: Rc<[Stretch]> = Rc::from(stretches);
         self.decision(state).stretches = Some(stretches.clone());
         stretches
     }
@@ -1566,10 +1540,10 @@ impl Model {
             return cached.value;
         }
         let outcomes = self.outcomes(state, card);
-        let stretches = if outcomes.is_empty() { None } else { self.stretches(state) };
         let value = if outcomes.is_empty() {
             None
-        } else if let Some(stretches) = stretches {
+        } else {
+            let stretches = self.stretches(state);
             let held = self.recruiter_held(state);
             let days = project::working_days(&state.record);
             let window = Self::window(state);
@@ -1587,39 +1561,15 @@ impl Model {
                 }
                 sum += outcome.probability * total;
                 recruiting += outcome.probability * (self.recruiter_held(&next) - held);
-                // Health kick: the days it adds come after the last stretch.
+                // Health kick: what the employee adds to the company's day
+                // (the day with them less the coworkers alone) on the days
+                // it adds, which come after the last stretch.
                 let added = project::working_days(&next.record) - days;
                 if added != 0.0 {
                     longer += outcome.probability * (day - self.without(&next, last.at)) * added;
                 }
             }
-            let value = sum + longer;
-            Some(if recruiting == 0.0 { value } else { value + recruiting })
-        } else {
-            let held = self.recruiter_held(state);
-            let days = project::working_days(&state.record);
-            let window = Self::window(state);
-            let mut sum = 0.0;
-            let mut recruiting = 0.0;
-            let mut longer = 0.0;
-            let mut studying = 0.0;
-            for outcome in &outcomes {
-                let next = after(state, card, outcome);
-                let day = self.project(&next, window) / window;
-                sum += outcome.probability * day;
-                studying += outcome.probability * self.specializing(state, &next, window);
-                recruiting += outcome.probability * (self.recruiter_held(&next) - held);
-                // Health kick: what the employee adds to the company's day
-                // (the day with them less the coworkers alone) on the days
-                // it adds.
-                let added = project::working_days(&next.record) - days;
-                if added != 0.0 {
-                    longer +=
-                        outcome.probability * (day - self.without(&next, state.elapsed)) * added;
-                }
-            }
-            let value = (sum - self.base(state)) * days + longer + studying;
-            Some(if recruiting == 0.0 { value } else { value + recruiting })
+            Some(sum + longer + recruiting)
         };
         self.decision(state).card_values.push(CardValue { key, value });
         value
@@ -1647,12 +1597,12 @@ impl Model {
     /// inside a fresh hand. That value P solves P = E[best of the hand, a
     /// Cram less its cost at P].
     fn plain_hand(&mut self, state: &State) -> f64 {
-        if let Some(value) = self.decision(state).plain_hand {
+        if let Some(value) = HandValue::find(&self.decision(state).plain_hand, state) {
             return value;
         }
         let pool = self.card_pool(state);
         let odds = self.rarity_odds(state);
-        let terms = self.cram_terms(state, state.elapsed);
+        let terms = self.cram_terms(state);
         // The hands without a Cram add a fixed amount; the others depend on
         // P, kept with each Cram's place and its `lasting` value.
         let mut fixed = 0.0;
@@ -1663,8 +1613,8 @@ impl Model {
             for places in &pool.groups[rarity] {
                 let mut values = Vec::with_capacity(places.len());
                 for &i in places {
-                    let card = &pool.cards.0[rarity][i].card;
-                    let keys = &pool.keys[rarity][i];
+                    let KeyedPoolCard { pooled, keys } = &*pool.cards[rarity][i];
+                    let card = &pooled.card;
                     match card.kind {
                         Kind::Reroll => continue,
                         Kind::Cram if terms.is_some() => {
@@ -1687,7 +1637,7 @@ impl Model {
         }
         let value = match terms {
             Some((share, energy)) if !moving.is_empty() => {
-                let mut hand = |v: f64| {
+                let hand = |v: f64| {
                     let cost = (v * share - energy).max(0.0);
                     let mut sum = fixed;
                     for (probability, groups, crams) in moving.iter_mut() {
@@ -1701,26 +1651,12 @@ impl Model {
                 // P - hand(P) is piecewise linear and increasing (a slope of
                 // 1 plus the chance a Cram is the best card, times its
                 // share), so secant steps from no cost land on its root.
-                let tolerance = |v: f64| 1e-12 * v.abs().max(1.0);
-                let (mut x0, mut g0) = (0.0, hand(0.0));
-                let mut value = g0;
-                if g0.abs() > tolerance(x0) {
-                    let mut x1 = value;
-                    for _ in 0..100 {
-                        let g1 = hand(x1) - x1;
-                        value = x1 + g1;
-                        if g1.abs() <= tolerance(x1) || g1 == g0 {
-                            break;
-                        }
-                        let next = x1 - g1 * (x1 - x0) / (g1 - g0);
-                        (x0, g0, x1) = (x1, g1, next);
-                    }
-                }
-                value
+                rules::fixed_point(0.0, hand)
             }
             _ => fixed,
         };
-        self.decision(state).plain_hand = Some(value);
+        let left = state.record.potential_left;
+        self.decision(state).plain_hand.push(HandValue { left, value });
         value
     }
 
@@ -1730,12 +1666,11 @@ impl Model {
     /// V = E[best of the hand, the Reroll at V]: a boosted hand is Uncommon
     /// far more often, and an Uncommon hand often holds a Reroll.
     fn fresh_hand(&mut self, state: &State) -> f64 {
-        if let Some(value) = self.decision(state).fresh_hand {
+        if let Some(value) = HandValue::find(&self.decision(state).fresh_hand, state) {
             return value;
         }
         let pool = self.card_pool(state);
         let odds = self.rarity_odds(state);
-        let time = state.elapsed;
         // The hands without a Reroll add a fixed amount; the others depend
         // on V, kept with the Reroll's place in their groups.
         let mut fixed = 0.0;
@@ -1744,15 +1679,15 @@ impl Model {
             let mut groups = Vec::with_capacity(pool.groups[rarity].len());
             let mut reroll = None;
             for places in &pool.groups[rarity] {
-                if places.iter().any(|&i| pool.cards.0[rarity][i].card.kind == Kind::Reroll) {
+                if places.iter().any(|&i| pool.cards[rarity][i].pooled.card.kind == Kind::Reroll) {
                     reroll = Some(groups.len());
                     groups.push(vec![0.0]);
                     continue;
                 }
                 let mut values = Vec::with_capacity(places.len());
                 for &i in places {
-                    let card = &pool.cards.0[rarity][i].card;
-                    values.push(self.hand_score(state, card, &pool.keys[rarity][i], time));
+                    let KeyedPoolCard { pooled, keys } = &*pool.cards[rarity][i];
+                    values.push(self.hand_score(state, &pooled.card, keys));
                 }
                 groups.push(values);
             }
@@ -1761,7 +1696,7 @@ impl Model {
                 None => fixed += probability * rules::expected_best(&groups, CFG.hand_size),
             }
         }
-        let mut hand = |v: f64| {
+        let hand = |v: f64| {
             let mut sum = fixed;
             for (probability, groups, at) in moving.iter_mut() {
                 groups[*at][0] = v;
@@ -1772,34 +1707,20 @@ impl Model {
         // V - hand(V) is piecewise linear and increasing (a slope of 1 less
         // the chance the Reroll is the best card), so secant steps from the
         // plain hand land on its root in a few tries.
-        let tolerance = |v: f64| 1e-12 * v.abs().max(1.0);
-        let mut x0 = self.plain_hand(state);
-        let mut g0 = hand(x0) - x0;
-        let mut value = x0 + g0;
-        if g0.abs() > tolerance(x0) {
-            let mut x1 = value;
-            for _ in 0..100 {
-                let g1 = hand(x1) - x1;
-                value = x1 + g1;
-                if g1.abs() <= tolerance(x1) || g1 == g0 {
-                    break;
-                }
-                let next = x1 - g1 * (x1 - x0) / (g1 - g0);
-                (x0, g0, x1) = (x1, g1, next);
-            }
-        }
-        self.decision(state).fresh_hand = Some(value);
+        let value = rules::fixed_point(self.plain_hand(state), hand);
+        let left = state.record.potential_left;
+        self.decision(state).fresh_hand.push(HandValue { left, value });
         value
     }
 
     /// A card's score inside a fresh hand: Double down at 0, Second Wind
     /// and Cram against the plain hand, Two new habits as the sum of each
     /// alone (`estimate`), 0 where it can't be taken.
-    fn hand_score(&mut self, state: &State, card: &Card, keys: &CardKeys, time: f64) -> f64 {
+    fn hand_score(&mut self, state: &State, card: &Card, keys: &CardKeys) -> f64 {
         match card.kind {
             Kind::DoubleDown => 0.0,
             Kind::HabitPair => self.estimate(state, card, keys),
-            _ => self.score_with(state, card, keys.key, time, true).unwrap_or(0.0),
+            _ => self.score_with(state, card, keys.key, true).unwrap_or(0.0),
         }
     }
 
@@ -1838,15 +1759,6 @@ impl Model {
         (self.reference(&dealt) > cost || self.fresh_hand(&dealt) > cost).then_some(dealt)
     }
 
-    /// A Second Wind that would take potentialMax past the cap.
-    fn capped(&self, state: &State, card: &Card) -> bool {
-        card.kind == Kind::SecondWind
-            && state
-                .employee
-                .potential_max
-                .is_none_or(|potential_max| potential_max + card.gain > CFG.potential_max_cap)
-    }
-
     /// A hand dealt after this one, the plain or the fresh hand: as this
     /// state's, without a boost held, which the card taken now uses up.
     fn later_hand(&mut self, state: &State, plain: bool) -> f64 {
@@ -1859,7 +1771,7 @@ impl Model {
     /// Second Wind: each extra training comes after the potential already
     /// left, so it is worth a fresh hand discounted to the hours of work then
     /// remaining (`rules::worth_at`), less what its energy would earn that day.
-    fn second_wind_value(&mut self, state: &State, card: &Card, time: f64, plain: bool) -> f64 {
+    fn second_wind_value(&mut self, state: &State, card: &Card, plain: bool) -> f64 {
         let days = project::working_days(&state.record);
         let rate = self.training_rate(state);
         // A hand is dealt only with potential left.
@@ -1873,7 +1785,7 @@ impl Model {
         while j <= card.gain {
             let until = (left + j) / rate;
             total += (rules::worth_at(&state.employee, fresh, until)
-                - self.energy_cost(time + until))
+                - self.energy_cost(state.elapsed + until))
             .max(0.0);
             j += 1.0;
         }
@@ -1882,15 +1794,15 @@ impl Model {
 
     /// Cram's cost: the last training left, a fresh hand discounted to the
     /// hours of work left then, less what its energy would earn that day.
-    fn cram_cost(&mut self, state: &State, time: f64, plain: bool) -> f64 {
-        let Some((share, energy)) = self.cram_terms(state, time) else { return 0.0 };
+    fn cram_cost(&mut self, state: &State, plain: bool) -> f64 {
+        let Some((share, energy)) = self.cram_terms(state) else { return 0.0 };
         let fresh = self.later_hand(state, plain);
         (fresh * share - energy).max(0.0)
     }
     /// What `cram_cost` takes from a fresh hand's value: the share of the
     /// hours of work left when the last training comes, and what its
     /// energy would earn that day. None when no training is left to lose.
-    fn cram_terms(&mut self, state: &State, time: f64) -> Option<(f64, f64)> {
+    fn cram_terms(&mut self, state: &State) -> Option<(f64, f64)> {
         let days = project::working_days(&state.record);
         let rate = self.training_rate(state);
         let left = state.record.potential_left?;
@@ -1898,7 +1810,7 @@ impl Model {
             return None;
         }
         let until = left / rate;
-        Some((rules::share_left(&state.employee, until), self.energy_cost(time + until)))
+        Some((rules::share_left(&state.employee, until), self.energy_cost(state.elapsed + until)))
     }
 
     /// Double down: the next hand without commons against an ordinary one,
@@ -1915,40 +1827,23 @@ impl Model {
 
     /// The policy's score of a card in a hand (its value kept under `key`);
     /// None if it can't be taken.
-    fn score(&mut self, state: &State, card: &Card, key: u64, time: f64) -> Option<f64> {
-        self.score_with(state, card, key, time, false)
+    fn score(&mut self, state: &State, card: &Card, key: u64) -> Option<f64> {
+        self.score_with(state, card, key, false)
     }
     /// `score`, Second Wind and Cram against the plain hand if `plain`.
-    fn score_with(
-        &mut self,
-        state: &State,
-        card: &Card,
-        key: u64,
-        time: f64,
-        plain: bool,
-    ) -> Option<f64> {
+    fn score_with(&mut self, state: &State, card: &Card, key: u64, plain: bool) -> Option<f64> {
         if card.kind == Kind::Reroll {
             return Some(self.fresh_hand(state));
         }
-        if self.capped(state, card) {
-            return None;
-        }
         match card.kind {
-            Kind::SecondWind => return Some(self.second_wind_value(state, card, time, plain)),
-            Kind::DoubleDown => {
-                let model = self.model(state);
-                let context = self.context(state);
-                if !rules::offered(&model, card, &context) {
-                    return None;
-                }
-                return Some(self.double_down_value(state));
-            }
+            Kind::SecondWind => return Some(self.second_wind_value(state, card, plain)),
+            Kind::DoubleDown => return Some(self.double_down_value(state)),
             _ => {}
         }
         // Study buddy's value holds the coworker's points (`after`).
         let value = self.lasting(state, card, key)?;
         Some(match card.kind {
-            Kind::Cram => value - self.cram_cost(state, time, plain),
+            Kind::Cram => value - self.cram_cost(state, plain),
             _ => value,
         })
     }
@@ -1990,10 +1885,7 @@ impl Model {
         let profit = match cached {
             Some(cached) => cached.profit,
             None => {
-                let until = if from == state.elapsed { to } else { state.elapsed + days };
-                let recruiting = self.recruiting(state, state.elapsed, until);
-                let profit = self.project(state, days);
-                let profit = if recruiting == 0.0 { profit } else { profit + recruiting };
+                let profit = self.project(state, days) + self.recruiting(state, from, to);
                 self.shared(state).step_profits.push(StepProfit { days, profit });
                 profit
             }
@@ -2135,24 +2027,6 @@ pub struct Comparison {
     pub standard_error: Option<f64>,
 }
 
-/// `compare(s, i, j)`: from the sample count, the two arms' means and the
-/// co-moments `m2[i][i]`, `m2[j][j]` and `m2[i][j]`.
-pub fn compare(
-    count: f64,
-    mean_i: f64,
-    mean_j: f64,
-    m2_ii: f64,
-    m2_jj: f64,
-    m2_ij: f64,
-) -> Comparison {
-    let mean = mean_i - mean_j;
-    if count < 2.0 {
-        return Comparison { mean, standard_error: None };
-    }
-    let variance = ((m2_ii + m2_jj - 2.0 * m2_ij) / (count - 1.0)).max(0.0);
-    Comparison { mean, standard_error: Some((variance / count).sqrt()) }
-}
-
 /// `contrast(s, weights)`: the weighted sum of the arms' means (an arm
 /// without a weight counts 0), and its standard error from the
 /// co-moments; None below 2 samples.
@@ -2271,18 +2145,9 @@ impl Batch {
         })
     }
 
-    pub fn completed(&self) -> f64 {
-        self.current_pair - self.start
-    }
-
     /// How far the batch has got.
     pub fn progress(&self) -> Progress {
-        Progress {
-            completed: self.completed(),
-            decisions: self.decisions,
-            candidates: self.candidates,
-            transitions: self.transitions,
-        }
+        Progress { completed: self.current_pair - self.start }
     }
 
     #[inline]
@@ -2295,7 +2160,6 @@ impl Batch {
         &mut self,
         model: &mut Model,
         state: State,
-        time: f64,
         step: i32,
         first_roll: u32,
     ) -> Result<State, &'static str> {
@@ -2306,12 +2170,13 @@ impl Batch {
             let mut best: Option<&Card> = None;
             let mut value = f64::NEG_INFINITY;
             for place in &hand.cards {
-                let card = &hand.pool.cards.0[place.rarity][place.index].card;
+                let KeyedPoolCard { pooled, keys } = &*hand.pool.cards[place.rarity][place.index];
+                let card = &pooled.card;
                 if card.kind == Kind::Reroll && roll >= MAX_REROLLS {
                     continue;
                 }
-                let key = hand.pool.keys[place.rarity][place.index].key;
-                let Some(score) = model.score(&state, card, key, time) else {
+                let key = keys.key;
+                let Some(score) = model.score(&state, card, key) else {
                     continue;
                 };
                 if !score.is_finite() {
@@ -2352,7 +2217,7 @@ impl Batch {
                     let mut state = model.subject.clone();
                     match &card {
                         Some(c) if c.kind == Kind::Reroll => {
-                            state = self.decide(model, state, 0.0, 0, 1)?
+                            state = self.decide(model, state, 0, 1)?
                         }
                         Some(c) => {
                             let draw = self.random(0, 999);
@@ -2420,7 +2285,7 @@ impl Batch {
                     if let Some(dealt) = model.draw(&arm.state, cost) {
                         arm.total -= cost;
                         let before = project::working_days(&dealt.record);
-                        arm.state = self.decide(model, dealt, arm.time, arm.step, 0)?;
+                        arm.state = self.decide(model, dealt, arm.step, 0)?;
                         arm.end += project::working_days(&arm.state.record) - before;
                     }
                 }
@@ -2451,89 +2316,10 @@ impl Batch {
     }
 }
 
-/// The subject's first card, as `rules.apply(employee, card, draw)` takes it.
-pub fn apply_first(model: &mut Model, card: &Card, draw: f64) -> Result<Outcome, &'static str> {
-    let subject = model.subject.clone();
-    model.pick(&subject, card, draw)
-}
-/// `rules.next(employee, time)`.
-pub fn next_first(model: &mut Model, time: f64) -> f64 {
-    let subject = model.subject.clone();
-    model.next(&subject, time)
-}
-
-/// The subject's first step, as `rules.advance(employee, from, to)` takes
-/// it: the profit on the way and the clocks and events at `to`. Crosses as
-/// `{ profit, age, tenure, employedDays, productionEvents, happiness }`,
-/// each event `{ delta, hours }` (hours left).
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Advanced {
-    profit: f64,
-    age: f64,
-    tenure: f64,
-    employed_days: f64,
-    production_events: Vec<EventLeft>,
-    happiness: Vec<EventLeft>,
-}
-/// A timed event and the hours it has left.
-#[derive(Serialize)]
-struct EventLeft {
-    delta: f64,
-    hours: f64,
-}
-
-/// `rules.advance(employee, from, to)` for the subject's first state; the
-/// step must go forward, between finite times.
-pub fn advance_first(model: &mut Model, from: f64, to: f64) -> Result<Advanced, &'static str> {
-    if !(from.is_finite() && to.is_finite() && from < to) {
-        return Err("A step must go forward between finite times.");
-    }
-    let subject = model.subject.clone();
-    let (state, profit) = model.advance(&subject, from, to);
-    let r = &state.record;
-    let events = |list: &[TimedEvent]| {
-        list.iter().map(|x| EventLeft { delta: x.delta, hours: x.hours_left }).collect()
-    };
-    Ok(Advanced {
-        profit,
-        age: r.age,
-        tenure: r.tenure,
-        employed_days: r.employed_days,
-        production_events: events(&r.production_events),
-        happiness: events(&r.happiness_events),
-    })
-}
-
-/// The hand `rules.hand(employee, random)` deals the subject's first state,
-/// or the state after the first card `taken` (its outcome by its draw),
-/// when every draw is `draw`: its cards with their pool values.
-pub fn hand_first(
-    model: &mut Model,
-    taken: Option<(&Card, f64)>,
-    draw: f64,
-) -> Result<Vec<rules::PoolCard>, &'static str> {
-    let subject = model.subject.clone();
-    let state = match taken {
-        Some((card, pick)) => after(&subject, card, &model.pick(&subject, card, pick)?),
-        None => subject,
-    };
-    let hand = model.hand(&state, |_| draw);
-    Ok(hand.cards.iter().map(|p| hand.pool.cards.0[p.rarity][p.index].clone()).collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn random_in_unit_interval() {
-        for (seed, pair, step, purpose) in [(1729, 0, 0, 0), (-7, 1, 2, 3), (i32::MAX, 100, 40, 10)]
-        {
-            let r = random_from_int32s(seed, pair, step, purpose);
-            assert!((0.0..1.0).contains(&r));
-        }
-    }
+    use crate::model::ProductionEvent;
 
     // Quick Study on day 0 then +1 Responsibility on day 1, against the
     // other order: on day 1 both hold the same stats and traits, with 2
@@ -2561,6 +2347,7 @@ mod tests {
     use crate::check::EmployeeCheck;
     use crate::model::Held;
     use crate::planner::Placement;
+    use crate::project::TraitRecord;
     use crate::snapshot::{Company, Employee, SavedDays, Tool as HeldTool};
 
     /// A subject and their coworkers in one company making grain.
@@ -2583,6 +2370,8 @@ mod tests {
         /// the team hands them out: none keeps their own until it runs out.
         line: Vec<(f64, f64)>,
         traits: Vec<Trait>,
+        /// Whether the subject's next hand is boosted.
+        boost: bool,
         hand: Vec<Card>,
     }
     impl Default for Setup {
@@ -2598,6 +2387,7 @@ mod tests {
                 missed: 0.0,
                 line: Vec::new(),
                 traits: Vec::new(),
+                boost: false,
                 hand: Vec::new(),
             }
         }
@@ -2623,7 +2413,7 @@ mod tests {
         record.update_flags();
         Employee {
             record,
-            check: EmployeeCheck { id: true, finite: 0b111_1111, ..EmployeeCheck::default() },
+            check: EmployeeCheck::default(),
             specializations: Some(vec![SavedDays {
                 product: project::intern("grain"),
                 days: setup.saved,
@@ -2662,7 +2452,6 @@ mod tests {
         }
         let snapshot = Snapshot {
             days: 30.0,
-            days_integer: true,
             pp_value: Some(1.0),
             companies: vec![Company {
                 record: CompanyRecord {
@@ -2676,10 +2465,8 @@ mod tests {
                     ..CompanyRecord::default()
                 },
                 item_type: project::intern("raw"),
-                capacity: 4.0,
                 switched_age_hours: f64::INFINITY,
-                has_id: true,
-                valid_numbers: 15,
+                bonus_known: true,
                 ..Company::default()
             }],
             employees,
@@ -2696,6 +2483,8 @@ mod tests {
             luck: 2.0,
             specialization: setup.saved,
             potential_left: setup.potential_left,
+            potential_max: Some(10.0),
+            training_boost: setup.boost,
             wage: Some(0.0),
             traits: Some(Rc::from(held)),
             away_hours: setup.away,
@@ -2838,6 +2627,64 @@ mod tests {
         }
     }
 
+    // A day on, everyone is a day older and a day longer in the company; an
+    // event of 12 hours is over and one of 48 has 24 left.
+    #[test]
+    fn a_day_moves_the_clocks_and_ends_events() {
+        let mut model = model_of(&Setup::default());
+        let mut start = model.subject.clone();
+        start.record.production_events = vec![ProductionEvent { delta: 20.0, hours_left: 12.0 }];
+        start.record.happiness_events = vec![ProductionEvent { delta: 5.0, hours_left: 48.0 }];
+        let start = State::new(start.record, start.employee, start.specialization, 0.0);
+        let (next, _) = model.advance(&start, 0.0, 1.0);
+        let (was, is) = (&start.record, &next.record);
+        assert_eq!(is.age, was.age + 1.0);
+        assert_eq!(is.tenure, was.tenure + 1.0);
+        assert_eq!(is.employed_days, was.employed_days + 1.0);
+        assert!(is.production_events.is_empty());
+        let left: Vec<_> = is.happiness_events.iter().map(|x| (x.delta, x.hours_left)).collect();
+        assert_eq!(left, [(5.0, 24.0)]);
+    }
+
+    // A card taken changes what the career goes on with: a Second Wind the
+    // trainings left and the maximum, not the wage; a Production drill the
+    // wage, by the paid Production.
+    #[test]
+    fn a_card_taken_moves_potential_and_wage() {
+        let mut model = model_of(&Setup::default());
+        let mut start = model.subject.clone();
+        start.record.wage = 2.0;
+        start.employee.wage = Some(2.0);
+        let start = State::new(start.record, start.employee, start.specialization, 0.0);
+        let wind = Card { gain: 2.0, ..Card::new(Kind::SecondWind) };
+        let gained = model.apply(&start, &wind, 0.0).unwrap();
+        assert_eq!(gained.record.potential_left, Some(5.0));
+        assert_eq!(gained.employee.potential_left, 5.0);
+        assert_eq!(gained.employee.potential_max, Some(12.0));
+        assert_eq!(gained.record.wage, 2.0);
+        let drill = Card::drill(crate::cards::Stat::Production, 1.0);
+        let trained = model.apply(&start, &drill, 0.0).unwrap();
+        assert_eq!(trained.record.production, 11.0);
+        assert!(close(trained.record.wage, 2.2), "{}", trained.record.wage);
+    }
+
+    // Luck gained in a career counts in its later hands: the draw that deals
+    // a Common hand at 2 Luck deals a better one at 22.
+    #[test]
+    fn luck_gained_deals_rarer_hands() {
+        let mut model = model_of(&Setup::default());
+        let start = model.subject.clone();
+        let drill = Card::drill(crate::cards::Stat::Luck, 20.0);
+        let lucky = model.apply(&start, &drill, 0.0).unwrap();
+        // Just under the chance of a Common hand before the drill.
+        let common = model.rarity_odds(&start)[0];
+        assert_eq!(common.rarity, Rarity::Common as usize);
+        let draw = common.probability - 1e-6;
+        let rarity = |model: &mut Model, state| model.hand(state, |_| draw).cards[0].rarity;
+        assert_eq!(rarity(&mut model, &start), Rarity::Common as usize);
+        assert_eq!(rarity(&mut model, &lucky), Rarity::Uncommon as usize);
+    }
+
     // The days missed come off the specialization once, as the return is
     // passed: none on the days away, a point each day worked after, and a
     // point saved up to 20 stays. The steps don't matter, and the rules
@@ -2875,13 +2722,10 @@ mod tests {
         assert_eq!(shifted(&start, 0.0, 3.0).specialization, Some(14.0));
     }
 
-    /// What a one-day Health kick adds to a career with no trainings left.
-    fn extension_gain(retire: f64, peers: Vec<f64>) -> f64 {
-        let kick = Card { delta: 1.0, ..Card::new(Kind::HealthKick) };
-        let setup =
-            Setup { retire, potential_left: 0.0, peers, hand: vec![kick], ..Setup::default() };
+    /// What `card` adds to a career with no training after it.
+    fn last_gain(card: Card, setup: Setup) -> f64 {
+        let setup = Setup { potential_left: 0.0, hand: vec![card], ..setup };
         let mut model = model_of(&setup);
-        assert_eq!(model.arms.len(), 2);
         let mut batch = Batch::new(&[&model], 1.0, 0.0, 1.0).unwrap();
         assert!(batch.step(&mut [&mut model], 1000).unwrap());
         batch.stats.mean[1] - batch.stats.mean[0]
@@ -2891,10 +2735,14 @@ mod tests {
     // day: a coworker who retired at the horizon takes nothing from it.
     #[test]
     fn health_kick_past_a_retired_coworker() {
+        let gain = |retire: f64, peers: Vec<f64>| {
+            let kick = Card { delta: 1.0, ..Card::new(Kind::HealthKick) };
+            last_gain(kick, Setup { retire, peers, ..Setup::default() })
+        };
         for retire in [0.5, 1.0, 1.25] {
-            let alone = extension_gain(retire, vec![]);
+            let alone = gain(retire, vec![]);
             assert!(alone > 0.0);
-            let with = extension_gain(retire, vec![retire]);
+            let with = gain(retire, vec![retire]);
             assert!(close(with, alone), "{retire}: {with} against {alone}");
         }
     }
@@ -2921,17 +2769,11 @@ mod tests {
         assert_eq!(both.mean, [alone_a.mean.clone(), alone_b.mean.clone()].concat());
         assert_eq!(both.m2[1][1], alone_a.m2[1][1]);
         assert_eq!(both.m2[3][3], alone_b.m2[1][1]);
-        let paired = compare(
-            both.count,
-            both.mean[1],
-            both.mean[3],
-            both.m2[1][1],
-            both.m2[3][3],
-            both.m2[1][3],
-        );
+        let m2 = both.m2[1][1] + both.m2[3][3] - 2.0 * both.m2[1][3];
+        let error = (m2 / (both.count - 1.0) / both.count).sqrt();
         let weighed = contrast(both.count, &both.mean, &both.m2, &[0.0, 1.0, 0.0, -1.0]);
-        assert_eq!(weighed.mean, paired.mean);
-        assert!(close(weighed.standard_error.unwrap(), paired.standard_error.unwrap()));
+        assert_eq!(weighed.mean, both.mean[1] - both.mean[3]);
+        assert!(close(weighed.standard_error.unwrap(), error));
     }
 
     // A first draw kept to ranges spreads evenly over them; the whole range
@@ -2947,32 +2789,23 @@ mod tests {
         }
     }
 
-    /// A drill's career gain with no training after it.
-    fn last_drill_gain(setup: Setup) -> f64 {
-        let drill = Card::drill(crate::cards::Stat::Production, 1.0);
-        let setup = Setup { potential_left: 0.0, hand: vec![drill], ..setup };
-        let mut model = model_of(&setup);
-        let mut batch = Batch::new(&[&model], 1.0, 0.0, 1.0).unwrap();
-        assert!(batch.step(&mut [&mut model], 1000).unwrap());
-        batch.stats.mean[1] - batch.stats.mean[0]
-    }
-
     // A hammer that runs out on day 2, followed by another the team frees
     // then, keeps the drill equipped all career, as one that never runs
     // out does; without the second it helps on 2 days only.
     #[test]
     fn a_tool_handed_on_keeps_a_drill_equipped() {
+        let drill_gain = |setup| last_gain(Card::drill(crate::cards::Stat::Production, 1.0), setup);
         let handed =
             Setup { tool: Some(48.0), line: vec![(0.0, 48.0), (48.0, 960.0)], ..Setup::default() };
-        let handed = last_drill_gain(handed);
-        let lasting = last_drill_gain(Setup { tool: Some(960.0), ..Setup::default() });
-        let bare = last_drill_gain(Setup { tool: Some(48.0), ..Setup::default() });
+        let handed = drill_gain(handed);
+        let lasting = drill_gain(Setup { tool: Some(960.0), ..Setup::default() });
+        let bare = drill_gain(Setup { tool: Some(48.0), ..Setup::default() });
         assert!(close(handed, lasting), "{handed} against {lasting}");
         assert!(handed > bare);
         // A tool handed on later in the career counts from then on.
         let late =
             Setup { tool: Some(48.0), line: vec![(0.0, 48.0), (240.0, 960.0)], ..Setup::default() };
-        let late = last_drill_gain(late);
+        let late = drill_gain(late);
         assert!(bare < late && late < handed);
     }
 
@@ -3024,7 +2857,7 @@ mod tests {
             assert!(equipped > bare);
             let actual = equipped * 2.0 + bare * 18.0;
             assert!(close(lasting_of(&mut model, &state, &drill), actual));
-            assert_eq!(model.stretches(&state).map_or(0, |x| x.len()), 2);
+            assert_eq!(model.stretches(&state).len(), 2);
         }
     }
 
@@ -3082,7 +2915,7 @@ mod tests {
         let mut model = model_of(&Setup { potential_left: 1.0, ..Setup::default() });
         let state = model.subject.clone();
         let plain = model.plain_hand(&state);
-        let cost = model.cram_cost(&state, state.elapsed, true);
+        let cost = model.cram_cost(&state, true);
         assert!(cost > 0.0);
         let pool = model.card_pool(&state);
         let odds = model.rarity_odds(&state);
@@ -3093,8 +2926,8 @@ mod tests {
             for places in &pool.groups[rarity] {
                 let mut values = Vec::new();
                 for &i in places {
-                    let card = &pool.cards.0[rarity][i].card;
-                    let keys = &pool.keys[rarity][i];
+                    let KeyedPoolCard { pooled, keys } = &*pool.cards[rarity][i];
+                    let card = &pooled.card;
                     match card.kind {
                         Kind::Reroll => {}
                         Kind::Cram => {
@@ -3114,75 +2947,11 @@ mod tests {
 
     // --- An employee alone in their company ---
 
-    use crate::project::{intern, string};
-
-    /// One employee alone in a grain company, `days` working days left,
-    /// with `potential` trainings left, energy worth nothing elsewhere, and
-    /// the next hand boosted if `boost`.
-    fn lone(potential: f64, days: f64, boost: bool) -> Model {
-        let grain = intern("grain");
-        let record = CompanyRecord {
-            id: intern("c"),
-            product: grain,
-            product_text: string(grain),
-            item_type_text: Some(Rc::from("raw")),
-            tool_type: crate::pricing::tool_type_of("grain").map_or(0, intern),
-            margin: 0.5,
-            capacity: 1.0,
-            ..Default::default()
-        };
-        let company = Company {
-            record,
-            item_type: intern("raw"),
-            capacity: 1.0,
-            has_id: true,
-            valid_numbers: 0b1111,
-            ..Default::default()
-        };
-        let record = EmployeeRecord {
-            id: intern("e"),
-            company: intern("c"),
-            age: 30.0,
-            retire_in_days: Some(days),
-            production: 20.0,
-            responsibility: 2.0,
-            luck: 2.0,
-            potential_left: Some(potential),
-            wage: 1.0,
-            tenure: 10.0,
-            employed_days: 10.0,
-            ..Default::default()
-        };
-        let check = EmployeeCheck { id: true, finite: 0x7f, ..Default::default() };
-        let employee = Employee { record, check, potential_max: Some(10.0), ..Default::default() };
-        let snapshot = Snapshot {
-            days,
-            pp_value: Some(1.0),
-            companies: vec![company],
-            employees: vec![employee],
-            ..Default::default()
-        };
-        let subject = RulesEmployee {
-            retire_in_days: Some(days),
-            production: 20.0,
-            responsibility: 2.0,
-            luck: 2.0,
-            potential_left: potential,
-            potential_max: Some(10.0),
-            wage: Some(1.0),
-            traits: Some(Rc::new([])),
-            training_boost: boost,
-            ..Default::default()
-        };
-        let input = Subject {
-            employee: subject,
-            energy_value: None,
-            hand: Vec::new(),
-            draws: Vec::new(),
-            planned: false,
-            tools: Vec::new(),
-        };
-        Model::new(&snapshot, 0, input).expect("a model")
+    /// One employee alone in a grain company, `retire` working days left,
+    /// with `potential_left` trainings left, energy worth nothing elsewhere,
+    /// and the next hand boosted if `boost`.
+    fn lone(potential_left: f64, retire: f64, boost: bool) -> Model {
+        model_of(&Setup { potential_left, retire, boost, ..Setup::default() })
     }
 
     fn near(a: f64, b: f64) {
@@ -3227,7 +2996,49 @@ mod tests {
         // Above the reference: the draw is weighed by the average hand.
         let dealt = model.draw(&subject, (reference + expected) / 2.0).expect("a draw");
         let reroll = Card::new(Kind::Reroll);
-        near(model.score(&dealt, &reroll, card_key(&reroll), 0.0).expect("a Reroll"), expected);
+        near(model.score(&dealt, &reroll, card_key(&reroll)).expect("a Reroll"), expected);
+    }
+
+    // Two careers can reach one day alike but for the potential left. What a
+    // hand is worth there goes by that potential, not by the first of them
+    // to ask: the same after the others as in a model that has seen none.
+    #[test]
+    fn a_hand_is_worth_the_same_whatever_was_played_before_it() {
+        let hand = |model: &mut Model, state: &State| {
+            let cards = [
+                Card::new(Kind::Reroll),
+                Card::new(Kind::DoubleDown),
+                Card { gain: 2.0, ..Card::new(Kind::SecondWind) },
+                Card {
+                    stat: Some(crate::cards::Stat::Production),
+                    delta: 3.0,
+                    ..Card::new(Kind::Cram)
+                },
+            ];
+            let mut worth = vec![model.plain_hand(state), model.fresh_hand(state)];
+            for card in &cards {
+                worth.push(model.score(state, card, card_key(card)).expect("a card dealt"));
+            }
+            worth
+        };
+        let lefts = [5.0, 3.0, 9.0, 1.0];
+        let states = lefts.map(|left| lone(left, 60.0, false).subject.clone());
+        let cold = lefts.map(|left| {
+            let mut model = lone(left, 60.0, false);
+            let state = model.subject.clone();
+            hand(&mut model, &state)
+        });
+        for i in 1..lefts.len() {
+            assert_eq!(states[i].signature(), states[0].signature());
+            assert_ne!(cold[i], cold[0], "{} and {} left", lefts[i], lefts[0]);
+        }
+        for order in [[0, 1, 2, 3], [3, 2, 1, 0], [1, 3, 0, 2]] {
+            let mut model = lone(5.0, 60.0, false);
+            // The second time round, all of them are kept.
+            for i in order.into_iter().chain(order) {
+                assert_eq!(hand(&mut model, &states[i]), cold[i], "{} left", lefts[i]);
+            }
+        }
     }
 
     // The trainings a Second Wind adds and the one Cram takes come after
@@ -3240,19 +3051,55 @@ mod tests {
             let mut boosted = lone(1.0, 60.0, true);
             let mut ordinary = lone(1.0, 60.0, false);
             let (b, o) = (boosted.subject.clone(), ordinary.subject.clone());
-            let added = ordinary.second_wind_value(&o, &wind, 0.0, plain);
+            let added = ordinary.second_wind_value(&o, &wind, plain);
             assert!(added > 0.0);
-            near(boosted.second_wind_value(&b, &wind, 0.0, plain), added);
-            let lost = ordinary.cram_cost(&o, 0.0, plain);
+            near(boosted.second_wind_value(&b, &wind, plain), added);
+            let lost = ordinary.cram_cost(&o, plain);
             assert!(lost > 0.0);
-            near(boosted.cram_cost(&b, 0.0, plain), lost);
+            near(boosted.cram_cost(&b, plain), lost);
         }
         let mut boosted = lone(1.0, 60.0, true);
         let mut ordinary = lone(1.0, 60.0, false);
         let (b, o) = (boosted.subject.clone(), ordinary.subject.clone());
         let reroll = Card::new(Kind::Reroll);
-        let again = boosted.score(&b, &reroll, card_key(&reroll), 0.0).expect("a Reroll");
+        let again = boosted.score(&b, &reroll, card_key(&reroll)).expect("a Reroll");
         near(again, boosted.fresh_hand(&b));
         assert!(again > ordinary.fresh_hand(&o));
+    }
+
+    // Hands of three dealt from four kinds, one of them Reroll, which is
+    // worth more than any card: a decision redraws until a hand has none
+    // (one in four), and `MAX_REROLLS` times at most.
+    #[test]
+    fn a_decision_redraws_max_rerolls_times_at_most() {
+        let mut model = lone(3.0, 60.0, false);
+        let state = model.subject.clone();
+        let pool = model.card_pool(&state);
+        let all = pool.cards.iter().flatten().map(|x| x.pooled.clone());
+        let (reroll, others): (Vec<_>, Vec<_>) = all.partition(|x| x.card.kind == Kind::Reroll);
+        let mut cards = vec![reroll[0].clone()];
+        for x in others {
+            if cards.len() < 4 && cards.iter().all(|y| y.card.kind != x.card.kind) {
+                cards.push(x);
+            }
+        }
+        assert_eq!(cards.len(), 4);
+        let uncommon = Rarity::Uncommon as usize;
+        let mut pool = Pool::default();
+        pool.0[uncommon] = cards;
+        let pool = Rc::new(KeyedPool::new(pool, &mut model.cards_seen));
+        let values = model.decision(&state);
+        values.card_pool = Some(pool);
+        values.rarity_odds = Some(Rc::new([RarityOdds { rarity: uncommon, probability: 1.0 }]));
+        values.fresh_hand = vec![HandValue { left: state.record.potential_left, value: 1e9 }];
+        let mut batch = Batch::new(&[&model], 7.0, 0.0, 1.0).expect("a batch");
+        let mut most = 0.0_f64;
+        for step in 0..500 {
+            let before = batch.rerolls;
+            batch.decide(&mut model, state.clone(), step, 0).expect("a card");
+            most = most.max(batch.rerolls - before);
+        }
+        // Without the limit the longest of 500 would be about 20.
+        assert_eq!(most, f64::from(MAX_REROLLS));
     }
 }

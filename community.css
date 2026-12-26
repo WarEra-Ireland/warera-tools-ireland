@@ -16,12 +16,10 @@
 .tabs[hidden] { display: none; }
 
 .tab {
-  position: relative;
   padding: 11px 18px 13px;
   color: var(--muted);
   font-size: 14px;
   font-weight: 500;
-  text-decoration: none;
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;            /* overlap header's bottom border */
   white-space: nowrap;
@@ -59,16 +57,9 @@
 .tool-card.external:hover .ext-icon { color: var(--link); }
 
 @media (max-width: 720px) {
-  .tabs {
-    padding: 0 12px;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-  }
-  .tabs::-webkit-scrollbar { display: none; }
+  .tabs { padding: 0 12px; }
   .tab {
     padding: 10px 14px 12px;
     font-size: 13px;
-    flex: 0 0 auto;
   }
 }

@@ -106,20 +106,19 @@ const LootCore = (() => {
   }
 
   /**
-   * What each roll of an item sells for: { cells: [{ roll, price, samples }],
+   * What each roll of an item sells for: { cells: [{ roll, price, own }],
    * samples, days, old, perDay } or null with no sales. `all` is every sale
    * read; the recent ones set the prices (recentSales): `samples` of them,
-   * reaching back `days` from `now` (the newest sale when not given), `old`
-   * when that is past the recent window. `perDay` is the pace of all of them.
-   * A roll with enough sales of its own is their median; another is the
-   * median of the nearest sales. A better roll is never priced below a
+   * reaching back `days` from `now`, `old` when that is past the recent
+   * window. `perDay` is the pace of all of them.
+   * A roll with enough sales of its own (`own`) is their median; another is
+   * the median of the nearest sales. A better roll is never priced below a
    * worse one: each cell ends midway between the highest price at or below
    * it and the lowest at or above.
    */
-  function priceGrid(item, all, { now } = {}) {
+  function priceGrid(item, all, { now }) {
     if (!all?.length) return null;
     const times = all.map(s => s.at).filter(Number.isFinite);
-    if (now == null) now = times.length ? Math.max(...times) : 0;
     const sales = recentSales(all, now);
     const dated = sales.map(s => s.at).filter(Number.isFinite);
     const days = dated.length ? Math.max(0, now - Math.min(...dated)) / DAY_MS : null;
@@ -153,7 +152,7 @@ const LootCore = (() => {
     }
     const span = times.length > 1 ? Math.max(...times) - Math.min(...times) : 0;
     return {
-      cells: raw.map((_, i) => ({ roll: rollOf(i), price: (lo[i] + hi[i]) / 2, samples: exact[i].length })),
+      cells: raw.map((_, i) => ({ roll: rollOf(i), price: (lo[i] + hi[i]) / 2, own: exact[i].length >= MIN_EXACT })),
       samples: sales.length, days, old: days == null || days * 24 > RECENT_HOURS,
       perDay: span > 0 ? all.length / span * DAY_MS : null,
     };
@@ -166,7 +165,7 @@ const LootCore = (() => {
    * stops paying for its steel, never below the scraps' own sale value;
    * without it, or when crafting again wouldn't pay, the line is the
    * scraps' sale value and dismantled scraps are sold.
-   * Returns { line, rerolls, value (money per scrap), sellShare, avgSale }.
+   * Returns { line, rerolls, value (money per scrap), sellShare }.
    */
   function settle(rolls, { scraps, steelCost, scrapPrice, reroll }) {
     const sorted = [...rolls].sort((a, b) => b.price - a.price);
@@ -188,7 +187,7 @@ const LootCore = (() => {
       else kept += r.p * floor;
     }
     return {
-      line, rerolls, sellShare, avgSale: sellShare > 0 ? sales / sellShare : null,
+      line, rerolls, sellShare,
       value: rerolls ? line / scraps : (sales + kept - steelCost) / scraps,
     };
   }
@@ -196,9 +195,9 @@ const LootCore = (() => {
   /**
    * Every way to craft, best first: each rarity at random and as each of
    * its items. `grids`: { [code]: priceGrid }. An item with no sales is
-   * priced at nothing, so its rolls are dismantled, and named in `unpriced`.
+   * priced at nothing, so its rolls are dismantled.
    * Each option: { rarity, code (null for Craft Random), scraps, steel,
-   * items: [{ code, chance }], unpriced, ...settle() }.
+   * items: [{ code, chance }], ...settle() }.
    */
   function options({ gear, grids, scrapPrice, steelPrice, reroll = true }) {
     const out = [];
@@ -211,7 +210,6 @@ const LootCore = (() => {
         out.push({
           rarity: g.rarity, code, scraps: g.scraps, steel,
           items: items.map(x => ({ code: x.item.code, chance: x.chance })),
-          unpriced: items.filter(x => !grids[x.item.code]).map(x => x.item.code),
           ...settle(rolls, { scraps: g.scraps, steelCost: steel * steelPrice, scrapPrice, reroll }),
         });
       };
@@ -221,36 +219,19 @@ const LootCore = (() => {
     return out.sort((a, b) => b.value - a.value);
   }
 
-  /**
-   * Which rolls of one item sell at a line: { share, min, max (prices of
-   * the sold rolls), cuts }. `cuts` reads along the item's first stat: for
-   * a one-stat item a single { from }, the lowest value that sells; for a
-   * weapon one { at, from } per value of its second stat, the lowest first
-   * stat that sells beside it. `from` is null where nothing sells.
-   */
-  function sellRule(item, grid, line) {
-    if (!grid) return { share: 0, min: null, max: null, cuts: [] };
-    const sold = grid.cells.filter(c => c.price >= line);
-    const prices = sold.map(c => c.price);
-    const lowest = (cells) => cells.length ? Math.min(...cells.map(c => c.roll[0])) : null;
-    const cuts = item.stats.length === 1 ? [{ from: lowest(sold) }]
-      : Array.from({ length: item.stats[1].hi - item.stats[1].lo + 1 }, (_, i) => item.stats[1].lo + i)
-          .map(at => ({ at, from: lowest(sold.filter(c => c.roll[1] === at)) }));
-    return { share: sold.length / grid.cells.length, min: prices.length ? Math.min(...prices) : null,
-             max: prices.length ? Math.max(...prices) : null, cuts };
-  }
+  // The share of an item's rolls that sell at a line; none without sales.
+  const sellShare = (grid, line) => grid ? grid.cells.filter(c => c.price >= line).length / grid.cells.length : 0;
 
   /**
    * How fast what an option lists sells: its items' sales a day, each
-   * weighted by its share of the rolls listed. `items`: { code: item }.
-   * Null when it lists nothing whose sales a day are known.
+   * weighted by its share of the rolls listed. Null when it lists nothing whose sales a day are known.
    */
-  function pace(option, items, grids) {
+  function pace(option, grids) {
     let weight = 0, total = 0;
     for (const x of option.items) {
       const grid = grids[x.code];
       if (!grid?.perDay) continue;
-      const w = x.chance * sellRule(items[x.code], grid, option.line).share;
+      const w = x.chance * sellShare(grid, option.line);
       weight += w;
       total += w * grid.perDay;
     }
@@ -297,13 +278,12 @@ const LootCore = (() => {
   /**
    * Buying a case at `ask` to open (`open` as openCase gives it). The scraps
    * of its dismantled drops go into `craft`, which takes steel too; with no
-   * craft (null) they are sold. Returns { steel, outlay, profit, ret, crafts
-   * (of `craft`, a case) }.
+   * craft (null) they are sold. Returns { steel, outlay, profit, ret }.
    */
   function buyCase(open, { ask, craft, steelPrice }) {
     const crafts = craft ? open.scraps / craft.scraps : 0, steel = craft ? crafts * steelCost(craft, steelPrice) : 0;
     const outlay = ask + steel, profit = open.value - ask;
-    return { steel, outlay, profit, ret: profit / outlay, crafts };
+    return { steel, outlay, profit, ret: profit / outlay };
   }
 
   // A case's drop rarities: { rarity: share }, the shares summing to 1.
@@ -322,9 +302,8 @@ const LootCore = (() => {
    * What an opened case is worth, a scrap being worth `scrapWorth` money (sold,
    * or crafted again). A drop is sold when its roll sells for at least what
    * its scraps are worth, and dismantled otherwise; an item with no sales
-   * is dismantled. Returns { code, value, sellShare, avgSale (of a drop
-   * sold), scraps (dismantled, on average), rarities }: `rarities`
-   * highest first, each { rarity, share, scraps (of a drop), keep (its
+   * is dismantled. Returns { code, value, sellShare, scraps
+   * (dismantled, on average), rarities }: `rarities` highest first, each { rarity, share, scraps (of a drop), keep (its
    * scraps' worth, the price from which it sells), value (of a drop),
    * sellShare }.
    */
@@ -347,25 +326,24 @@ const LootCore = (() => {
       rarities.push({ rarity: g.rarity, share, scraps: g.scraps, keep, value, sellShare });
     }
     const sum = (f) => rarities.reduce((t, r) => t + r.share * f(r), 0);
-    const sellShare = sum(r => r.sellShare), sales = sum(r => r.value - (1 - r.sellShare) * r.keep);
     return {
-      code, value: sum(r => r.value), sellShare, avgSale: sellShare > 0 ? sales / sellShare : null,
+      code, value: sum(r => r.value), sellShare: sum(r => r.sellShare),
       scraps: sum(r => (1 - r.sellShare) * r.scraps), rarities,
     };
   }
 
   /**
    * `n` cases opened (`open` as openCase gives it) or sold at `price` each:
-   * { open, sell, gain, listed, dismantled, scraps }, the drops and scraps
+   * { open, sell, gain, listed, scraps }, the drops and scraps
    * as averages.
    */
   function casePlan(open, n, price) {
     const sell = n * price, value = n * open.value;
-    return { open: value, sell, gain: value - sell, listed: n * open.sellShare, dismantled: n * (1 - open.sellShare), scraps: n * open.scraps };
+    return { open: value, sell, gain: value - sell, listed: n * open.sellShare, scraps: n * open.scraps };
   }
 
-  return { RARITIES, CRAFT, CHOSEN_STEEL, MIN_EXACT, RECENT_HOURS, MIN_RECENT, CASES, NEAR, gearOf, salesOf, priceGrid, settle,
-           options, sellRule, pace, pick, bookPrices, buyCraft, buyCase, caseShares, openCase, casePlan };
+  return { RARITIES, CHOSEN_STEEL, RECENT_HOURS, MIN_RECENT, NEAR, gearOf, salesOf, priceGrid, settle,
+           options, sellShare, pace, pick, bookPrices, buyCraft, buyCase, caseShares, openCase, casePlan };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = LootCore;

@@ -119,7 +119,7 @@ fn seat_points(s: &Snapshot) -> Vec<f64> {
             continue;
         }
         let mean = members.iter().sum::<f64>() / members.len() as f64;
-        let empty = (c.capacity - members.len() as f64).max(0.0) as usize;
+        let empty = (c.record.capacity - members.len() as f64).max(0.0) as usize;
         points.extend(members);
         points.extend(std::iter::repeat_n(mean, empty));
     }
@@ -149,9 +149,6 @@ fn tools(points: &[f64], supply: f64, steel_price: f64) -> Tools {
     let mut at = vec![0usize; points.len()];
     let (mut left, mut price) = (supply, 0.0);
     for &(seat, i, scraps, rate) in &queue {
-        if i != at[seat] + 1 {
-            continue;
-        }
         if scraps > left {
             price = rate;
             break;
@@ -204,8 +201,7 @@ fn found_per_hour(s: &Snapshot) -> f64 {
                 let mut luck = r.luck;
                 for o in &s.employees {
                     if o.record.company == r.company && o.record.id != r.id {
-                        luck += if o.record.flags & flag::LUCKY_CHARM != 0 { 3.0 } else { 0.0 };
-                        luck -= if o.record.flags & flag::JINX != 0 { 2.0 } else { 0.0 };
+                        luck += o.record.team_luck();
                     }
                 }
                 shown_luck(luck)
@@ -240,7 +236,7 @@ mod tests {
             capacity,
             ..Default::default()
         };
-        Company { record, capacity, ..Default::default() }
+        Company { record, ..Default::default() }
     }
 
     /// An employee with 1,000 days to work.
@@ -256,7 +252,6 @@ mod tests {
         Employee { record, ..Default::default() }
     }
 
-    /// Steel at `STEEL`.
     fn snapshot(companies: Vec<Company>, employees: Vec<Employee>) -> Snapshot {
         Snapshot { days: 1000.0, steel_price: STEEL, companies, employees, ..Default::default() }
     }

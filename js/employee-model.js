@@ -37,21 +37,11 @@ const EmployeeModel = (() => {
 
   // `api` is the module's exports: the facades (EmployeeCore,
   // EmployeePlanner) and the UI call it directly where no input needs
-  // shaping. TABLES holds the other init-time tables (the defaults);
-  // CHURN the planner's minimum gain, SPECIALIZATION how saved specialisation reads ({ percentPerDay,
-  // maxPercent }), CHANGE_ITEM_COST a product switch's concrete,
-  // SPIKE_RATIO a live margin's spike over the game's, MAX_REROLLS the
-  // career simulation's Reroll cap.
-  const model = { tag, ready: null, version: null, CFG: null, TRAIT_RULES: null, EXCLUSIVE: null, NUMERIC_CARDS: null, TABLES: null,
-    CHURN: null, toolTypeOfCode, SPECIALIZATION: null, CHANGE_ITEM_COST: null, SPIKE_RATIO: null, MAX_REROLLS: null, Snapshot: null, api: null };
-
-  // The game constants. traitProductionPaid is the module's switch for the
-  // paid rule (off, as the game has it): setting it turns the rule on.
-  function config() {
-    const cfg = glue.config();
-    delete cfg.traitProductionPaid;
-    return Object.defineProperty(cfg, 'traitProductionPaid', { enumerable: true, get: () => glue.traitProductionPaid(), set: v => glue.setTraitProductionPaid(!!v) });
-  }
+  // shaping. CHURN is the planner's minimum gain, SPIKE_RATIO a live
+  // margin's spike over the game's, MAX_REROLLS the career simulation's
+  // Reroll cap. `memory` is the module's memory (null in Node).
+  const model = { tag, ready: null, version: null, CFG: null, TRAIT_RULES: null, NUMERIC_CARDS: null,
+    CHURN: null, toolTypeOfCode, SPIKE_RATIO: null, MAX_REROLLS: null, Snapshot: null, api: null, memory: null };
 
   async function start() {
     if (!glue) throw Error('The employee model script (js/wasm/employee_model.js) did not load.');
@@ -59,19 +49,15 @@ const EmployeeModel = (() => {
     // passed: the glue's default doesn't survive a ?v= query.
     if (page || worker) {
       const base = worker ? self.location.href : script || location.href;
-      await glue({ module_or_path: new URL(`wasm/employee_model_bg.wasm${tag ? `?v=${tag}` : ''}`, base) });
+      model.memory = (await glue({ module_or_path: new URL(`wasm/employee_model_bg.wasm${tag ? `?v=${tag}` : ''}`, base) })).memory;
     }
     const planner = glue.plannerConstants();
     Object.assign(model, {
       version: glue.version(),
-      CFG: freeze(config()),
+      CFG: freeze(glue.config()),
       TRAIT_RULES: freeze(glue.traitRules()),
-      EXCLUSIVE: freeze(glue.exclusivePairs()),
       NUMERIC_CARDS: freeze(glue.numericCards()),
-      TABLES: freeze(glue.tables()),
       CHURN: freeze(planner.churn),
-      SPECIALIZATION: freeze(planner.specialization),
-      CHANGE_ITEM_COST: planner.changeItemCost,
       SPIKE_RATIO: planner.spikeRatio,
       MAX_REROLLS: glue.careerConstants().maxRerolls,
       Snapshot: glue.Snapshot,

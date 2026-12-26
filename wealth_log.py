@@ -33,27 +33,22 @@ limit (500 requests a minute per key, pooled by the proxy) counts a batch as
 one request, so a run costs a few dozen requests whatever the alliance's
 size.
 
-ORIGIN header: the warera-proxy Worker rejects GitHub Action runners (HTTP
-403) unless the request carries a recognised Origin. We send
-we.hawtre.net on every call, same as the other workflows.
-
 Run:
   python wealth_log.py            # snapshot and write data/wealth/
   python wealth_log.py --dry-run  # fetch everything, list it, write nothing
 """
 
+import http.client
 import json
 import sys
 import threading
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-# Config
 PROXY_BASE         = "https://warera-proxy.0x5ca1ab1e.workers.dev/trpc"
 ORIGIN             = "https://we.hawtre.net"
 ALLIANCE_ID        = "6a935ce802f2f04bc1213e54"   # The Emerald Accord
@@ -93,8 +88,9 @@ def http_get_json(url):
             })
             with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as r:
                 return json.loads(r.read().decode("utf-8"))
-        except (urllib.error.URLError, urllib.error.HTTPError,
-                json.JSONDecodeError, TimeoutError) as e:
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            # No connection, one dropped before or during the answer, an error
+            # status, a timeout, or an answer that isn't JSON.
             last_err = e
             if attempt < MAX_RETRIES:
                 time.sleep(RETRY_BACKOFF * attempt)
@@ -117,7 +113,7 @@ def trpc_batch(method, payloads):
     res = http_get_json(f"{PROXY_BASE}/{names}?batch=1&input={inp}")
     if not isinstance(res, list):
         raise RuntimeError(f"answer was not a list: {json.dumps(res)[:200]}")
-    return [((item or {}).get("result") or {}).get("data") if isinstance(item, dict) else None
+    return [(item.get("result") or {}).get("data") if isinstance(item, dict) else None
             for item in res] + [None] * (len(payloads) - len(res))
 
 
@@ -140,8 +136,8 @@ def fetch_country_names():
 
 def fetch_citizens(country_id):
     """Paginate user.getUsersByCountry → list of citizen dicts ({_id, username})."""
-    items, cursor, safety = [], None, 0
-    while safety < 300:
+    items, cursor = [], None
+    for _ in range(300):
         inp = {"countryId": country_id, "limit": PAGE_LIMIT}
         if cursor:
             inp["cursor"] = cursor
@@ -152,14 +148,11 @@ def fetch_citizens(country_id):
         if not nxt or not arr:
             break
         cursor = nxt
-        safety += 1
     return items
 
 
 def wealth_of(data):
     """getUserById data → (username, {component: value}) or (username, None) on no data."""
-    if not isinstance(data, dict):
-        return None, None
     wealth = (data.get("stats") or {}).get("wealth")
     if not isinstance(wealth, dict):
         return data.get("username"), None
@@ -191,37 +184,45 @@ def fetch_wealth_many(ids):
 
 
 def upsert(uid, username, snap, now_iso, today, cutoff_iso):
-    """Append today's point (or replace today's existing one), prune old."""
+    """Append today's point (or replace today's existing one), prune old.
+
+    False when the player's file can't be read: it is left as it is, since
+    writing would replace their whole history with today's point.
+    """
     path = WEALTH_DIR / f"{uid}.json"
-    rec = None
+    rec = {"userId": uid, "username": username, "snapshots": []}
     if path.exists():
         try:
             with path.open("r", encoding="utf-8") as f:
                 rec = json.load(f)
-        except (json.JSONDecodeError, OSError):
-            rec = None
-    if not isinstance(rec, dict) or not isinstance(rec.get("snapshots"), list):
-        rec = {"userId": uid, "username": username, "snapshots": []}
+            if not isinstance(rec, dict) or not isinstance(rec.get("snapshots"), list):
+                raise ValueError("no list of snapshots in it")
+        except (OSError, ValueError) as e:
+            log(f"{username or uid}: {path.name} can't be read, left as it is: {e}")
+            return False
     if username:
         rec["username"] = username
 
-    point = {"t": now_iso}
-    point.update(snap)
+    point = {"t": now_iso, **snap}
     snaps = rec["snapshots"]
-    # One point per UTC day — replace today's if it already exists.
-    if snaps and isinstance(snaps[-1].get("t"), str) and snaps[-1]["t"][:10] == today:
+    if snaps and snaps[-1]["t"][:10] == today:
         snaps[-1] = point
     else:
         snaps.append(point)
-    # Retention prune (keep undated rows rather than silently dropping them).
-    rec["snapshots"] = [s for s in snaps if not s.get("t") or s["t"] >= cutoff_iso]
+    rec["snapshots"] = [s for s in snaps if s["t"] >= cutoff_iso]
 
     with path.open("w", encoding="utf-8") as f:
         json.dump(rec, f, separators=(",", ":"))
+    return True
 
 
 def main(argv):
-    dry_run = "--dry-run" in argv
+    # A mistyped --dry-run must not become a real run.
+    unknown = [a for a in argv if a != "--dry-run"]
+    if unknown:
+        log(f"unknown argument: {' '.join(unknown)}; only --dry-run is taken")
+        return 2
+    dry_run = bool(argv)
     started = time.monotonic()
     now = datetime.now(timezone.utc)
     now_iso = now.isoformat()
@@ -272,17 +273,19 @@ def main(argv):
         WEALTH_DIR.mkdir(parents=True, exist_ok=True)
     for uid in ids:
         username, snap = results.get(uid, (None, None))
-        if not snap or snap.get("total") is None:
+        if not snap:
             skipped += 1
             continue
-        if not dry_run:
-            upsert(uid, username, snap, now_iso, today, cutoff_iso)
+        if not dry_run and not upsert(uid, username, snap, now_iso, today, cutoff_iso):
+            skipped += 1
+            continue
         written += 1
 
     verb = "would write" if dry_run else "wrote"
     log(f"done: {verb} {written} user files, skipped {skipped}; "
         f"{_requests} requests in {time.monotonic() - started:.1f}s")
-    return 0
+    # Citizens listed and not one point: the day is missing for everyone.
+    return 0 if written else 1
 
 
 if __name__ == "__main__":

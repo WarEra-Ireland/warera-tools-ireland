@@ -31,7 +31,7 @@ const DamageView = (() => {
   const KEPT = 'gear-prices-v1';
 
   const esc = escapeHtml, short = DamageRules.short;
-  const coins = (x) => `₿${Math.round(x).toLocaleString('en')}`;
+  const coins = (x) => `₿${count(x)}`;
   const CSS = `
     :host { ${GameLook.vars} display: block; width: min(420px, 100%); margin: 8px auto 0; flex-shrink: 0; text-align: left; letter-spacing: normal; text-transform: none; }
     * { box-sizing: border-box; }
@@ -231,9 +231,8 @@ const DamageView = (() => {
   function figures(user, { worn, spares, spend }, { priced, prices }, settings, tax) {
     const f = user.fight;
     const builds = DamageRules.builds(f, { worn, spares, goods: priced, config: settings, tax });
-    const armed = worn?.weapon?.code && worn.weapon.code !== 'knife';
     for (const b of builds) {
-      const ammo = b.ammo && (b.kind !== 'now' || armed) ? b.hits * prices[b.ammo] : 0;
+      const ammo = b.ammo && (b.kind !== 'now' || DamageRules.shoots(worn?.weapon)) ? b.hits * prices[b.ammo] : 0;
       const cost = ammo + b.food * prices[DamageRules.FOOD] + (b.pill && b.hits ? prices[b.pill] : 0);
       b.supplies = Number.isFinite(cost) ? cost : null;
     }
@@ -269,7 +268,7 @@ const DamageView = (() => {
       <div class="line under"><span>${total}</span><span>${b.supplies == null ? '' : `${coins(b.supplies)} ${b.pill ? 'ammo, food, pill' : 'ammo and food'}`}</span></div></div>`;
   }
 
-  const leftUntil = (ends, now) => ends === null ? '' : DamageRules.duration(Math.max(1, Math.ceil((ends - now) / 60_000)));
+  const leftUntil = (ends, now) => ends === null ? '' : formatDuration(Math.max(1, Math.ceil((ends - now) / 60_000)) * 60_000);
 
   /**
    * The bar's inside for `m`, figures()'s or null while there are none, as
@@ -292,7 +291,7 @@ const DamageView = (() => {
     if (m.error) return `<div class="note line" role="status"><span>${esc(m.error)}</span><button type="button" class="retry" data-retry>Retry</button></div>`;
     const { builds, spend, wealth, cash = 0, ends, own } = m, within = builds.filter(b => b.gear <= cash), over = builds.filter(b => b.gear > cash);
     const widest = Math.max(1, ...within.map(most)), left = leftUntil(ends, now);
-    const since = spend.since === null ? '' : new Date(spend.since).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+    const since = spend.since === null ? '' : Figures.day(spend.since, { timeZone: 'UTC' });
     return `${left ? `<div class="key"><span><i class="now"></i>now, in the debuff</span><span><i class="later"></i>in ${left}, with a new pill</span></div>`
         : builds[0].plain ? '<div class="key"><span><i class="now"></i>with a pill</span><span><i class="plain"></i>without one</span></div>' : ''}
       <div class="means"><div><b>${Number.isFinite(wealth) ? `₿${short(wealth)}` : '—'}</b>wealth</div><div><b>${coins(cash)}</b>cash</div><div><b>${coins(spend.day)}</b>most on gear in a day</div></div>

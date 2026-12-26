@@ -15,7 +15,9 @@
  *   closes  the plan disables the company
  *   disabled  it is disabled, and stays so under the plan */
 const EmployeeProducts = (() => {
+  const EC = typeof module !== 'undefined' ? require('./employee-core.js') : EmployeeCore;
   const EP = typeof module !== 'undefined' ? require('./employee-planner.js') : EmployeePlanner;
+  const { num } = typeof module !== 'undefined' ? require('./figures.js') : Figures;
   const TOP = 3;
 
   /* companies: [{ id, product, disabled }] in getCompanies order.
@@ -27,18 +29,18 @@ const EmployeeProducts = (() => {
    * current and the switched-to or held good's margins), alternatives: the TOP other goods by worse-of-two margin, each
    * { code, live, game, worse, ratio, spike } }. */
   function rows(companies, plan, market) {
-    const sets = EP.priceSets(market || {}), products = plan?.products || { switches: [], holds: [] };
+    const sets = EP.priceSets(market), { products } = plan;
     const margin = code => ({ code, live: sets.live[code] ?? null, game: sets.game[code] ?? null, worse: sets.worse(code), ratio: sets.ratio(code), spike: sets.spike(code) });
-    const codes = Object.keys(sets.worseSet).filter(code => sets.worse(code) != null);
+    const codes = Object.keys(sets.worseSet);
     return companies.map(c => {
       const report = products.switches.find(w => w.company === c.id) || null;
       const hold = report ? null : products.holds.filter(h => h.company === c.id).sort((a, b) => b.live - a.live)[0] || null;
-      const excluded = (plan?.excluded || []).find(x => x.company === c.id) || null;
-      const closes = !!plan?.companies?.disabled.includes(c.id), opens = !!plan?.companies?.enabled.includes(c.id);
+      const excluded = plan.excluded.find(x => x.company === c.id) || null;
+      const closes = !!plan.companies?.disabled.includes(c.id), opens = !!plan.companies?.enabled.includes(c.id);
       const verdict = closes ? 'closes' : report ? 'switch' : c.disabled && !opens ? 'disabled' : excluded ? 'off' : hold ? (hold.spike ? 'spike' : 'hold') : 'stay';
       const alternatives = codes.filter(code => code !== c.product).map(margin).sort((a, b) => b.worse - a.worse || (a.code < b.code ? -1 : 1)).slice(0, TOP);
       const to = report?.to || hold?.to;
-      return { id: c.id, product: c.product, disabled: !!c.disabled, opens, verdict, report, hold, excluded, now: margin(c.product), target: to ? margin(to) : null, alternatives };
+      return { id: c.id, product: c.product, opens, verdict, report, hold, excluded, now: margin(c.product), target: to ? margin(to) : null, alternatives };
     });
   }
 
@@ -70,12 +72,12 @@ const EmployeeProducts = (() => {
       for (const x of w.costs.ramp) {
         if (Math.abs(x.from - x.to) < 1e-9 && !x.movedIn) continue;
         const who = h.esc(h.employee(x.employee)?.name || 'An employee');
-        out.push(x.movedIn ? `${who} moves in with ${+x.to.toFixed(1)}% saved on ${name(w.to)}`
-          : `${who}: specialisation ${+x.from.toFixed(1)}% → ${+x.to.toFixed(1)}%${x.days ? `, ${days(x.days)} to regain` : ''}`);
+        out.push(x.movedIn ? `${who} moves in with ${num(x.to, 0, 1)}% saved on ${name(w.to)}`
+          : `${who}: specialisation ${num(x.from, 0, 1)}% → ${num(x.to, 0, 1)}%${x.days ? `, ${days(x.days)} to regain` : ''}`);
       }
       for (const x of w.costs.traits) {
-        const traits = x.codes.map(c => ({ specialist: 'Specialist', craftsman: 'Craftsman', laborer: 'Laborer' })[c] || c).join(', ');
-        out.push(`${h.esc(h.employee(x.employee)?.name || 'An employee')}${traits ? ` (${traits})` : ''}: trait Production ${x.from > 0 ? '+' : ''}${+x.from.toFixed(1)} → ${x.to > 0 ? '+' : ''}${+x.to.toFixed(1)}`);
+        const traits = x.codes.map(c => EC.TRAIT[c].name).join(', ');
+        out.push(`${h.esc(h.employee(x.employee)?.name || 'An employee')}${traits ? ` (${traits})` : ''}: trait Production ${x.from > 0 ? '+' : ''}${num(x.from, 0, 1)} → ${x.to > 0 ? '+' : ''}${num(x.to, 0, 1)}`);
       }
       return out;
     };
@@ -94,7 +96,7 @@ const EmployeeProducts = (() => {
           <p class="tr-muted">Steps are on the Assignments tab.</p></details>`;
       } else if (hd) {
         const ratio = r.target.ratio;
-        detail = `<small>${r.verdict === 'spike' ? `Today's margin is ${ratio != null ? `${ratio.toFixed(2)}×` : 'far above'} the game's average.` : 'Pays at today\'s prices only.'} At the game's prices it doesn't clear the minimum gain.</small>`;
+        detail = `<small>${r.verdict === 'spike' ? `Today's margin is ${ratio != null ? `${num(ratio, 2)}×` : 'far above'} the game's average.` : 'Pays at today\'s prices only.'} At the game's prices it doesn't clear the minimum gain.</small>`;
       } else if (r.verdict === 'disabled') {
         detail = '<small>It makes nothing while disabled, so no product pays here.</small>';
       } else if (r.verdict === 'closes') {
@@ -118,7 +120,7 @@ const EmployeeProducts = (() => {
     }).join('');
     const switches = list.filter(r => r.verdict === 'switch'), held = list.filter(r => r.verdict === 'spike' || r.verdict === 'hold');
     const sum = k => switches.reduce((a, r) => a + r.report.gain[k], 0);
-    return { switches: switches.length, html: `
+    return `
       <div class="tr-tiles">
         ${h.tile('Switches', `${switches.length} recommended`, `of ${list.length} companies`)}
         ${h.tile('Gain', switches.length ? h.perDay(sum('live')) : '—', switches.length ? `Game: ${h.perDay(sum('game'))} · net of concrete over ${plan.days} days` : 'no switch pays at both prices', '', switches.length ? 'tr-pos' : '')}
@@ -126,9 +128,9 @@ const EmployeeProducts = (() => {
       </div>
       <div class="tr-emps-wrap"><table class="tr-emps tr-prods">
         <thead><tr><th scope="col">Company</th><th scope="col">Verdict</th><th scope="col" class="num">Gain / day</th><th scope="col" class="num">Payback</th><th scope="col" class="num">Break-even</th></tr></thead>
-        <tbody>${body}</tbody></table></div>` };
+        <tbody>${body}</tbody></table></div>`;
   }
 
-  return { rows, render, TOP, VERDICT };
+  return { rows, render, TOP, VERDICT, days };
 })();
 if (typeof module !== 'undefined') module.exports = EmployeeProducts;

@@ -42,7 +42,8 @@ const DonationDrawTool = (() => {
   const $showIneligible = document.getElementById('dd-show-ineligible');
   const $tableBody = document.getElementById('dd-table-body');
   const $table = document.querySelector('.dd-table');
-  const steps = makeSteps(document.getElementById('dd-steps'));
+  const steps = makeSteps(document.getElementById('dd-steps'), ["Finding the player's country", 'Reading cached donations', 'Fetching latest donation pages',
+    'Resolving donor profiles and citizenship', 'Aggregating donations and applying eligibility', 'Rendering the draw pool']);
   const setStatus = makeStatus($status);
 
   const initialEndMs = Math.floor(Date.now() / 1000) * 1000;
@@ -58,9 +59,7 @@ const DonationDrawTool = (() => {
   let loadPromise = null;
   let pendingLoad = null;
   let requestedConfigKey = null;
-  let directionAccepted = true;
   let currentConfig = null;
-  let transactions = [];
   let donors = [];
   let winners = [];
   let warnings = [];
@@ -91,7 +90,7 @@ const DonationDrawTool = (() => {
     };
   }
 
-  function validateConfig(startMs, endMs, minimum, nowMs = Date.now()) {
+  function validateConfig(startMs, endMs, minimum) {
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
       return 'Start and end must both be valid date-times.';
     }
@@ -99,8 +98,8 @@ const DonationDrawTool = (() => {
       return 'Minimum aggregate donation must be at least ₿1.';
     }
     if (startMs >= endMs) return 'Start must be earlier than end.';
-    if (endMs > nowMs) return 'End cannot be in the future.';
-    if (startMs < nowMs - MAX_LOOKBACK_MS) {
+    if (endMs > Date.now()) return 'End cannot be in the future.';
+    if (startMs < Date.now() - MAX_LOOKBACK_MS) {
       return 'Start cannot be more than 31 days ago.';
     }
     return null;
@@ -129,14 +128,15 @@ const DonationDrawTool = (() => {
     return `${config.username.toLowerCase()}|${periodKey(config)}`;
   }
 
-  // Ireland keeps the keys it had before the draw opened up, so its cached
-  // donations and winner history carry on. Other countries get their own.
+  // Ireland keeps the keys it had before the draw opened up, so its winner
+  // history carries on. Other countries get their own.
   function storagePrefix(countryId) {
     return countryId === IRELAND_COUNTRY_ID ? 'ireland-donation-draw' : `donation-draw:${countryId}`;
   }
 
+  // v1 could be saved with donations missing in the middle, so it isn't read.
   function cacheKey(countryId) {
-    return `${storagePrefix(countryId)}:transactions:v1`;
+    return `${storagePrefix(countryId)}:transactions:v2`;
   }
 
   function drawStorageKey(config) {
@@ -202,10 +202,6 @@ const DonationDrawTool = (() => {
     return `Times shown in your local timezone: ${zone}${offset}. The start is included; the end is excluded.`;
   }
 
-  function pageItems(page) {
-    return page?.items ?? page?.data ?? (Array.isArray(page) ? page : []);
-  }
-
   function normalizeTransaction(raw) {
     if (!raw || typeof raw !== 'object' || typeof raw._id !== 'string' || !raw._id) return null;
     const timestamp = Date.parse(raw.createdAt);
@@ -258,6 +254,7 @@ const DonationDrawTool = (() => {
     const retained = items.filter(tx => Date.parse(tx.createdAt) >= boundary);
     const safeCoverage = coveredStart == null ? null : Math.max(coveredStart, boundary);
     try {
+      localStorage.removeItem(`${storagePrefix(countryId)}:transactions:v1`);
       localStorage.setItem(cacheKey(countryId), JSON.stringify({
         version: CACHE_VERSION,
         coveredStart: safeCoverage,
@@ -270,16 +267,7 @@ const DonationDrawTool = (() => {
   }
 
   async function fetchTransactionPage(input) {
-    const opts = { retry: true, timeoutMs: 25_000, fresh: true };
-    if (directionAccepted) {
-      try {
-        return await trpc('transaction.getPaginatedTransactions', { ...input, direction: 'forward' }, opts);
-      } catch (error) {
-        if (error?.status !== 400 && !/direction/i.test(String(error?.message || ''))) throw error;
-        directionAccepted = false;
-      }
-    }
-    return trpc('transaction.getPaginatedTransactions', input, opts);
+    return trpc('transaction.getPaginatedTransactions', { ...input, direction: 'forward' }, { retry: true, timeoutMs: 25_000, fresh: true });
   }
 
   async function syncTransactions(config, cached) {
@@ -315,7 +303,7 @@ const DonationDrawTool = (() => {
       }
 
       pages++;
-      const rawItems = pageItems(page);
+      const rawItems = page?.items ?? [];
       let pageOldest = Infinity;
       let overlapsCache = false;
       for (const raw of rawItems) {
@@ -338,7 +326,7 @@ const DonationDrawTool = (() => {
         count: `${added} new`,
       });
 
-      const next = page?.nextCursor ?? page?.cursor ?? null;
+      const next = page?.nextCursor ?? null;
       if (overlapsCache && cacheCoversStart) break;
       if (pageOldest < config.startMs) {
         coveredStart = coveredStart == null ? pageOldest : Math.min(coveredStart, pageOldest);
@@ -366,8 +354,12 @@ const DonationDrawTool = (() => {
       syncWarnings.push(`${malformedRelevant} donation record${malformedRelevant === 1 ? '' : 's'} had no usable ID or timestamp and could not be audited. The draw is disabled.`);
     }
 
-    const saved = writeTransactionCache(config.countryId, [...merged.values()], coveredStart, syncWarnings);
-    return { transactions: saved, complete, pages, added, warnings: syncWarnings };
+    // An incomplete read has a gap between its rows and the cached ones. Saved,
+    // those rows would pass for covered on the next read, which stops at the
+    // first one it knows: the cache stays as it was instead.
+    const all = [...merged.values()];
+    const transactions = complete ? writeTransactionCache(config.countryId, all, coveredStart, syncWarnings) : all;
+    return { transactions, complete, pages, warnings: syncWarnings };
   }
 
   // Donation records use misleading trade-side field names. The live game UI
@@ -500,10 +492,8 @@ const DonationDrawTool = (() => {
         version: DRAW_VERSION,
         winners,
       }));
-      return true;
     } catch {
       warningList.push('Winner history could not be saved. It will last only until this page is reloaded.');
-      return false;
     }
   }
 
@@ -511,9 +501,9 @@ const DonationDrawTool = (() => {
     return new Set(winners.map(winner => winner.userId));
   }
 
-  function ineligibilityReasons(donor, config = currentConfig) {
+  function ineligibilityReasons(donor) {
     const reasons = [];
-    if (donor.total < config.minimum) reasons.push('Below minimum');
+    if (donor.total < currentConfig.minimum) reasons.push('Below minimum');
     if (donor.resolved && !donor.isCitizen) reasons.push(`Not currently a citizen of ${theCountry(homeCountryName(home))}`);
     if (winnerIds().has(donor.id)) reasons.push('Already selected');
     if (!donor.resolved) reasons.push('Unresolved profile');
@@ -529,14 +519,11 @@ const DonationDrawTool = (() => {
   }
 
   function money(value) {
-    return `₿${Number(value).toLocaleString(undefined, { maximumFractionDigits: 8 })}`;
+    return `₿${Figures.num(value, 0, 8)}`;
   }
 
   function localDate(ms) {
-    return new Date(ms).toLocaleString(undefined, {
-      year: 'numeric', month: 'short', day: 'numeric',
-      hour: '2-digit', minute: '2-digit', second: '2-digit',
-    });
+    return Figures.moment(ms, { second: '2-digit' });
   }
 
   function periodText(config) {
@@ -575,9 +562,9 @@ const DonationDrawTool = (() => {
     const excluded = donors.length - eligible;
     $summary.innerHTML = [
       ['Donated in period', money(total)],
-      ['Unique donors', donors.length.toLocaleString()],
-      ['Eligible donors', eligible.toLocaleString()],
-      ['Excluded / unresolved', `${excluded.toLocaleString()} / ${unresolved.toLocaleString()}`],
+      ['Unique donors', Figures.num(donors.length)],
+      ['Eligible donors', Figures.num(eligible)],
+      ['Excluded / unresolved', `${Figures.num(excluded)} / ${Figures.num(unresolved)}`],
     ].map(([label, value]) =>
       `<div class="dd-summary-card"><div class="k">${escapeHtml(label)}</div><div class="v">${escapeHtml(value)}</div></div>`
     ).join('');
@@ -598,7 +585,7 @@ const DonationDrawTool = (() => {
 
   function renderSortHeaders() {
     for (const button of $table.querySelectorAll('[data-dd-sort]')) {
-      const active = button.dataset.iddSort === sortKey;
+      const active = button.dataset.ddSort === sortKey;
       button.querySelector('span').textContent = active ? (sortDirection === 'asc' ? '▲' : '▼') : '';
       button.closest('th').setAttribute('aria-sort', active
         ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none');
@@ -628,7 +615,7 @@ const DonationDrawTool = (() => {
       return `<tr class="dd-donor-row${donor.resolved ? '' : ' dd-unresolved'}" data-donor-id="${escapeHtml(donor.id)}" tabindex="0" aria-expanded="${open}">` +
         `<td><div class="dd-user"><span class="dd-expand">${open ? '▾' : '▸'}</span>${user}</div></td>` +
         `<td class="dd-amount">${escapeHtml(money(donor.total))}</td>` +
-        `<td>${donor.count.toLocaleString()}</td>` +
+        `<td>${Figures.num(donor.count)}</td>` +
         `<td class="dd-date">${escapeHtml(localDate(donor.firstAt))}</td>` +
         `<td class="dd-date">${escapeHtml(localDate(donor.latestAt))}</td>` +
         `<td><span class="dd-status-pill ${statusClass}">${escapeHtml(status)}</span></td></tr>` +
@@ -726,7 +713,6 @@ const DonationDrawTool = (() => {
       steps.setStep(3, 'active');
       const sync = await syncTransactions(config, cache);
       if (requestedConfigKey !== configKey(config)) return;
-      transactions = sync.transactions;
       dataComplete = sync.complete;
       warnings.push(...sync.warnings);
       steps.setStep(3, sync.complete ? 'done' : 'error', {
@@ -735,7 +721,7 @@ const DonationDrawTool = (() => {
       });
 
       steps.setStep(4, 'active');
-      const aggregated = aggregateDonations(transactions, config);
+      const aggregated = aggregateDonations(sync.transactions, config);
       donors = aggregated.donors;
       if (aggregated.nonMoneyCount) {
         warnings.push(`${aggregated.nonMoneyCount} non-money or non-positive donation-shaped record${aggregated.nonMoneyCount === 1 ? '' : 's'} appeared in this period and ${aggregated.nonMoneyCount === 1 ? 'was' : 'were'} excluded without a value.`);
@@ -793,7 +779,8 @@ const DonationDrawTool = (() => {
     $form.querySelector('button[type="submit"]').disabled = busy;
     $go.disabled = busy;
     $refresh.disabled = busy;
-    if (busy) $roll.disabled = true;
+    // renderAll enables these again once there is a draw to act on.
+    if (busy) { $roll.disabled = true; $copy.disabled = true; }
   }
 
   function secureRandomIndex(length) {
@@ -826,9 +813,7 @@ const DonationDrawTool = (() => {
   }
 
   async function handleRoll() {
-    if (!currentConfig || loadPromise) return;
-    if (!dataComplete || !eligibilityComplete) { renderAll(); return; }
-    if (!profileCheckedAt || Date.now() - profileCheckedAt > PROFILE_STALE_MS) {
+    if (Date.now() - profileCheckedAt > PROFILE_STALE_MS) {
       const okay = await revalidateEligibility();
       if (!okay || !dataComplete) return;
     }
@@ -846,7 +831,7 @@ const DonationDrawTool = (() => {
     renderAll();
     $winner.innerHTML = `<div class="dd-winner-label">Winner #${winners.length}</div>` +
       `<div class="dd-winner-name"><a href="${GAME_BASE}/user/${encodeURIComponent(selected.id)}" target="_blank" rel="noopener">${escapeHtml(record.username)}</a></div>` +
-      `<div class="dd-winner-meta">${escapeHtml(money(selected.total))} donated across ${selected.count.toLocaleString()} transaction${selected.count === 1 ? '' : 's'}</div>`;
+      `<div class="dd-winner-meta">${escapeHtml(money(selected.total))} donated across ${Figures.num(selected.count)} transaction${selected.count === 1 ? '' : 's'}</div>`;
     $winner.classList.remove('hidden');
     $winner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
@@ -905,7 +890,6 @@ const DonationDrawTool = (() => {
   }
 
   async function handleCopy() {
-    if (!currentConfig) return;
     try {
       await copyText(drawSummaryText());
       const old = $copy.textContent;
@@ -957,7 +941,7 @@ const DonationDrawTool = (() => {
     $table.addEventListener('click', event => {
       const sortButton = event.target.closest('[data-dd-sort]');
       if (sortButton) {
-        const nextKey = sortButton.dataset.iddSort;
+        const nextKey = sortButton.dataset.ddSort;
         if (sortKey === nextKey) sortDirection = sortDirection === 'asc' ? 'desc' : 'asc';
         else {
           sortKey = nextKey;

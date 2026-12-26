@@ -8,7 +8,8 @@
  *
  *    player(username)        the player's profile; citizens of The Emerald Accord's
  *                            member countries only
- *    companies(user)         their companies' records
+ *    records(ids)            companies' records, and which didn't load
+ *    companies(user)         the player's, found first
  *    staff(companies)        each company's roster, estimate, region and
  *                            manager contract
  *    incomeTaxes(user, regions)   the employee tax of every country involved
@@ -16,6 +17,8 @@
  *                            EconomySnapshot.teamOf takes them
  *    readToolLog({ fetchPage, fetchPages, toolCodes, … })   the account's tool
  *                            transactions, read to the end over visits
+ *    toolLog(userId, { load, save, toolCodes, onProgress })   the same for a
+ *                            player, kept by the caller between visits
  *    market({ sample })      prices: the PP value, the game config, the
  *                            game's own prices, manager pay and each
  *                            product's latest trades
@@ -29,28 +32,45 @@ const EmployeeTeam = (() => {
   const request = (endpoint, input) => trpc(endpoint, input, { retry: true });
 
   /** The player by name: user.getUserById's answer. */
-  async function player(username, step = () => {}) {
+  async function player(username, step) {
     step(1, 'active', { sub: `Searching for "${username}"` });
-    const lite = await resolveUsername(username);
-    if (!lite) throw new Error(`No War Era user found with username "${username}".`);
-    await checkAlliance(lite);
+    const { user: lite } = await findPlayer(username);
     const user = await request('user.getUserById', { userId: lite._id });
     step(1, 'done', { count: user.username });
     return user;
   }
 
-  /** The player's companies (company.getById). Disabled ones stay: their employees still need moving out. */
-  async function companies(user, step = () => {}) {
+  /**
+   * The records of a player's companies, `ids` as the game lists them:
+   * { companies (company.getById's answers), missing (those whose record
+   * didn't load: { id, place, of }, the place-th of the `of` companies in the
+   * list) }. Throws when none loaded; `whose` companies, for the message.
+   */
+  async function records(ids, { whose = 'your', onProgress } = {}) {
+    const answers = await trpcMany('company.getById', ids.map(companyId => ({ companyId })), { onProgress });
+    const found = answers.map(a => a.status === 'fulfilled' && a.value || null);
+    const companies = found.filter(Boolean), missing = ids.map((id, i) => ({ id, place: i + 1, of: ids.length })).filter((_, i) => !found[i]);
+    if (ids.length && !companies.length) {
+      const why = answers.find(a => a.status === 'rejected')?.reason?.message;
+      throw new Error(`None of ${whose} companies could be loaded${why ? `: ${why}` : ''}`);
+    }
+    return { companies, missing };
+  }
+
+  /**
+   * The player's companies, as records gives them. Disabled ones stay: their
+   * employees still need moving out. Throws when they have none.
+   */
+  async function companies(user, step) {
     step(2, 'active', { sub: 'Fetching company list' });
     const list = await request('company.getCompanies', { userId: user._id, perPage: 100 });
     const ids = list?.items || [];
     if (!ids.length) throw new Error(`"${user.username}" has no companies`);
-    const found = (await trpcManyValues('company.getById', ids.map(companyId => ({ companyId })), {
-      onProgress: (done, total) => step(2, 'active', { sub: 'Loading company details', count: `${done}/${total}` }),
-    })).filter(Boolean);
-    const disabled = found.filter(c => c.disabledAt).length;
-    step(2, 'done', { count: `${found.length - disabled} active${disabled ? ` · ${disabled} disabled` : ''}` });
-    return found;
+    const { companies, missing } = await records(ids, { whose: `${user.username}'s`,
+      onProgress: (done, total) => step(2, 'active', { sub: 'Loading company details', count: `${done}/${total}` }) });
+    const disabled = companies.filter(c => c.disabledAt).length;
+    step(2, 'done', { count: `${companies.length - disabled} active${disabled ? ` · ${disabled} disabled` : ''}${missing.length ? ` · ${missing.length} didn't load` : ''}` });
+    return { companies, missing };
   }
 
   /**
@@ -60,7 +80,7 @@ const EmployeeTeam = (() => {
    * Step 3 is left active: the caller ticks it off when all it loads
    * beside this is in.
    */
-  async function staff(companies, step = () => {}) {
+  async function staff(companies, step) {
     step(3, 'active', { sub: 'Loading employees, estimates and managers' });
     const by = companies.map(c => ({ companyId: c._id }));
     const regionIds = [...new Set(companies.map(c => c.region).filter(Boolean))];
@@ -73,7 +93,7 @@ const EmployeeTeam = (() => {
       trpcMany('manager.getByCompanyId', by),
     ]);
     return { rosters, estimates, regions, regionById: Object.fromEntries(regionIds.map((id, i) => [id, regions[i]])),
-      managers: managers.map(m => m?.status === 'fulfilled' ? m.value || null : undefined) };
+      managers: managers.map(m => m.status === 'fulfilled' ? m.value || null : undefined) };
   }
 
   /** The employee tax of the companies' countries and the owner's own: { country id: tax }. */
@@ -109,15 +129,14 @@ const EmployeeTeam = (() => {
    * once, then dropped, and the read starts again from the newest.
    * `fetchPages(inputs)`, when given, sends many pages' inputs at once and
    * returns one { status, value | reason } per input, in order; a first read
-   * of the second query then reads it in time slices (slicedRead). `save`
+   * of the second query then reads it in time slices (readInSlices). `save`
    * runs after every page or round; `onProgress(at)` hears how far back the
    * second query has read (the openings take a page or two, and their dates
    * would run backwards). Returns { rows, complete, error, sliceError }:
    * `sliceError` is why a sliced read gave way to the ordinary one. */
   const TOOL_QUERIES = { opened: { transactionType: 'openCase', itemCode: 'toolbox' }, other: { transactionType: ['dismantleItem', 'craftItem', 'itemMarket'] } };
-  // The sliced read: slices at the start, slices at most in one round, rounds
-  // that may cut slices again, and rows a page (the game's most).
-  const SLICES = { first: 24, perRound: 100, cutRounds: 12, limit: 100 };
+  // Time slices a sliced read starts with (readInSlices).
+  const FIRST_SLICES = 24;
   const refused = error => error?.status === 400 || error?.status === 500;
   async function readToolLog({ fetchPage, fetchPages = null, toolCodes, saved = null, save = () => {}, onProgress = () => {}, now = Date.now() }) {
     const text = v => typeof v === 'string';
@@ -189,8 +208,10 @@ const EmployeeTeam = (() => {
       let sliceError = null;
       if (first) {
         const other = state.other;
-        const sliced = fetchPages && !other.mark && !other.gap && await slicedRead({ fetchPages, input: TOOL_QUERIES.other, floor: first, now, keep, onProgress, onRound: store })
-          .then(mark => { other.mark = mark; store(); return true; },
+        const low = Date.parse(first), high = Math.max(now, low + 1);
+        const edges = Array.from({ length: FIRST_SLICES + 1 }, (_, k) => Math.round(high - (high - low) * k / FIRST_SLICES));
+        const sliced = fetchPages && !other.mark && !other.gap && await readInSlices({ fetchPages, input: TOOL_QUERIES.other, edges, keep: items => keep(items, first), onProgress, onRound: store })
+          .then(top => { other.mark = top && top > first ? top : first; store(); return true; },
             // Made-up cursors refused, a page out of order or a round that
             // failed: the ordinary read covers the whole range again.
             error => { sliceError = error; return false; });
@@ -200,84 +221,6 @@ const EmployeeTeam = (() => {
     } catch (error) {
       return { rows: [...rows.values()], complete: false, error, sliceError: null };
     }
-  }
-
-  // The game's cursor for a place in its transaction list: the rows after
-  // (time, ID) in its order, newest first. The format is the game's own and
-  // undocumented, so a read that makes its own cursors must be able to do
-  // without them.
-  const LOWEST_ID = '0'.repeat(24);
-  const cursorAt = ms => 'v2.' + btoa(JSON.stringify([{ t: 'date', v: new Date(ms).toISOString() }, { t: 'str', v: LOWEST_ID }]))
-    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-
-  /* Reads a query of the transaction list from now down to `floor` (a time,
-   * inclusive) from many places at once: a first read that would otherwise
-   * take one page after another. The range is cut into time slices. Each
-   * starts at a cursor made for its upper edge (the newest slice at the
-   * newest row) and follows the game's cursors from there; every round asks
-   * for each open slice's next page in one batch. A slice keeps the rows at
-   * or after its lower edge and the slice below starts strictly before it,
-   * so slices meet with no row missed, and rows in one millisecond stay
-   * together in the upper slice. A slice whose page came back full is cut
-   * again below that page. Rows come in bursts (hundreds of dismantles in a
-   * minute), so the pieces double in length going down: the first as long as
-   * the page took, where the burst most likely goes on, the last ones long,
-   * where it has most likely ended. A burst that goes on is cut again the
-   * next round. Pieces stop at as many as the rest would fill at the page's
-   * density, and at SLICES.perRound slices a round. After SLICES.cutRounds
-   * rounds no slice is cut again, and the open ones page on.
-   * `keep(rows, floor)` hears every round's rows, and is awaited; `onRound()` runs after each round;
-   * `onProgress(at)` hears the time down to which every row is read.
-   * Returns the newest row's time (`floor` without one). Throws when a page
-   * fails, or is not in the list's order below where its slice stood. */
-  async function slicedRead({ fetchPages, input, floor, now, keep, onProgress = () => {}, onRound = () => {} }) {
-    const iso = ms => new Date(ms).toISOString();
-    const outOfOrder = () => Object.assign(new Error('A page of the transaction list came back out of order'), { outOfOrder: true });
-    // Times from `hi` down to `lo` in `n` even steps, in whole milliseconds, each once.
-    const cuts = (hi, lo, n) => [...new Set(Array.from({ length: n + 1 }, (_, k) => Math.round(hi - (hi - lo) * k / n)))];
-    const low = Date.parse(floor), start = cuts(Math.max(now, low + 1), low, SLICES.first);
-    // `after`: the place the slice stands, [ms, ID]; its next rows sort strictly below it.
-    let open = start.slice(0, -1).map((hi, k) => ({ cursor: k ? cursorAt(hi) : null, after: k ? [hi, LOWEST_ID] : null, until: start[k + 1] }));
-    let top = null;
-    for (let round = 1; open.length; round++) {
-      const got = await fetchPages(open.map(s => ({ ...input, limit: SLICES.limit, ...(s.cursor ? { cursor: s.cursor } : {}) })));
-      if (!Array.isArray(got) || got.length !== open.length) throw outOfOrder();
-      const next = [], seen = [];
-      open.forEach((s, i) => {
-        const r = got[i];
-        if (r?.status !== 'fulfilled') throw r?.reason ?? new Error('A page of the transaction list failed');
-        const items = r.value?.items, cursor = r.value?.nextCursor;
-        if (!Array.isArray(items) || (cursor != null && typeof cursor !== 'string')) throw outOfOrder();
-        let after = s.after;
-        for (const x of items) {
-          const ms = typeof x?.createdAt === 'string' ? Date.parse(x.createdAt) : NaN;
-          if (typeof x?._id !== 'string' || !Number.isFinite(ms)) throw outOfOrder();
-          if (after && !(ms < after[0] || (ms === after[0] && x._id < after[1]))) throw outOfOrder();
-          after = [ms, x._id];
-          seen.push(x);
-        }
-        if (!s.cursor && round === 1) top = items[0]?.createdAt ?? null;
-        const last = items.at(-1);
-        const lastMs = after?.[0], untilMs = s.until;
-        if (!cursor || !last || lastMs < untilMs) return;
-        // The page's length in time, and the pages the rest would take at its density.
-        const span = Math.max(1, Date.parse(items[0].createdAt) - lastMs);
-        const left = open.length - i, want = Math.ceil((lastMs - untilMs) / span * items.length / SLICES.limit);
-        const room = round > SLICES.cutRounds ? 0 : Math.max(0, Math.min(want - 1, Math.floor((SLICES.perRound - next.length - left) / left)));
-        // Edges from the page down: span, 2 x span, 4 x span ..., the last piece takes what is left.
-        const edges = [lastMs];
-        for (let w = span; edges.length <= room && edges.at(-1) - w > untilMs; w *= 2) edges.push(edges.at(-1) - w);
-        edges.push(untilMs);
-        next.push({ cursor, after, until: edges[1] });
-        for (let k = 1; k < edges.length - 1; k++) next.push({ cursor: cursorAt(edges[k]), after: [edges[k], LOWEST_ID], until: edges[k + 1] });
-      });
-      await keep(seen, floor);
-      open = next;
-      onRound();
-      // Every row above the newest place an open slice stands has been read.
-      onProgress(iso(open.reduce((a, s) => s.after && s.after[0] > a ? s.after[0] : a, low)));
-    }
-    return top && top > floor ? top : floor;
   }
 
   /**
@@ -294,14 +237,32 @@ const EmployeeTeam = (() => {
     ]);
     const items = config?.items || {};
     const codes = Object.keys(items).filter(c => items[c]?.productionPoints);
-    const traded = codes;
-    const pages = await trpcManyValues('transaction.getPaginatedTransactions', traded.map(itemCode => ({
+    const pages = await trpcManyValues('transaction.getPaginatedTransactions', codes.map(itemCode => ({
       transactionType: 'trading', itemCode, limit: sample,
     })));
-    return { config, ppValue, gameValues, wageStats, trades: Object.fromEntries(traded.map((code, i) => [code, pages[i]?.items])), at: Date.now() };
+    return { config, ppValue, gameValues, wageStats, trades: Object.fromEntries(codes.map((code, i) => [code, pages[i]?.items])), at: Date.now() };
   }
 
-  return { player, companies, staff, incomeTaxes, entries, readToolLog, market };
+  /**
+   * A player's tool transactions (readToolLog's answer), carried on from what
+   * an earlier visit read: `load(key)` gives the text kept under a key, or
+   * null, and `save(key, text)` keeps it.
+   */
+  async function toolLog(userId, { load, save, toolCodes, onProgress }) {
+    const LIST = 'transaction.getPaginatedTransactions', key = `tr-tool-log-v1:${userId}`;
+    let saved = null;
+    try { saved = JSON.parse(load(key) || 'null'); } catch { /* unreadable: start again */ }
+    const log = await readToolLog({ saved, toolCodes, onProgress,
+      fetchPage: (input, { retry = true } = {}) => trpc(LIST, { userId, limit: 100, ...input }, { retry }),
+      // A first read in time slices: one batch a round, no retries (a failed round reads page by page instead).
+      fetchPages: inputs => trpcMany(LIST, inputs.map(input => ({ userId, ...input })), { retry: false }),
+      save: state => { try { save(key, JSON.stringify(state)); } catch { /* storage blocked */ } } });
+    if (log.sliceError) console.warn('[tool history] read page by page after a sliced read failed', log.sliceError);
+    if (log.error) console.warn('[tool history] stopped part-way', log.error);
+    return log;
+  }
+
+  return { player, records, companies, staff, incomeTaxes, entries, readToolLog, toolLog, market };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = EmployeeTeam;

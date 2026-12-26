@@ -14,12 +14,7 @@ pub enum Stat {
 impl Stat {
     pub const ALL: [Stat; 3] = [Stat::Production, Stat::Responsibility, Stat::Luck];
     pub fn of(s: &str) -> Option<Stat> {
-        match s {
-            "production" => Some(Stat::Production),
-            "responsibility" => Some(Stat::Responsibility),
-            "luck" => Some(Stat::Luck),
-            _ => None,
-        }
+        Stat::ALL.into_iter().find(|stat| stat.name() == s)
     }
     pub fn name(self) -> &'static str {
         match self {

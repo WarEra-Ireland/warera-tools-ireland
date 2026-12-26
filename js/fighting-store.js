@@ -13,15 +13,10 @@
 const FightingStore = (() => {
   const inNode = typeof module !== 'undefined' && module.exports;
   const Core = inNode ? require('./fighting-core.js') : FightingCore;
+  const Search = inNode ? require('./fighting-search.js') : FightingSearch;
   const FORMAT = 'warera-fighting-snapshots';
   const VERSION = 2;
   const STORAGE_KEY = 'fb-saved-snapshots';
-
-  function fnv(str) {
-    let h = 0x811c9dc5;
-    for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 0x01000193) >>> 0;
-    return h.toString(16).padStart(8, '0');
-  }
 
   // Entries are plain JSON from the start, so export and import are exact.
   const json = (v) => JSON.parse(JSON.stringify(v));
@@ -37,7 +32,7 @@ const FightingStore = (() => {
 
   function createEntry(strategy, { savedAt, name = '', by = null } = {}) {
     const s = unpriced(strategy);
-    return { id: `${savedAt}|${fnv(JSON.stringify(s))}`, name, savedAt, by, modelVersion: Core.MODEL_VERSION, strategy: s };
+    return { id: `${savedAt}|${Search.hash(JSON.stringify(s))}`, name, savedAt, by, modelVersion: Core.MODEL_VERSION, strategy: s };
   }
 
   const addEntry = (entries, entry) => [...entries, entry];

@@ -21,7 +21,9 @@ const FightingSnapshot = (() => {
   // Companies, employees and trainings are valued by the employee model.
   const Economy = inNode ? require('./economy-snapshot.js') : EconomySnapshot;
   const Skills = inNode ? require('./skill-rules.js') : SkillRules;
+  const Core = inNode ? require('./fighting-core.js') : FightingCore;
   const Inputs = inNode ? require('./fighting-inputs.js') : FightingInputs;
+  const { isEquipment, isFood, isAmmo, isPill } = Inputs;
 
   const DEFAULT_SETTINGS = {
     // Shared battle conditions, applied alike to every candidate.
@@ -34,7 +36,6 @@ const FightingSnapshot = (() => {
     incomeToggles: { production: true, employees: true, manager: true, bounty: true, league: true, unitLeague: true, cases: true, scrap: true },
     // A manager job's pay per Management point an hour; null = the market average.
     managerRate: null,
-    freshnessHours: 24,      // market prices older than this are stale
     // Search: role-pick targets (coins a day), pills, budget and locks.
     savingsTarget: 100,
     lossAllowance: 200,
@@ -60,20 +61,9 @@ const FightingSnapshot = (() => {
     return o;
   }
 
-  const isEquipment = (it) => it.type === 'weapon' || it.type === 'equipment';
-  const isFood = (it) => typeof it.flatStats?.healthRegenPercent === 'number';
-  const isAmmo = (it) => it.usage === 'ammo';
-  const isPill = (it) => typeof it.flatStats?.buffDurationHours === 'number';
-
   // The parts of gameConfig the core reads: skill value tables (with any
   // soft cap), regeneration, health cost, and equipment/consumable effects.
   function configOf(g) {
-    const skills = {};
-    for (const [name, s] of Object.entries(g.skills || {})) {
-      const levels = Object.entries(s.levels || {}).sort((a, b) => +a[0] - +b[0]).map(([, l]) => l);
-      skills[name] = { values: levels.map(l => l.value), unlockAtLevel: levels.map(l => l.unlockAtLevel ?? 1) };
-      if (typeof s.softCap === 'number') skills[name].softCap = s.softCap;
-    }
     const items = {};
     for (const [code, it] of Object.entries(g.items || {})) {
       if (isEquipment(it)) {
@@ -81,7 +71,7 @@ const FightingSnapshot = (() => {
         // The range each stat rolls in, for entering a roll by hand.
         if (it.dynamicStats) items[code].ranges = Object.fromEntries(Object.entries(it.dynamicStats).map(([k, [lo, hi]]) => [k, [lo, hi]]));
         // Every weapon but the knife needs ammunition to attack, and any
-        // ammunition fits any gun (your confirmation).
+        // ammunition fits any gun.
         if (it.type === 'weapon') items[code].usesAmmo = code !== 'knife';
       } else if (isFood(it)) {
         items[code] = { code, healthRegenPercent: it.flatStats.healthRegenPercent };
@@ -97,7 +87,7 @@ const FightingSnapshot = (() => {
     return { regenDividedBy: g.user?.regenDividedBy, healthCost: g.battle?.healthCost,
              energyCostPerAction: g.user?.energyCostPerAction ?? null,
              managerJobLevel: g.user?.featureUnlockLevels?.managerJob ?? null,
-             skills, items, rarities,
+             skills: Skills.tablesOf(g), items, rarities,
              upgradesConfig: { automatedEngine: g.upgradesConfig?.automatedEngine || { levels: {} } } };
   }
 
@@ -108,7 +98,7 @@ const FightingSnapshot = (() => {
     const gear = (e) => e?.code ? { code: e.code, stats: Object.fromEntries(Object.entries(e.skills || {})
       .filter(([, v]) => typeof v === 'number' && v > 0)) } : null;
     return {
-      equipment: Object.fromEntries(['weapon', 'helmet', 'chest', 'gloves', 'pants', 'boots'].map(slot => [slot, gear(data[slot])])),
+      equipment: Object.fromEntries(Core.SLOTS.map(slot => [slot, gear(data[slot])])),
       ammo: typeof data.ammo === 'string' ? data.ammo : null,
     };
   }
@@ -133,7 +123,6 @@ const FightingSnapshot = (() => {
     return {
       userId: u._id, username: u.username, countryId: u.country ?? null,
       level: u.leveling?.level ?? null,
-      militaryRank: u.militaryRank ?? null,
       rankDamagePct: u.skills?.attack?.militaryRankPercent || 0,
       // The real spendable total, not level × 4.
       ordinarySkillBudget: u.leveling?.totalSkillPoints ?? 0,
@@ -150,11 +139,6 @@ const FightingSnapshot = (() => {
   }
 
   const AVERAGE = 'market average';
-  // Order-book prices are the untaxed ones that aren't averages.
-  const fromBook = (p) => p.taxBasis === 'untaxed' && p.source !== AVERAGE;
-  // A price refresh re-fetches both: averages are priced from the books too,
-  // falling back to the game's price when a book is empty.
-  const refreshable = (p) => fromBook(p) || p.source === AVERAGE;
 
   // Lowest ask, else the highest bid.
   // Trading orders carry no market tax: a buy of 1,000 light ammo at 0.202
@@ -216,7 +200,7 @@ const FightingSnapshot = (() => {
   function leagueOf(r, userId) {
     const d = r?.data;
     if (!d?.league || !Array.isArray(d.rows) || !d.weekEndsAt) return null;
-    return { fetchedAt: iso(r.fetchedAt), weekEndsAt: iso(d.weekEndsAt), multiplier: d.league.multiplier ?? null,
+    return { fetchedAt: iso(r.fetchedAt), weekEndsAt: iso(d.weekEndsAt),
              rivals: d.rows.filter(x => x.user !== userId).map(x => x.points || 0),
              prizes: (d.placeRewards || []).map(prizeOf) };
   }
@@ -241,7 +225,9 @@ const FightingSnapshot = (() => {
    *        equipmentTrades: { [code]: r } }
    * where each r is { data, fetchedAt } (equipped, unit and the company
    * inputs may be null), unit.data is the player's unit (mu.getById), league.data
-   * league.getUserLeague, unitLeague.data muLeague.getMuLeague for the unit,
+   * league.getUserLeague, unitLeague.data muLeague.getMuLeague for the unit
+   * (either { failed: true } when its request failed: the snapshot's `unread`
+   * names it, where a player outside the league has just no board),
    * gamePrices.data itemTrading.getPrices, and the economy's parts
    * (companies, ppValue, managerWageStats, productTrades) are
    * EconomySnapshot.build's.
@@ -251,7 +237,7 @@ const FightingSnapshot = (() => {
     const countries = {};
     for (const c of listOf(raw.countries.data)) {
       const t = c.taxes || {};
-      countries[c._id] = { name: c.name, taxes: { income: t.income ?? 0, market: t.market ?? 0, manager: t.manager ?? 0 } };
+      countries[c._id] = { taxes: { market: t.market ?? 0, manager: t.manager ?? 0 } };
     }
     // The game's price averages fill gaps in the order books. They sit
     // between the best bid and ask, so they're untaxed order-book prices too.
@@ -262,16 +248,14 @@ const FightingSnapshot = (() => {
       }
     }
     const economy = Economy.build(raw);
+    const unread = ['league', 'unitLeague'].filter(id => raw[id]?.failed);
     const fetchTimes = [raw.profile, raw.gameConfig, raw.countries, raw.companies, raw.managerWageStats, raw.gamePrices,
       ...Object.values(raw.orderBooks || {}), ...Object.values(raw.productTrades || {}), ...Object.values(raw.equipmentTrades || {})]
       .map(r => r?.fetchedAt).filter(Boolean).map(iso).sort();
     const inputs = deepFreeze({
       // The clock prices are judged fresh or stale against.
-      asOf: iso(raw.asOf) ?? fetchTimes[fetchTimes.length - 1] ?? null,
-      fetchedAt: {
-        profile: iso(raw.profile.fetchedAt), gameConfig: iso(raw.gameConfig.fetchedAt),
-        countries: iso(raw.countries.fetchedAt), companies: iso(raw.companies?.fetchedAt),
-      },
+      asOf: fetchTimes[fetchTimes.length - 1] ?? null,
+      fetchedAt: { profile: iso(raw.profile.fetchedAt) },
       profile: {
         ...profileOf(raw.profile.data, Object.keys(config.skills), raw.equipped, raw.unit),
         pillEffect: pillEffect(raw.profile.data.buffs, config.items, raw.equipped?.fetchedAt ?? raw.profile.fetchedAt),
@@ -284,6 +268,7 @@ const FightingSnapshot = (() => {
       trainings: economy.trainings,
       league: leagueOf(raw.league, raw.profile.data?._id),
       unitLeague: unitLeagueOf(raw.unitLeague, raw.profile.data?.mu, raw.profile.data?._id),
+      ...(unread.length ? { unread } : {}),
       settings: mergeSettings(DEFAULT_SETTINGS, settings),
     });
     return Object.freeze({ ...inputs, planning: economy.planning });
@@ -291,7 +276,7 @@ const FightingSnapshot = (() => {
 
   const mergeSettings = (base, patch) => ({
     ...base, ...patch,
-    incomeToggles: { ...base.incomeToggles, ...(patch.incomeToggles || {}) },
+    incomeToggles: { ...base.incomeToggles, ...patch.incomeToggles },
   });
 
   // The same frozen inputs under changed settings (toggles, locks…).
@@ -299,50 +284,12 @@ const FightingSnapshot = (() => {
     return Object.freeze({ ...snapshot, settings: deepFreeze(mergeSettings(snapshot.settings, patch)) });
   }
 
-  // Fold re-fetched order books, game prices and equipment sales into a
-  // snapshot at time asOf. A code that didn't come back keeps its old price,
-  // flagged with the failed refresh so it reads as stale.
-  function applyRefresh({ planning, ...snapshot }, raw, asOf) {
-    const at = iso(asOf);
-    const prices = {};
-    for (const [code, old] of Object.entries(snapshot.prices)) {
-      if (!refreshable(old)) { prices[code] = old; continue; }
-      const book = bookPrice(raw.orderBooks?.[code]);
-      const game = old.source === AVERAGE ? raw.gamePrices?.data?.[code] : null;
-      const fresh = old.source === AVERAGE
-        ? book ? { ...book, source: AVERAGE } : game != null ? { ...old, value: game, fetchedAt: iso(raw.gamePrices.fetchedAt) } : null
-        : book;
-      prices[code] = fresh || { ...old, refreshFailedAt: at };
-    }
-    for (const [code, book] of Object.entries(raw.orderBooks || {})) {
-      if (!prices[code]) { const p = bookPrice(book); if (p) prices[code] = p; }
-    }
-    const equipment = {};
-    for (const [code, old] of Object.entries(snapshot.equipment)) {
-      const page = raw.equipmentTrades?.[code];
-      // A roll missing from the new sales sample keeps its old price, stale.
-      const fresh = page ? targetsOf(page) : [];
-      const key = (t) => JSON.stringify([t.stats, t.maxState]);
-      const kept = old.filter(t => !fresh.some(f => key(f) === key(t))).map(t => ({ ...t, refreshFailedAt: at }));
-      equipment[code] = [...fresh, ...kept].sort((a, b) => a.price - b.price);
-    }
-    return Object.freeze({ ...deepFreeze({ ...snapshot, asOf: at, prices, equipment }), planning });
-  }
+  // Fetch everything a run needs for a resolved player (findPlayer's
+  // result), then freeze it. `step`, `tools` and `early` are
+  // FightingInputs.load's.
+  const load = async (player, { step = () => {}, tools, early } = {}) => buildSnapshot(await Inputs.load(player, { step, tools, early, sample: Economy.priceSample }));
 
-  // Fetch everything a run needs for a resolved player (resolveUsername's
-  // result), then freeze it. `step` and `tools` are FightingInputs.load's.
-  const load = async (player, { step = () => {}, tools } = {}) => buildSnapshot(await Inputs.load(player, { step, tools, sample: Economy.priceSample }));
-
-  // Re-fetch the market prices of a loaded snapshot: the order books behind
-  // its untaxed prices and averages, the game's prices for empty books, and
-  // its equipment sales. Nothing else changes; failures keep the old price,
-  // flagged stale.
-  async function refreshPrices(snapshot) {
-    const bookCodes = Object.entries(snapshot.prices).filter(([, p]) => refreshable(p)).map(([c]) => c);
-    return applyRefresh(snapshot, await Inputs.market(bookCodes, Object.keys(snapshot.equipment)), new Date().toISOString());
-  }
-
-  return { buildSnapshot, withSettings, applyRefresh, load, refreshPrices };
+  return { buildSnapshot, withSettings, load };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = FightingSnapshot;

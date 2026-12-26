@@ -94,10 +94,6 @@ pub struct Config {
     pub hand_size: f64,
     /// A Wild Card's random stat gain (v0.27.4: 1 -> 2).
     pub wild_card_stat_gain: f64,
-    /// Whether the wage is paid on the employee's own traits' flat Production
-    /// too. v0.27.4 paid it for a few hours, then the server
-    /// went back to base (hired + trained) Production only.
-    pub trait_production_paid: bool,
     /// Happiness per point of Responsibility, always on.
     #[serde(rename = "respHappiness")]
     pub responsibility_happiness: f64,
@@ -166,17 +162,6 @@ pub struct CardRules {
     pub long_contract_days: f64,
 }
 
-/// `CFG.traitProductionPaid` as set now (`setTraitProductionPaid`): a
-/// switch for the paid rule, off as the game has it.
-static TRAIT_PRODUCTION_PAID: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(CFG.trait_production_paid);
-pub fn trait_production_paid() -> bool {
-    TRAIT_PRODUCTION_PAID.load(std::sync::atomic::Ordering::Relaxed)
-}
-pub fn set_trait_production_paid(on: bool) {
-    TRAIT_PRODUCTION_PAID.store(on, std::sync::atomic::Ordering::Relaxed)
-}
-
 pub const CFG: Config = Config {
     retire_age: 65.0,
     output_divisor: 4.0,
@@ -184,7 +169,6 @@ pub const CFG: Config = Config {
     potential_max_cap: 15.0,
     hand_size: 3.0,
     wild_card_stat_gain: 2.0,
-    trait_production_paid: false,
     responsibility_happiness: 3.0,
     happiness_max: 100.0,
     specialization_max: 20.0,

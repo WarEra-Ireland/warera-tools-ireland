@@ -17,38 +17,22 @@
  */
 const CraftWindow = (() => {
   const MARK = 'data-irish-craft';
-  // The last look, for the diagnostics.
-  let last = 'not looked for';
-
-  // What one window on the page holds of a craft window: its rarity cards
-  // (a Map of rarity to its card), the random tile, and the rarity whose
-  // items are listed with the item chosen among them (null: the random one).
-  function parts(dialog) {
-    const { data, els } = PageProbes.read('craft', dialog, '*', LootCore.RARITIES);
-    return { cards: new Map(data.cards.map(([rarity, at]) => [rarity, els[at]])), random: data.random == null ? null : els[data.random], shown: data.shown, chosen: data.chosen };
-  }
 
   /**
-   * The craft window, when the game has it open: { dialog, cards (a Map
+   * `clear` takes the marks off the page (the items' tiles are cleared with
+   * the other tiles'); `look` gives the craft window, when the game has it open: { dialog, cards (a Map
    * of rarity to its card), random (the random tile, or null), shown (the
    * rarity whose items are listed, or null), chosen (the item chosen
    * there, null for the random one) }. Null when it is not open.
    */
-  function look() {
-    try {
-      for (const dialog of document.querySelectorAll('[role="dialog"]')) {
-        const found = parts(dialog);
-        // A window with rarity cards alone could be another's: the craft window also lists a rarity's items.
-        if (!found.cards.size || !found.shown) continue;
-        last = `open: ${found.cards.size} rarities, ${found.shown} listed, ${found.chosen ? 'an item chosen' : 'random chosen'}, random tile ${found.random ? 'found' : 'not found'}`;
-        return { dialog, ...found };
-      }
-      last = 'not open';
-    } catch (error) {
-      last = `could not look: ${String(error?.message || error).slice(0, 120)}`;
-    }
-    return null;
-  }
+  const { put, clear, look, report } = GameLook.windowMarks(MARK, dialog => {
+    const { data, els } = PageProbes.read('craft', dialog, '*', LootCore.RARITIES);
+    const { shown, chosen } = data, cards = new Map(data.cards.map(([rarity, at]) => [rarity, els[at]])), random = data.random == null ? null : els[data.random];
+    // A window with rarity cards alone could be another's: the craft window also lists a rarity's items.
+    if (!cards.size || !shown) return null;
+    return [{ dialog, cards, random, shown, chosen },
+      `${cards.size} rarities, ${shown} listed, ${chosen ? 'an item chosen' : 'random chosen'}, random tile ${random ? 'found' : 'not found'}`];
+  });
 
   // Whether something of the window's own lies over a point: the close
   // button, say. A neighbouring card does not count: a mark is drawn over
@@ -76,11 +60,7 @@ const CraftWindow = (() => {
     return true;
   }
 
-  // Where a card's mark of `text` goes, as declarations. Half over the
-  // card's top far corner, where it clears the card's name and cost on a
-  // card as narrow as a phone draws them; or, where something of the
-  // window's lies over that corner (its close button, on the last card of
-  // the first row), inside the card, clear of its writing.
+  // Where a card's mark of `text` goes, as declarations (see the top).
   function place(card, grid, text) {
     const at = card.getBoundingClientRect(), width = text.length * 7 + 8, height = 17;
     const inside = (css, top) => ({ css, top, right: at.right - 3, inside: true });
@@ -92,19 +72,15 @@ const CraftWindow = (() => {
     ].map(p => ({ ...p, box: { left: p.right - width, right: p.right, top: p.top, bottom: p.top + height } }));
     // Seen whole: none of its corners under anything of the window's.
     const seen = ({ box }) => ![box.right - 1, box.left + 1].some(x => [box.top + 1, box.bottom - 1].some(y => covered(card, grid, x, y)));
-    const open = places.filter(seen);
+    // Finding all that lies over a place is slow, so they are tried in turn, only as far as the first that will do.
     // A mark over a little of the card's writing still reads; one under the close button does not.
-    return (open.find(p => !p.inside || clearOfWriting(card, p.box)) || open[0] || places[0]).css;
-  }
-
-  // One mark on an element, kept as it is while what it says has not changed.
-  function put(host, key, sign, make) {
-    let el = host.querySelector(`:scope > [${MARK}^="${key}|"]`);
-    if (el?.getAttribute(MARK) === `${key}|${sign}`) return;
-    el?.remove();
-    el = make();
-    el.setAttribute(MARK, `${key}|${sign}`);
-    host.append(el);
+    let open = null;
+    for (const p of places) {
+      if (!seen(p)) continue;
+      if (!p.inside || clearOfWriting(card, p.box)) return p.css;
+      open = open || p;
+    }
+    return (open || places[0]).css;
   }
 
   /**
@@ -116,7 +92,7 @@ const CraftWindow = (() => {
   function mark(found, rules, legend) {
     for (const [rarity, card] of found.cards) {
       const m = rules.rarities[rarity];
-      if (!m || !card.parentElement || getComputedStyle(card).position === 'static') { card.querySelector(`:scope > [${MARK}]`)?.remove(); continue; }
+      if (!m || getComputedStyle(card).position === 'static') { card.querySelector(`:scope > [${MARK}]`)?.remove(); continue; }
       const text = CraftRules.percent(m.x), at = place(card, card.parentElement, text);
       put(card, 'card', `${m.go ? 1 : 0}|${text}|${at}`, () => {
         const el = document.createElement('span');
@@ -133,20 +109,12 @@ const CraftWindow = (() => {
       put(column, 'legend', legend, () => {
         const el = document.createElement('div');
         el.style.cssText = `display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:4px 6px;pointer-events:none;`
-          + `font-size:.75rem;line-height:1.3;color:#7AA1A9;text-align:center;`;
+          + `font-size:.75rem;line-height:1.3;color:${GameLook.colour.muted};text-align:center;`;
         el.innerHTML = legend;
         return el;
       });
     }
   }
-
-  /** Takes the marks off the page. The items' tiles are cleared with the other tiles'. */
-  function clear() {
-    for (const el of document.querySelectorAll(`[${MARK}]`)) el.remove();
-  }
-
-  /** The last look in a few words, and how many marks the window carries. */
-  const report = () => `${last} · ${document.querySelectorAll(`[${MARK}]`).length} marks on it`;
 
   return { look, mark, clear, report };
 })();

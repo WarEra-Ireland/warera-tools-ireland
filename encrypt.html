@@ -14,7 +14,6 @@
     --muted: #8b94a3;
     --accent: #4ade80;
     --accent-dim: #166534;
-    --warn: #fbbf24;
     --danger: #f87171;
   }
   * { box-sizing: border-box; }
@@ -36,7 +35,7 @@
     color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em;
     margin-bottom: 6px;
   }
-  textarea, input[type="text"], input[type="password"] {
+  textarea, input[type="password"] {
     width: 100%;
     background: var(--bg); color: var(--text);
     border: 1px solid var(--border); border-radius: 6px;
@@ -99,7 +98,7 @@
 
   <div class="panel">
     <label for="plain">Plaintext payload</label>
-    <textarea id="plain" placeholder="Paste the contents of bo-payload.js here (piece 2 from the chat)…" spellcheck="false"></textarea>
+    <textarea id="plain" placeholder="Paste the contents of bo-payload.js here…" spellcheck="false"></textarea>
   </div>
 
   <div class="panel">
@@ -119,7 +118,7 @@
 
   <div class="panel" style="margin-top: 16px;">
     <label for="out">Encrypted output (base64)</label>
-    <textarea id="out" readonly placeholder="The ciphertext blob will appear here. Paste it into BO_ENCRYPTED_PAYLOAD in index.html." spellcheck="false"></textarea>
+    <textarea id="out" readonly placeholder="The ciphertext blob will appear here. Paste it into BO_ENCRYPTED_PAYLOAD in js/battle-orders.js." spellcheck="false"></textarea>
   </div>
 
   <details>
@@ -128,7 +127,7 @@
       <ul>
         <li>Output format: base64 of <code>salt(16) || iv(12) || AES-GCM-256 ciphertext+tag</code>. Single line, no quotes.</li>
         <li>KDF: PBKDF2-SHA-256, 200,000 iterations. Salt and IV are random each time you encrypt.</li>
-        <li>To install: paste the output as the value of <code>BO_ENCRYPTED_PAYLOAD</code> in your <code>index.html</code> (piece 3 of the chat tells you where).</li>
+        <li>To install: paste the output as the value of <code>BO_ENCRYPTED_PAYLOAD</code> in <code>js/battle-orders.js</code>.</li>
         <li>To rotate the password or update the BO code: re-run this tool with the new plaintext or password and replace the constant.</li>
         <li>Decrypt verification happens via AES-GCM's authentication tag, so a wrong password always fails cleanly. No false unlocks.</li>
       </ul>
@@ -197,13 +196,13 @@ async function encrypt() {
   }
 }
 
+let copiedTimer = null;
 async function copyOut() {
-  if (!$out.value) return;
   try {
     await navigator.clipboard.writeText($out.value);
-    const old = $copy.textContent;
     $copy.textContent = 'Copied ✓';
-    setTimeout(() => $copy.textContent = old, 1500);
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => { $copy.textContent = 'Copy output'; }, 1500);
   } catch {
     $out.select();
     document.execCommand('copy');

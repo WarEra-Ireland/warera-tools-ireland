@@ -4,7 +4,7 @@
  *  content script's probes of the game's components (PageProbes), and goes
  *  under the game's fetch (GameData.tap), asking the content script which
  *  answers it wants and handing it their text. It keeps nothing and asks the
- *  game's servers for nothing. How the two talk: PageLink, on the content
+ *  game's servers for nothing. How the two talk: PAGE_LINK, on the content
  *  script's side.
  */
 (() => {
@@ -27,6 +27,6 @@
   GameData.tap(window, fn => fn, {
     // Cancelled by the content script when it wants the answer.
     wants: url => !document.dispatchEvent(new CustomEvent(WANTS, { detail: url, cancelable: true })),
-    read: (url, text, sent) => tell(READ, JSON.stringify([url, text, sent ?? null])),
+    read: (url, text, sent) => tell(READ, JSON.stringify([url, text, sent])),
   });
 })();

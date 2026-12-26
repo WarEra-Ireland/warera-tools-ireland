@@ -27,14 +27,15 @@ use crate::cache::Recent;
 use crate::cfg::CFG;
 use crate::fresh::{
     self, Candidate, CandidateOptions, CandidateValue, Costs, CoworkerRows, FreshSet,
-    FreshSetOptions, Hire, OwnTablesBuilder, Rate, Run, SetGroup, Setting, Summary,
+    FreshSetOptions, Hire, OwnTablesBuilder, Rate, Run, SetGroup, Setting,
 };
 use crate::model::{
     Code, Context, Coworker, Energy, Held, HeldValues, Peer, ProductionEvent, RulesEmployee,
     Situation, ToolStretch,
 };
+use crate::planner::{Env, Plan};
 use crate::pricing::{Kept, Retention, Roster};
-use crate::project::{Scouting, intern_optional, runs_out, string, truthy_string};
+use crate::project::{self, Scouting, Segment, intern_optional, runs_out, string, truthy_string};
 use crate::rules::{
     Apart, Memo, Worth, comparison_production, potential_value, trait_value, working_days,
 };
@@ -68,7 +69,7 @@ fn ending_bonus(
     line: Option<&[ToolStretch]>,
 ) -> (Vec<ProductionEvent>, impl Iterator<Item = ProductionEvent>) {
     let tool = (e.equipped != 0)
-        .then(|| s.last_tool(e.equipped))
+        .then(|| s.first_tool(e.equipped))
         .flatten()
         .map(|t| s.tools[t].tool)
         .filter(|t| t.bonus.is_finite() && t.bonus != 0.0 && t.hours.is_finite() && t.hours > 0.0);
@@ -177,7 +178,6 @@ struct Place {
     members: Vec<usize>,
     sell_ratio: f64,
     engine_daily_prod: f64,
-    engine_bonus: f64,
     country: u32,
     core_country: u32,
     /// The product's type, 'product' when unknown.
@@ -199,22 +199,15 @@ struct Place {
     scouting: Option<Rc<Scouting>>,
 }
 
-/// Where someone works, seen from their nationality: `{ place, homeCore }`
-/// (`locationFor`); at home, outside the core, when the region or the
-/// nationality is unknown.
+/// Where someone works, seen from their nationality: the place and whether
+/// it is a core region of their country; at home, outside the core, when
+/// the region or the nationality is unknown.
 fn location(c: &Place, nationality: u32) -> (Rc<str>, bool) {
     if !(truthy_string(c.country) && truthy_string(c.core_country) && truthy_string(nationality)) {
         return ("home".into(), false);
     }
-    let home_core = c.core_country == nationality;
-    let place = if c.country != nationality {
-        "abroad"
-    } else if home_core {
-        "homeCore"
-    } else {
-        "home"
-    };
-    (place.into(), home_core)
+    let (place, home_core) = project::location(c.country, c.core_country, nationality);
+    (project::place_name(place), home_core)
 }
 
 /// How many nationalities other than `own` the coworkers hold.
@@ -240,8 +233,8 @@ struct Newcomer {
     wage: Option<f64>,
 }
 
-/// A company seen by a newcomer who joins it (`joinSetup`): their context,
-/// the company's bonus and the happiness they would lose, if known.
+/// A company seen by a newcomer who joins it: their context, the company's
+/// bonus and the happiness they would lose, if known.
 struct Join {
     context: Context,
     bonus: f64,
@@ -286,7 +279,6 @@ impl Data {
                     members: Vec::new(),
                     sell_ratio: if r.margin.is_finite() { r.margin / pp } else { 1.0 },
                     engine_daily_prod: r.engine_daily_prod,
-                    engine_bonus: r.engine_bonus,
                     country: r.country,
                     core_country: r.core_country,
                     item_type: Some(
@@ -303,7 +295,7 @@ impl Data {
                     bonus: r.bonus,
                     manager_pct: c.manager_pct,
                     disabled: r.disabled,
-                    capacity: c.capacity,
+                    capacity: r.capacity,
                     scouting: r.scouting.clone(),
                 }
             })
@@ -341,10 +333,10 @@ impl Data {
                     ..listed.clone()
                 };
                 // The model. The API's `base` includes trained points; the
-                // wage is paid on it (plus the own traits' flat Production
-                // with `traitProductionPaid`), the rest (Rival, Mentor,
-                // coworkers) is unpaid. The wage expectation is read off the
-                // wage itself, so Greedy, Modest and Climber are in it.
+                // wage is paid on it, the rest (own traits' flat Production,
+                // Rival, Mentor, coworkers) is unpaid. The wage expectation
+                // is read off the wage itself, so Greedy, Modest and Climber
+                // are in it.
                 let total = observed.and_then(|o| o.production).unwrap_or(production);
                 let responsibility = observed
                     .and_then(|o| o.responsibility)
@@ -355,7 +347,7 @@ impl Data {
                 let product = company.map_or(0, |c| s.companies[c].record.product);
                 let spec_pct = f64::min(20.0, e.saved_days(product).unwrap_or(0.0));
                 let paid_per_hour =
-                    crate::project::paid_production(production, r.trait_production) / 4.0 * pp;
+                    crate::project::paid_production(production) / CFG.output_divisor * pp;
                 let expectation = if paid_per_hour > 0.0 {
                     r.wage / paid_per_hour
                 } else {
@@ -443,7 +435,7 @@ impl Data {
                     shared_loss: e.shared_loss,
                     has_tool: e.has_tool,
                     tool_hours: (e.equipped != 0)
-                        .then(|| s.last_tool(e.equipped))
+                        .then(|| s.first_tool(e.equipped))
                         .flatten()
                         .map(|t| s.tools[t].tool.hours)
                         .filter(|h| h.is_finite() && *h >= 0.0),
@@ -545,8 +537,8 @@ impl Data {
         employees.iter().map(|&i| &self.members[i].person).collect()
     }
 
-    /// `productionPeer`: `roster[at]` as Rival and Mentor compare them among
-    /// the rest, with their wage.
+    /// `roster[at]` as Rival and Mentor compare them among the rest, with
+    /// their wage.
     fn peer(&self, c: &Place, roster: &[&Person], at: usize) -> Peer {
         let x = roster[at];
         let others = || roster.iter().enumerate().filter(move |&(j, _)| j != at).map(|(_, &p)| p);
@@ -604,24 +596,8 @@ impl Data {
             .filter(|&j| j != at)
             .map(|j| Peer { is_self: Some(j) == priced, ..self.peer(c, roster, j) })
             .collect();
-        let outputs: Vec<f64> = others.iter().filter_map(|o| o.output).collect();
         let happiness: Option<Vec<f64>> = others.iter().map(|o| o.happiness).collect();
-        let (place, home_core) = location(c, x.nationality);
         let situation = Situation {
-            gender: Some(gender(x.female)),
-            engine_daily_prod: c.engine_daily_prod,
-            engine_bonus: c.engine_bonus,
-            coworkers: others.len() as f64,
-            female_coworkers: others.iter().filter(|o| o.female).count() as f64,
-            same_nationality_coworkers: Some(others.iter().any(|o| o.nationality == x.nationality)),
-            home_core: Some(home_core),
-            other_nationalities: other_nationalities(x.nationality, others.iter().copied()),
-            stronger_coworker: peers.iter().any(|p| p.production > own),
-            weaker_coworker: peers.iter().any(|p| p.production < own),
-            weaker_count: 0.0,
-            peers: Some(peers.into()),
-            coworker_models: None,
-            coworker_ids: others.iter().map(|o| o.id.clone()).collect(),
             study_buddy_received: others
                 .iter()
                 .filter(|o| o.study_buddy_gain > 0.0)
@@ -629,19 +605,62 @@ impl Data {
                 .collect(),
             better_paid: others.iter().filter(|o| o.wage > x.wage).count() as f64,
             coworker_happiness: happiness.filter(|h| !h.is_empty()).map(|h| mean(&h)),
-            place: Some(place),
-            item_type: c.item_type.clone(),
-            product: c.product.clone(),
-            income_tax: or(c.tax, 0.0),
             tenure_days: x.tenure_days,
             employed_days: x.employed_days,
             has_tool: m.has_tool,
             tool_hours: m.tool_hours.filter(|_| m.has_tool),
             tool_line: m.tool_line.clone(),
+            ..self.situation(c, x, own, &others, peers)
+        };
+        Context {
+            energy,
+            // With coworkers, a seat one of them frees on retiring is
+            // taken again, as the projection counts it: a lone-only trait
+            // works only for someone the roster leaves alone.
+            seats_filled: c.capacity >= 2.0 && !others.is_empty(),
+            ..self.context_of(c, &others, situation)
+        }
+    }
+
+    /// `x` at Production `own` in company `c` with coworkers `others`
+    /// (`peers`, as the traits compare them): what a team member's and a
+    /// newcomer's situation share.
+    fn situation(
+        &self,
+        c: &Place,
+        x: &Person,
+        own: f64,
+        others: &[&Person],
+        peers: Vec<Peer>,
+    ) -> Situation {
+        let (place, home_core) = location(c, x.nationality);
+        Situation {
+            gender: Some(gender(x.female)),
+            engine_daily_prod: c.engine_daily_prod,
+            coworkers: others.len() as f64,
+            female_coworkers: others.iter().filter(|o| o.female).count() as f64,
+            same_nationality_coworkers: Some(others.iter().any(|o| o.nationality == x.nationality)),
+            home_core: Some(home_core),
+            other_nationalities: other_nationalities(x.nationality, others.iter().copied()),
+            stronger_coworker: peers.iter().any(|p| p.production > own),
+            weaker_coworker: peers.iter().any(|p| p.production < own),
+            peers: Some(peers.into()),
+            coworker_ids: others.iter().map(|o| o.id.clone()).collect(),
+            place: Some(place),
+            item_type: c.item_type.clone(),
+            product: c.product.clone(),
+            income_tax: or(c.tax, 0.0),
             small_storage: c.small_storage,
             storage_full: c.full,
             nationality: text_of(x.nationality),
-        };
+            ..Situation::default()
+        }
+    }
+
+    /// `situation` in company `c` among `others`, without what only a team
+    /// member has.
+    fn context_of(&self, c: &Place, others: &[&Person], situation: Situation) -> Context {
+        let outputs: Vec<f64> = others.iter().filter_map(|o| o.output).collect();
         Context {
             sell_ratio: c.sell_ratio,
             toolbox_value: self.toolbox,
@@ -649,17 +668,8 @@ impl Data {
             coworker_output: (!outputs.is_empty())
                 .then(|| mean(&outputs) * c.sell_ratio)
                 .filter(|v| v.is_finite()),
-            pp_value: None,
-            energy,
-            future_training: true,
-            recruiter_value: None,
-            recruiter_kick: None,
-            alone_cost: None,
-            // With coworkers, a seat one of them frees on retiring is
-            // taken again, as the projection counts it: a lone-only trait
-            // works only for someone the roster leaves alone.
-            seats_filled: c.capacity >= 2.0 && !others.is_empty(),
             situation: Rc::new(situation),
+            ..Context::default()
         }
     }
 
@@ -687,7 +697,7 @@ impl Data {
             nationality: n.nationality,
             female: n.female,
             production: n.production,
-            wage: n.wage.unwrap_or(n.production / 4.0 * self.pp),
+            wage: n.wage.unwrap_or(n.production / CFG.output_divisor * self.pp),
             tenure_days: 0.0,
             employed_days: 0.0,
             happiness: None,
@@ -704,8 +714,8 @@ impl Data {
         }
     }
 
-    /// `joinSetup`: company `c` with `employees` seen by newcomer `n`. An
-    /// empty company gets its employee tax's happiness loss and full storage's -10,
+    /// Company `c` with `employees` seen by newcomer `n`. An empty company
+    /// gets its employee tax's happiness loss and full storage's -10,
     /// and its bonus is the owner's Management with the manager's and +5% in
     /// a core region of the owner's country.
     fn join(&self, c: &Place, employees: &[usize], n: &Newcomer) -> Join {
@@ -714,50 +724,20 @@ impl Data {
         joined.push(&newcomer);
         let peers: Vec<Peer> = (0..employees.len()).map(|j| self.peer(c, &joined, j)).collect();
         let staff = &joined[..employees.len()];
-        let outputs: Vec<f64> = staff.iter().filter_map(|o| o.output).collect();
         // A newcomer shares the company's lasting losses, not a coworker's temporary ones.
         let mut losses: Vec<f64> = employees.iter().map(|&i| self.members[i].shared_loss).collect();
         if employees.is_empty() && c.tax_loss.is_finite() {
             losses.push(c.tax_loss + if c.full { 10.0 } else { 0.0 });
         }
-        let (place, home_core) = location(c, n.nationality);
         let better_paid = match n.wage {
             None => staff.iter().filter(|o| o.production > n.production).count(),
             Some(wage) => staff.iter().filter(|o| o.wage > wage).count(),
         };
         let situation = Situation {
-            gender: Some(gender(n.female)),
-            engine_daily_prod: c.engine_daily_prod,
-            engine_bonus: c.engine_bonus,
-            coworkers: staff.len() as f64,
-            female_coworkers: staff.iter().filter(|o| o.female).count() as f64,
-            same_nationality_coworkers: Some(staff.iter().any(|o| o.nationality == n.nationality)),
-            home_core: Some(home_core),
-            other_nationalities: other_nationalities(n.nationality, staff.iter().copied()),
-            stronger_coworker: peers.iter().any(|p| p.production > n.production),
-            weaker_coworker: peers.iter().any(|p| p.production < n.production),
-            peers: Some(peers.into()),
-            coworker_ids: staff.iter().map(|o| o.id.clone()).collect(),
             better_paid: better_paid as f64,
-            place: Some(place),
-            item_type: c.item_type.clone(),
-            product: c.product.clone(),
-            income_tax: or(c.tax, 0.0),
-            small_storage: c.small_storage,
-            storage_full: c.full,
-            nationality: text_of(n.nationality),
-            ..Situation::default()
+            ..self.situation(c, &newcomer, n.production, staff, peers)
         };
-        let context = Context {
-            sell_ratio: c.sell_ratio,
-            toolbox_value: self.toolbox,
-            management: self.management,
-            coworker_output: (!outputs.is_empty())
-                .then(|| mean(&outputs) * c.sell_ratio)
-                .filter(|v| v.is_finite()),
-            situation: Rc::new(situation),
-            ..Context::default()
-        };
+        let context = self.context_of(c, staff, situation);
         let bonus = if employees.is_empty() {
             vacant_bonus(self.management_pct, c.manager_pct, self.owner_country, c.core_country)
         } else {
@@ -867,7 +847,7 @@ struct Stores {
     /// A coworker's trait value with a newcomer: by roster, coworker,
     /// trait, and the newcomer, whose wage only the wage traits read.
     after: HashMap<(RosterKey, usize, usize, NewcomerKey), Option<f64>>,
-    sets: Recent<(RosterKey, u64, u32, bool), Rc<FreshSet>>,
+    sets: Recent<(RosterKey, u64), Rc<FreshSet>>,
     /// What `row` reads of each employee's retention.
     retained: HashMap<usize, Retained>,
 }
@@ -892,11 +872,11 @@ fn leave_margin(stay: f64) -> f64 {
 /// each holds its 6,000 ranked draws (96 KB).
 const SETS_KEPT: usize = 128;
 
-/// One employee's fresh set being built ahead of their row, a step at a
+/// A roster's fresh set being built ahead of what reads it, a step at a
 /// time: each group's own tables, then its coworker grid a Production at a
-/// time (`GENDERS` x 1..=4).
+/// time (both genders x 1..=`Hire::MAX_STAT`).
 struct Warming {
-    employee: usize,
+    key: RosterKey,
     groups: Vec<Group>,
     group: usize,
     builder: Option<OwnTablesBuilder>,
@@ -955,7 +935,7 @@ pub struct Row {
     reroll: f64,
     left: f64,
     slots: u32,
-    fresh: Summary,
+    fresh: Rc<fresh::FreshSet>,
     leave: Option<Leave>,
     harm: Vec<Note>,
 }
@@ -1008,16 +988,11 @@ pub struct RosterInput {
     without: Option<usize>,
 }
 
-/// `{ alt, slots, rate, management }`: what 10 energy earns elsewhere (0
-/// when unknown), the candidates in a set (3 when unknown), the slot's
-/// rate, `'slot'` (taking the best of one hand, the default) or `'reroll'`
-/// (rerolling until a hand clears the bar; see `fresh::Rate`), and
-/// Management levels added to the rarity odds (none when unknown).
+/// `{ alt, management }`: what 10 energy earns elsewhere (0 when unknown)
+/// and Management levels added to the rarity odds (none when unknown).
 #[derive(Deserialize)]
 pub struct SetOptions {
     alt: Option<f64>,
-    slots: Option<f64>,
-    rate: Option<Rate>,
     management: Option<f64>,
 }
 
@@ -1050,7 +1025,7 @@ pub struct CandidateInput {
     alt: Option<f64>,
 }
 
-/// A typed candidate in a company: their value (`candidateValue`) and where
+/// A typed candidate in a company: their value (`candidate_value`) and where
 /// they would work (`place`).
 #[derive(Serialize)]
 pub struct Priced {
@@ -1070,10 +1045,15 @@ impl Session {
     /// Over `snapshot` (with its exclusions, which retention reads); None
     /// without the PP's value.
     pub fn new(snapshot: &Snapshot) -> Option<Session> {
-        let roster = Roster::new(snapshot);
+        let mut env = Env::new(Plan::new(snapshot));
+        let now = env.initial();
+        let stretch = |x: Segment| ToolStretch(x.from, x.to, x.bonus);
+        let lines = env.tool_lines(&now).into_iter();
+        let lines: Vec<_> =
+            lines.map(|l| l.map(|l| l.into_iter().map(stretch).collect())).collect();
         Some(Session {
-            data: Data::new(snapshot, &roster.tool_lines())?,
-            retention: Retention::new(roster),
+            data: Data::new(snapshot, &lines)?,
+            retention: Retention::new(Roster::new(snapshot)),
             kept: Stores {
                 bases: HashMap::new(),
                 impacts: HashMap::new(),
@@ -1280,21 +1260,14 @@ impl Session {
             .collect()
     }
 
-    /// A paid hand in roster `key` (`rate: 'slot'`, or `'reroll'` with
-    /// `reroll`; 6,000 draws, seed 1).
-    pub fn fresh_set(
-        &mut self,
-        key: RosterKey,
-        alt: f64,
-        slots: u32,
-        reroll: bool,
-    ) -> Rc<FreshSet> {
-        let set_key = (key, alt.to_bits(), slots, reroll);
+    /// A paid hand in roster `key`, rerolled for `alt` until it clears the
+    /// bar (`Rate::Reroll`; 6,000 draws, seed 1).
+    pub fn fresh_set(&mut self, key: RosterKey, alt: f64) -> Rc<FreshSet> {
+        let set_key = (key, alt.to_bits());
         if let Some(set) = self.kept.sets.get(&set_key) {
             return set;
         }
-        let rate = if reroll { Rate::Reroll } else { Rate::Slot };
-        let set = Rc::new(self.build_set(key, alt, slots, rate, 0.0));
+        let set = Rc::new(self.build_set(key, alt, Rate::Reroll, 0.0));
         self.kept.sets.insert(set_key, set.clone());
         set
     }
@@ -1305,23 +1278,15 @@ impl Session {
     /// the scout's Management at its rate (`FreshSet::scout`). Not kept.
     pub fn scout(&mut self, key: RosterKey, alt: f64, costs: Costs) -> f64 {
         let alt = if alt.is_finite() { alt } else { 0.0 };
-        let slots = crate::cfg::CFG.recruiting.candidate_slots as u32;
-        let plain = self.fresh_set(key, alt, slots, true);
+        let plain = self.fresh_set(key, alt);
         let boost = crate::cfg::CFG.recruiting.recruiter_boost_levels;
-        let scouted = self.build_set(key, alt, slots, Rate::Fixed(plain.rate), boost);
+        let scouted = self.build_set(key, alt, Rate::Fixed(plain.rate), boost);
         plain.scout(&scouted, costs).max(0.0)
     }
 
     /// A paid hand in roster `key` at `rate`, with `management` levels
     /// added for its rarity odds (6,000 draws, seed 1).
-    fn build_set(
-        &mut self,
-        key: RosterKey,
-        alt: f64,
-        slots: u32,
-        rate: Rate,
-        management: f64,
-    ) -> FreshSet {
+    fn build_set(&mut self, key: RosterKey, alt: f64, rate: Rate, management: f64) -> FreshSet {
         let employees = self.data.roster(key);
         let groups = self.data.groups(&self.data.places[key.0], &employees);
         let mut coworkers = Vec::with_capacity(groups.len());
@@ -1341,6 +1306,7 @@ impl Session {
             .zip(coworkers)
             .map(|(g, coworkers)| SetGroup { setting: &g.setting, weight: g.weight, coworkers })
             .collect();
+        let slots = crate::cfg::CFG.recruiting.candidate_slots as u32;
         let options = FreshSetOptions { alt, slots, draws: 6000, seed: 1, rate, management };
         fresh::fresh_set_of(read, &options)
     }
@@ -1351,11 +1317,10 @@ impl Session {
     /// Not kept.
     pub fn fresh_set_for(&mut self, key: RosterKey, options: SetOptions) -> Rc<FreshSet> {
         let alt = options.alt.filter(|a| a.is_finite()).unwrap_or(0.0);
-        let slots = options.slots.filter(|s| s.is_finite()).map_or(3, |n| n as u32);
-        let plain = self.fresh_set(key, alt, slots, matches!(options.rate, Some(Rate::Reroll)));
+        let plain = self.fresh_set(key, alt);
         match options.management.filter(|m| m.is_finite() && *m > 0.0) {
             Some(management) => {
-                Rc::new(self.build_set(key, alt, slots, Rate::Fixed(plain.rate), management))
+                Rc::new(self.build_set(key, alt, Rate::Fixed(plain.rate), management))
             }
             None => plain,
         }
@@ -1364,19 +1329,23 @@ impl Session {
     /// One step of building employee `employee`'s fresh set (the company
     /// without them) ahead of their row; true once it is ready.
     pub fn prepare(&mut self, employee: usize) -> Result<bool, &'static str> {
-        let company = self.company_of(employee)?;
-        let key = (company, Some(employee));
+        Ok(self.prepare_set((self.company_of(employee)?, Some(employee))))
+    }
+
+    /// One step of building the fresh set of roster `key`; true once it is
+    /// ready.
+    pub fn prepare_set(&mut self, key: RosterKey) -> bool {
+        let employees = self.data.roster(key);
         let mut w = match self.warming.take() {
-            Some(w) if w.employee == employee => w,
+            Some(w) if w.key == key => w,
             _ => {
-                let employees = self.data.roster(key);
-                let groups = self.data.groups(&self.data.places[company], &employees);
-                Warming { employee, groups, group: 0, builder: None, tables_done: false, row: 0 }
+                let groups = self.data.groups(&self.data.places[key.0], &employees);
+                Warming { key, groups, group: 0, builder: None, tables_done: false, row: 0 }
             }
         };
-        let coworkers = self.data.places[company].members.len() > 1;
+        let coworkers = !employees.is_empty();
         loop {
-            let Some(g) = w.groups.get(w.group) else { return Ok(true) };
+            let Some(g) = w.groups.get(w.group) else { return true };
             if !w.tables_done {
                 if w.builder.is_none() {
                     if fresh::own_tables_cached(&g.setting).is_some() {
@@ -1405,7 +1374,7 @@ impl Session {
             break;
         }
         self.warming = Some(w);
-        Ok(false)
+        false
     }
 
     /// Employee `employee`'s keep row (after `retention(employee)`).
@@ -1443,17 +1412,9 @@ impl Session {
             training.map(|value| Worth { value, apart: feed.training_apart.unwrap_or_default() });
         let potential = potential_value(&e, &context, left, alt, training, &Memo::default());
         let days = working_days(&e);
-        let slots = crate::cfg::CFG.recruiting.candidate_slots as u32;
-        let fresh = self.fresh_set((company, Some(employee)), alt, slots, true);
-        let costs: Vec<f64> = feed
-            .costs
-            .as_deref()
-            .unwrap_or(&[])
-            .iter()
-            .map(|c| if c.is_finite() { *c } else { 0.0 })
-            .collect();
-        let day: Option<Vec<f64>> =
-            feed.day.map(|d| d.into_iter().map(|c| if c.is_finite() { c } else { 0.0 }).collect());
+        let fresh = self.fresh_set((company, Some(employee)), alt);
+        let costs = crate::prices(feed.costs.unwrap_or_default());
+        let day = feed.day.map(crate::prices);
         let costs = if costs.is_empty() && day.is_none() { vec![alt] } else { costs };
         let run = fresh.run(Costs { today: &costs, day: day.as_deref() });
         let keep = own + potential;
@@ -1510,8 +1471,8 @@ impl Session {
                 .map_or(0.0, |c| c.max(0.0)),
             run,
             left,
-            slots,
-            fresh: fresh.summary(),
+            slots: crate::cfg::CFG.recruiting.candidate_slots as u32,
+            fresh,
             leave,
             harm,
         })
@@ -1587,8 +1548,7 @@ impl Session {
         if !(seats >= 1.0) {
             return None;
         }
-        let slots = crate::cfg::CFG.recruiting.candidate_slots as u32;
-        let rate = self.fresh_set(key, alt, slots, true).rate;
+        let rate = self.fresh_set(key, alt).rate;
         (rate > 0.0).then_some(seats * rate)
     }
 }

@@ -31,16 +31,13 @@ const HireMarks = (() => {
   // Each company's hand as last seen: its boost, to tell what Reroll all did with it.
   const boosts = new Map();
 
-  const stored = (name, fallback) => Bridge.get(name, null) ?? fallback;
-  const store = (name, value) => Bridge.set(name, value);
-
   /** Hands rerolled today (UTC) that this device saw, for the player playing. */
   function rerollsToday() {
-    const me = Player.me()?._id, kept = stored(`${ROLLS}:${me}`, null);
+    const me = Player.me()?._id, kept = Bridge.get(`${ROLLS}:${me}`, null);
     return me && kept?.day === todayUtc() ? kept.n : 0;
   }
   /** What a rerolled hand showed of a Recruiter's scout: 'kept', 'dropped', or null before one was seen. */
-  const scoutAfterReroll = () => stored(SCOUT, null)?.seen ?? null;
+  const scoutAfterReroll = () => Bridge.get(SCOUT, null)?.seen ?? null;
 
   // The game's recruiting answers, each a company's whole hand.
   const HANDS = ['employee.getCandidates', 'employee.recruit', 'employee.rerollAll'];
@@ -52,9 +49,8 @@ const HireMarks = (() => {
       if (typeof company !== 'string' || !data || typeof data !== 'object') continue;
       const boost = Number(data.recruiterBoost) || 0;
       if (name === 'employee.rerollAll') {
-        const me = Player.me()._id, kept = stored(`${ROLLS}:${me}`, null);
-        store(`${ROLLS}:${me}`, { day: todayUtc(), n: (kept?.day === todayUtc() ? kept.n : 0) + 1 });
-        if (boosts.get(company) > 0) store(SCOUT, { seen: boost > 0 ? 'kept' : 'dropped', at: new Date().toISOString() });
+        Bridge.set(`${ROLLS}:${Player.me()._id}`, { day: todayUtc(), n: rerollsToday() + 1 });
+        if (boosts.get(company) > 0) Bridge.set(SCOUT, { seen: boost > 0 ? 'kept' : 'dropped' });
       }
       boosts.set(company, boost);
     }
@@ -93,9 +89,9 @@ const HireMarks = (() => {
       else {
         // New hands on the bench take seconds to judge: kept for the day, per player.
         const benchKey = `${BENCH}:${Player.me()?._id}`;
-        ModelWorker.hand({ company, slots: found.cards.map(c => c.candidate), boost, scoutKept: scout === 'kept', rerolls: rerollsToday(), benchKept: stored(benchKey, null) },
+        ModelWorker.hand({ company, slots: found.cards.map(c => c.candidate), boost, scoutKept: scout === 'kept', rerolls: rerollsToday(), benchKept: Bridge.get(benchKey, null) },
           { onProgress: p => { if (asked === key) at = p; } })
-          .then(h => { if (h?.benchKept) store(benchKey, h.benchKept); if (asked === key) { hand = h; tookNow(); } }, e => { if (asked === key) hand = { error: e.message || String(e) }; });
+          .then(h => { if (h?.benchKept) Bridge.set(benchKey, h.benchKept); if (asked === key) { hand = h; tookNow(); } }, e => { if (asked === key) hand = { error: e.message || String(e) }; });
       }
     }
     // Nothing to judge on: the read failed, or is still under way.
@@ -109,5 +105,5 @@ const HireMarks = (() => {
     + `${took.first ? ` · with new hands to judge: ${took.first}` : ''}${took.next ? ` · without: ${took.next}` : ''}`
     + ` · ${rerollsToday()} rerolls counted today · a rerolled scouted hand ${scoutAfterReroll() ? `was seen ${scoutAfterReroll() === 'kept' ? 'keeping' : 'dropping'} the boost` : 'not seen yet'}`;
 
-  return { keep, rerollsToday, scoutAfterReroll, report };
+  return { keep, rerollsToday, report };
 })();

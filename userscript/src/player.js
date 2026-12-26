@@ -50,6 +50,13 @@ const Player = (() => {
     return new Set(idsIn(live ? live[1](GameData.get(live[0])) : kept?.equipment));
   }
 
+  // The player's own inventory, by the two names the game asks for it: on
+  // every page with no owner given, and in its dismantle window.
+  const INVENTORIES = ['inventory.getById', 'inventory.getMyInventory'];
+  /** The player's inventory as the game loaded it last: { items, at (when) }, or null until it has. */
+  const inventory = () => INVENTORIES.map(name => ({ items: GameData.get(name)?.items, at: GameData.at(name) }))
+    .filter(x => x.items).sort((a, b) => b.at - a.at)[0] || null;
+
   // The alliance's answer for each player and country, by `id country`:
   // { wait } while it is asked, then { ok } or { message }. checkAlliance
   // asks for the alliance's members once a page, however many players or
@@ -77,8 +84,8 @@ const Player = (() => {
     return verdicts.get(key);
   }
 
-  /** Calls fn() when the alliance answers for a player; returns the way to stop. */
-  function onGate(fn) { gateListeners.add(fn); return () => gateListeners.delete(fn); }
+  /** Calls fn() when the alliance answers for a player. */
+  function onGate(fn) { gateListeners.add(fn); }
 
-  return { me, effects, fromBefore, equipped, gate, onGate };
+  return { me, effects, fromBefore, equipped, INVENTORIES, inventory, gate, onGate };
 })();

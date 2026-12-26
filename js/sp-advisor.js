@@ -16,28 +16,21 @@
  */
 const SkillPointAdvisorTool = (() => {
   const SP = SkillPointAdvisorCore;
-  const $username = document.getElementById('spa-username');
-  const $go = document.getElementById('spa-go');
-  const $hint = document.getElementById('spa-hint');
   const $out = document.getElementById('spa-out');
-  const steps = makeSteps(document.getElementById('spa-steps'));
+  const steps = makeSteps(document.getElementById('spa-steps'), ['Finding player', 'Valuing your companies', 'Planning your companies']);
   const setStatus = makeStatus(document.getElementById('spa-status'));
 
-  const SKILL_LABEL = {
-    energy: 'Energy', production: 'Production', companies: 'Companies', management: 'Management',
-    attack: 'Attack', precision: 'Precision', criticalChance: 'Critical chance', criticalDamages: 'Critical damage',
-    armor: 'Armor', dodge: 'Dodge', health: 'Health', hunger: 'Hunger', lootChance: 'Loot chance', stamina: 'Stamina',
-  };
   const PLAN_LEVELS = 10;
   const label = (k) => SKILL_LABEL[k] || k;
   const itemName = (code) => ITEMS[code]?.name || code;
-  const money = (x, d = 2) => x == null ? '—' : `₿${x.toLocaleString('en', { minimumFractionDigits: d, maximumFractionDigits: d })}`;
-  const signed = (x, d = 2) => x == null ? '—' : `${x < 0 ? '−' : '+'}${money(Math.abs(x), d)}`;
-  const damage = (x) => Math.round(x).toLocaleString('en');
-  const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+  const signed = (x) => x == null ? '—' : `${x < 0 ? '−' : '+'}${money(Math.abs(x))}`;
+  const plural = (n, word, many = `${word}s`) => `${Figures.num(n)} ${n === 1 ? word : many}`;
 
-  // The loaded player: { player, me, economy, todo, scoreEconomy, war, mode, floor,
-  // switched }. `switched`: the War build button was pressed while the
+  // The loaded player: { player, me, economy, planned, todo, naming,
+  // scoreEconomy, fighting, war, mode, floor, switched }. `planned` puts the
+  // companies' plans on another snapshot of them, `fighting` is what the war
+  // build's is made from, being read. `naming` settles once `todo` is in, null
+  // from then on. `switched`: the War build button was pressed while the
   // economy build showed, the only time a reset is mentioned.
   let state = null;
   let loadToken = 0;
@@ -45,14 +38,17 @@ const SkillPointAdvisorTool = (() => {
   let planning = null;
 
   // The economy with a plan for the companies the player may run today and
-  // for each place more, up to all they own. Points are only ever added, so
-  // fewer never come up. As it was when they can't be planned. `todo`: the
-  // plan Employee Training shows, whose steps are named.
+  // for each place more their points can buy in the levels planned ahead, up
+  // to all they own. Points are only ever added, so fewer never come up; any
+  // more than that would be planned as they are asked for. As it was when they
+  // can't be planned. `naming`: the plan Employee Training shows, whose steps
+  // are named. It is searched for longer, and no figure waits for it.
   async function withPlans(economy, me, userId) {
     const all = EconomyPlans.counts(economy);
     if (!economy.planning || !all.length) return { economy };
-    const now = Math.min(EconomyCore.companyLimit(SP.valueAt(me, 'companies', me.levels.companies || 0)), all.at(-1));
-    const counts = all.filter(n => n >= now);
+    const running = level => Math.min(EconomyCore.companyLimit(SP.valueAt(me, 'companies', level)), all.at(-1));
+    const now = running(me.levels.companies || 0), most = Math.max(now, running(SP.reach(me, 'companies', PLAN_LEVELS)));
+    const counts = all.filter(n => n >= now && n <= most);
     const plans = 'Which companies run, who works where, with which tool, and what they make';
     const sub = counts.length === 1 ? plans : `${plans}, with ${counts[0]} to ${counts.at(-1)} companies running`;
     let ready = 0;
@@ -68,38 +64,49 @@ const SkillPointAdvisorTool = (() => {
       } });
     const mine = planning = { stop() { job.stop(); shown?.stop(); } };
     const made = await job.done;
-    return made ? { economy: EconomyPlans.withPlans(economy, made), todo: await shown.done || made[now] } : { economy };
+    if (!made) return { economy };
+    const planned = of => EconomyPlans.withPlans(of, made, { later: all.filter(n => n > most), planning: on });
+    return { economy: planned(economy), planned, naming: shown.done.then(plan => plan || made[now]) };
   }
 
   async function load(username, mode) {
     const token = loadToken;
     steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
-    const player = await resolveUsername(username);
-    await checkAlliance(player);
+    const { user: player } = await findPlayer(username);
+    if (token !== loadToken) return null;
     steps.setStep(1, 'done', { count: `→ ${player.username}` });
     steps.setStep(2, 'active', { sub: 'Companies, employees, managers, tools and product prices, valued by the employee model' });
     await EmployeeModel.ready;
     const raw = await EconomySnapshot.load(player, { tools: EmployeeTrainingTool.loadToolLog });
+    if (token !== loadToken) return null;
     const built = EconomySnapshot.build(raw);
     const companies = built.production?.companies.length;
     steps.setStep(2, 'done', { count: companies == null ? 'unavailable' : plural(companies, 'company', 'companies') });
     const me = SP.playerOf(raw.profile.data, raw.gameConfig.data);
-    const { economy, todo } = await withPlans(built, me, raw.profile.data._id);
+    const build = mode || (skillBuild(raw.profile.data.skills).kind === 'combat' ? 'war' : 'economy');
+    // The war build's prices are read while the companies are planned, and
+    // valued after: the planner's search has only so long. A failure is told
+    // where they are waited for.
+    const fighting = build === 'war' ? readFighting(player) : null;
+    fighting?.catch(() => {});
+    const { economy, planned = of => of, naming = null } = await withPlans(built, me, raw.profile.data._id);
     if (token !== loadToken) return null;
     steps.setStep(3, 'done', { sub: '', count: economy === built && companies ? 'counted as they are staffed today' : '' });
-    const build = skillBuild(raw.profile.data.skills);
-    return { player, me, economy, todo, scoreEconomy: SP.economyScorer(economy, me), war: null,
-             mode: mode || (build.kind === 'combat' ? 'war' : 'economy'), floor: undefined, switched: false };
+    return { player, me, economy, planned, todo: null, naming, scoreEconomy: SP.economyScorer(economy, me), fighting, war: null,
+             mode: build, floor: undefined, switched: false };
   }
+  const readFighting = player => FightingInputs.load(player, { sample: EconomySnapshot.priceSample, tools: EmployeeTrainingTool.loadToolLog });
 
   // The war build's scorer: the Fighting Build's snapshot and the player's
   // equipped gear and ammunition. The game doesn't say which food a player
-  // eats, so it's the cheapest health per coin.
+  // eats, so it's the cheapest health per coin. The status is the caller's
+  // to clear: another player may have the page by then.
   async function loadWar(s) {
     setStatus('Loading fighting prices for the war build…');
     // The companies as the economy build counts them, on the plans it has.
-    const loaded = await FightingSnapshot.load(s.player, { tools: EmployeeTrainingTool.loadToolLog }), { plans } = s.economy.production || {};
-    const snapshot = plans ? EconomyPlans.withPlans(loaded, plans) : loaded;
+    const reading = s.fighting || readFighting(s.player);
+    s.fighting = null;
+    const snapshot = s.planned(FightingSnapshot.buildSnapshot(await reading));
     const draft = FightingCompare.profileDraft(snapshot);
     const price = (code) => snapshot.prices[code]?.value ?? null;
     const regen = (code) => snapshot.config.items[code].healthRegenPercent;
@@ -107,7 +114,6 @@ const SkillPointAdvisorTool = (() => {
       .sort((a, b) => price(a) / regen(a) - price(b) / regen(b))[0] || null;
     const strategy = { ...draft, food };
     s.war = { snapshot, strategy, score: SP.warScorer(snapshot, strategy) };
-    setStatus('');
   }
 
   // --- Rendering ---
@@ -124,7 +130,8 @@ const SkillPointAdvisorTool = (() => {
     const { me, todo } = s;
     const skills = Object.fromEntries(SP.ECONOMY_SKILLS.map(k => [k, SP.valueAt(me, k, me.levels[k] || 0)]));
     const co = EconomyCore.day(s.economy, skills).companies;
-    if (!co.kept?.length) return '';
+    if (!co.kept.length) return '';
+    if (s.naming) return '<div class="spa-sub">Working out which companies to run and who to move…</div>';
     const names = (list) => list.map(c => `<b>${escapeHtml(c.name || itemName(c.item))}</b>`).join(', ');
     const more = co.newCompanies ? ` and ${plural(co.newCompanies, 'new company', 'new companies')}` : '';
     const training = `<a href="#training?u=${encodeURIComponent(s.player.username)}&tab=assignments">Employee Training's planner</a>`;
@@ -145,38 +152,82 @@ const SkillPointAdvisorTool = (() => {
       ? ` and disable ${names(off.slice(0, on.length))}: ${signed(gain)} a day` : `: ${signed(gain)} a day`}. The figures here assume you do, with everyone where they work now. ${training} also moves people between companies, so it may pick others: follow its plan if they differ.</div>`;
   }
 
+  // Puts the companies' line on the page once the plan it names is in.
+  async function nameCompanies(s) {
+    const todo = await s.naming;
+    s.todo = todo;
+    s.naming = null;
+    if (state === s) $out.querySelector('[data-spa-companies]').innerHTML = companiesLine(s);
+  }
+
+  const trainingsLine = (s) => {
+    const skills = Object.fromEntries(SP.ECONOMY_SKILLS.map(k => [k, SP.valueAt(s.me, k, s.me.levels[k] || 0)]));
+    const { trainings, companies } = EconomyCore.day(s.economy, skills);
+    return trainings.unread ? `<div class="spa-sub">${companies.plan ? "Some of your employees' next trainings couldn't be valued, so they aren't counted."
+      : "Your employees' next trainings couldn't be valued, so all your energy is counted as self-work."}</div>` : '';
+  };
+
   // Gear by rarity and slot, as the Fighting Build names it; a weapon by name.
-  const cap = (x) => x ? x[0].toUpperCase() + x.slice(1) : x;
   const nameOf = (s, code) => {
-    const it = s.war?.snapshot.config.items[code];
+    const it = s.war.snapshot.config.items[code];
     if (!it?.slot) return itemName(code);
     return it.slot === 'weapon' ? cap(code) : `${it.rarity ? `${cap(it.rarity)} ` : ''}${it.slot}`;
   };
 
   function nowCard(s, now) {
-    const { me } = s, war = s.mode === 'war';
+    const { me } = s, war = s.mode === 'war', unknown = war && unknownIncome(s);
     const gear = war ? Object.values(s.war.strategy.equipment).filter(Boolean).map(e => nameOf(s, e.code)) : [];
     return `<div class="spa-card">
       <h3>At your levels now</h3>
       <div class="spa-sub">Level ${me.level} · ${plural(me.budget, 'skill point')}, ${me.free} free · ${
         SP.pointsAtLevel(me, me.level + 1) ? `${me.pointsPerLevel} more a level` : `levels past ${SP.SKILL_POINT_LEVELS} bring mastery points, not skill points`}</div>
-      <div class="spa-head">${money(now.money)} a day${war ? ` · ${damage(now.damage)} damage a day` : ''}</div>
+      <div class="spa-head">${money(now.money)} a day${war ? ` · ${count(now.damage)} damage a day` : ''}</div>
       <div class="spa-chips">${chips(me.levels)}</div>
-      ${companiesLine(s)}
+      <div data-spa-companies>${companiesLine(s)}</div>${leftOutLine(s)}${unknown ? `<div class="spa-sub">⚠️ ${unknown}, so that income is left out of the money a day.</div>` : ''}${trainingsLine(s)}
       ${war && now.refused ? `<div class="spa-tip">⚠️ Your gun has no ammunition equipped, and the game refuses a gun's attacks without it: no damage until you equip some.</div>` : ''}
       ${war ? `<div class="spa-sub">Fighting with ${gear.length ? escapeHtml(gear.join(', ')) : 'no gear'}${
         s.war.strategy.ammo ? `, ${escapeHtml(itemName(s.war.strategy.ammo))}` : ''}${s.war.strategy.food ? `, eating ${escapeHtml(itemName(s.war.strategy.food))}` : ''}${
-        now.unpriced?.length ? ` · <span class="spa-tag spa-tag-warn" title="Left out of money a day">unpriced: ${escapeHtml(now.unpriced.map(code => nameOf(s, code)).join(', '))}</span>` : ''}</div>` : ''}
+        now.unpriced.length ? ` · <span class="spa-tag spa-tag-warn" title="Left out of money a day">unpriced: ${escapeHtml(now.unpriced.map(code => nameOf(s, code)).join(', '))}</span>` : ''}</div>${
+        (s.war.snapshot.unread || []).map(id => `<div class="spa-sub">${id === 'league' ? 'Your weekly league' : "Your unit's league"} couldn't be read, so its prize is left out of the money a day.</div>`).join('')}` : ''}
     </div>`;
   }
+
+  // The economy the build on show is valued on.
+  const economyOf = (s) => s.mode === 'war' ? s.war.snapshot : s.economy;
+
+  // The companies the money a day leaves out: they didn't load.
+  function leftOutLine(s) {
+    const text = EmployeeSummaryCard.leftOutText(EconomyCore.prepare(economyOf(s))?.unread || []);
+    return text && `<div class="spa-sub">⚠️ ${escapeHtml(text)} Press Load to try again.</div>`;
+  }
+
+  // What of the economy couldn't be read or priced, as a sentence's start,
+  // empty when nothing. An economy build's money is unknown then; a war
+  // build's goes on without it. A war build's gear and supplies without a
+  // price are named with the day's figures.
+  function unknownIncome(s) {
+    const economy = economyOf(s), missing = [];
+    if (economy.production) {
+      const { companies, unread } = EconomyCore.prepare(economy), running = companies.filter(c => !c.disabled);
+      const unpriced = running.filter(c => c.days && c.margin == null);
+      if (unread.length && unread.length === running.length) missing.push('none of your companies could be valued');
+      if (unpriced.length) missing.push(`what ${unpriced.map(c => `<b>${escapeHtml(c.name || itemName(c.item))}</b>`).join(', ')} ${unpriced.length === 1 ? 'makes or uses' : 'make or use'} has no price`);
+      if (EconomyCore.managerJob(economy, {}).income == null) missing.push("manager pay couldn't be loaded");
+    } else missing.push("your companies couldn't be loaded");
+    const why = missing.join(', and ');
+    return why && `${why[0].toUpperCase()}${why.slice(1)}`;
+  }
+  const unknownMoney = (s) => `${unknownIncome(s) || (EconomyCore.prepare(economyOf(s))?.unread.length ? 'Too few of your companies loaded' : 'A price is missing')
+    }, so the money a skill point adds can't be worked out. Press Load to try again.`;
 
   function nextCard(s, rows, pick) {
     const war = s.mode === 'war', byDamage = war && pick && !pick.fallback;
     const per = (r) => byDamage ? r.damageGain / r.cost : (r.moneyGain ?? -Infinity) / r.cost;
     const below = (r) => war && s.floor != null && (r.money == null || r.money < s.floor);
-    const head = !pick ? '<div class="spa-head">Every skill that adds anything is at its highest level.</div>'
+    const head = !pick ? rows.some(r => r.moneyGain == null) ? `<div class="spa-sub">${unknownMoney(s)}</div>`
+      : '<div class="spa-head">Every skill that adds anything is at its highest level.</div>'
       : `<div class="spa-head">${label(pick.skill)} ${pick.from} → ${pick.to} · ${plural(pick.cost, 'point')}</div>
-         <div class="spa-sub">${byDamage ? `+${damage(pick.damageGain)} damage a day, money ${money(pick.money)} a day` : `${signed(pick.moneyGain)} a day`}${
+         <div class="spa-sub">${byDamage ? `+${count(pick.damageGain)} damage a day, money ${money(pick.money)} a day` : `${signed(pick.moneyGain)} a day`}${
            pick.cost <= s.me.free ? '' : SP.pointsAtLevel(s.me, s.me.level + 1) ? ` · you have ${s.me.free} free: save ${pick.cost - s.me.free} more`
              : ` · you have ${s.me.free} free, and levels past ${SP.SKILL_POINT_LEVELS} bring no more`}</div>${
            pick.fallback ? '<div class="spa-tip">Every combat point would take your money a day below your floor, so this is the best economy point.</div>' : ''}`;
@@ -187,8 +238,8 @@ const SkillPointAdvisorTool = (() => {
         <thead><tr><th>Skill</th><th>Level</th><th class="num">Points</th>${war ? '<th class="num">Damage a day</th>' : ''}<th class="num">Money a day</th><th class="num">Per point</th></tr></thead>
         <tbody>${sorted.map(r => `<tr class="${pick && r.skill === pick.skill ? 'spa-best' : below(r) ? 'spa-off' : ''}">
           <td>${label(r.skill)}${below(r) ? ' <span class="spa-tag">below your floor</span>' : ''}</td><td>${r.from} → ${r.to}</td><td class="num">${r.cost}</td>${
-          war ? `<td class="num">+${damage(r.damageGain)}</td>` : ''}<td class="num">${signed(r.moneyGain)}</td><td class="num">${
-          byDamage ? `+${damage(r.damageGain / r.cost)}` : signed((r.moneyGain ?? 0) / r.cost)}</td></tr>`).join('')}</tbody>
+          war ? `<td class="num">+${count(r.damageGain)}</td>` : ''}<td class="num">${signed(r.moneyGain)}</td><td class="num">${
+          byDamage ? `+${count(r.damageGain / r.cost)}` : signed(r.moneyGain == null ? null : r.moneyGain / r.cost)}</td></tr>`).join('')}</tbody>
       </table></div>
     </div>`;
   }
@@ -198,18 +249,18 @@ const SkillPointAdvisorTool = (() => {
   // at that level.
   function planCard(s, planned, score) {
     const war = s.mode === 'war', me = s.me, noMore = !SP.pointsAtLevel(me, me.level + 1);
-    let levels = { ...me.levels }, free = me.free;
+    let levels = me.levels, free = me.free;
     const rows = !planned.steps.length ? '' : Array.from({ length: PLAN_LEVELS + 1 }, (_, i) => me.level + i)
       .filter(at => at === me.level || SP.pointsAtLevel(me, at)).map(at => {
       if (at > me.level) free += SP.pointsAtLevel(me, at);
-      const from = { ...levels };
+      const from = levels;
       const bought = planned.steps.filter(step => step.level === at);
       for (const step of bought) { levels = { ...levels, [step.skill]: step.to }; free -= step.cost; }
       const day = score(levels, at);
       const what = bought.length ? `<div class="spa-chips">${chips(levels, from)}</div>`
         : `<span class="spa-sub">Save: ${plural(free, 'point')} free</span>`;
       return `<tr><td>${at === me.level ? 'Now' : `Level ${at}`}</td><td>${what}</td>
-        <td class="num">${bought.reduce((t, step) => t + step.cost, 0) || ''}</td>${war ? `<td class="num">${damage(day.damage)}</td>` : ''}<td class="num">${money(day.money)}</td></tr>`;
+        <td class="num">${bought.reduce((t, step) => t + step.cost, 0) || ''}</td>${war ? `<td class="num">${count(day.damage)}</td>` : ''}<td class="num">${money(day.money)}</td></tr>`;
     }).join('');
     return `<div class="spa-card">
       <h3>As you level, without a reset</h3>
@@ -217,7 +268,8 @@ const SkillPointAdvisorTool = (() => {
         : `Each level's ${me.pointsPerLevel} points for the next ${PLAN_LEVELS} levels${me.level + PLAN_LEVELS > SP.SKILL_POINT_LEVELS ? `, up to level ${SP.SKILL_POINT_LEVELS}, the last that brings any` : ''}`}, never taking one back.</div>
       ${rows ? `<div class="spa-table-wrap"><table class="spa-table">
         <thead><tr><th>When</th><th>Put points in</th><th class="num">Points</th>${war ? '<th class="num">Damage a day</th>' : ''}<th class="num">Money a day</th></tr></thead>
-        <tbody>${rows}</tbody></table></div>` : noMore && !me.free ? '' : '<div class="spa-sub">Nothing left that adds anything.</div>'}
+        <tbody>${rows}</tbody></table></div>` : noMore && !me.free ? '' : `<div class="spa-sub">${
+          score(me.levels).money == null ? unknownMoney(s) : 'Nothing left that adds anything.'}</div>`}
     </div>`;
   }
 
@@ -229,21 +281,21 @@ const SkillPointAdvisorTool = (() => {
     if (s.mode === 'war') return s.switched ? resetCard(s) : '';
     if (s.me.spent > 0) return '';
     const split = SP.bestEconomySplit(s.me, s.scoreEconomy);
-    if (!split) return `<div class="spa-card"><h3>Best split</h3><div class="spa-sub">A product price is missing, so no split can be valued.</div></div>`;
-    const r = SP.resetPayback(s.me, s.scoreEconomy, split);
+    if (!split) return `<div class="spa-card"><h3>Best split</h3><div class="spa-sub">${unknownMoney(s)}</div></div>`;
+    const keep = SP.moneyWithoutReset(s.me, s.scoreEconomy);
     return `<div class="spa-card">
       <h3>Best split for your points</h3>
       <div class="spa-head">${money(split.money)} a day · ${split.spent} of ${s.me.budget} points</div>
       <div class="spa-chips">${chips(split.levels)}</div>
-      <div class="spa-sub">All your points are free. ${split.money - r.keep > 0.005
-        ? `Following the plan above gives ${money(r.keep)} a day, ${money(split.money - r.keep)} less.` : 'The plan above gets there too.'}</div>
+      <div class="spa-sub">All your points are free. ${split.money - keep > 0.005
+        ? `Following the plan above gives ${money(keep)} a day, ${money(split.money - keep)} less.` : 'The plan above gets there too.'}</div>
     </div>`;
   }
 
   function resetCard(s) {
     const { me } = s, r = me.reset;
     if (!me.spent) return '';
-    const when = r.availableAt ? ` The next one is allowed from ${new Date(r.availableAt).toLocaleString()}.` : '';
+    const when = r.availableAt ? ` The next one is allowed from ${Figures.moment(r.availableAt)}.` : '';
     return `<div class="spa-card">
       <h3>Moving your points to war</h3>
       <div class="spa-sub">The plan above keeps the points you've spent and adds war points as you level. To move the
@@ -253,7 +305,6 @@ const SkillPointAdvisorTool = (() => {
   }
 
   function render() {
-    if (!state) { $out.innerHTML = ''; return; }
     const s = state, war = s.mode === 'war';
     const score = war ? s.war.score : s.scoreEconomy;
     const skills = war ? Object.keys(s.me.tables) : SP.ECONOMY_SKILLS;
@@ -284,14 +335,14 @@ const SkillPointAdvisorTool = (() => {
     Fighting Build Optimiser's battle settings. The game doesn't say which food you eat, so it's the cheapest health per coin. A
     combat point is only picked while your money a day (income less food, ammunition and gear wear) stays at or above your floor;
     it starts at today's.</p>
-    <p>Level N of a skill costs N points, and each player level up to ${SP.SKILL_POINT_LEVELS} brings ${state?.me.pointsPerLevel ?? 4} more;
+    <p>Level N of a skill costs N points, and each player level up to ${SP.SKILL_POINT_LEVELS} brings ${state.me.pointsPerLevel} more;
     the levels after it bring mastery points instead, each a level added to a skill.</p>`;
 
   // --- Wiring ---
 
-  async function run({ mode } = {}) {
-    const username = $username.value.trim();
-    if (!username) { $username.focus(); return; }
+  let asked = '';
+  async function run(username, mode) {
+    asked = username;
     const params = hashParams();
     params.set('u', username);
     if (mode) params.set('build', mode);
@@ -299,26 +350,25 @@ const SkillPointAdvisorTool = (() => {
     const token = ++loadToken;
     planning?.stop();
     planning = null;
-    $go.disabled = true;
+    state = null;
     setStatus('');
     $out.innerHTML = '';
-    $hint.classList.add('hidden');
     steps.reset();
     try {
       const s = await load(username, mode);
       if (token !== loadToken) return;
       if (s.mode === 'war') await loadWar(s);
       if (token !== loadToken) return;
+      setStatus('');
       state = s;
       RecentPlayers.remember(s.player.username);
       steps.fadeOut(400);
       render();
+      if (s.naming) nameCompanies(s);
     } catch (e) {
       if (token !== loadToken) return;
       steps.hide();
       setStatus(e.message, true);
-    } finally {
-      if (token === loadToken) $go.disabled = false;
     }
   }
 
@@ -341,9 +391,13 @@ const SkillPointAdvisorTool = (() => {
     s.mode = mode;
     try {
       if (mode === 'war' && !s.war) await loadWar(s);
-      if (state === s) render();
+      if (state !== s) return;
+      setStatus('');
+      render();
     } catch (e) {
-      if (state !== s || s.mode !== mode) return;
+      if (state !== s) return;
+      setStatus('');
+      if (s.mode !== mode) return;
       s.mode = 'economy';
       s.switched = false;
       const shown = hashParams();
@@ -364,24 +418,15 @@ const SkillPointAdvisorTool = (() => {
     state.floor = Number.isFinite(v) ? v : null;
     render();
   });
-  $go.addEventListener('click', () => run());
-  $username.addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
-  RecentPlayers.mount(document.getElementById('spa-recent'), u => { $username.value = u; run(); });
 
   return {
-    // Re-runs only when ?u= differs from what's loaded; ?build=war|economy
+    // Runs again only for another name, or with `refresh`; ?build=war|economy
     // picks the build.
     activate(params, { refresh = false } = {}) {
-      const u = params?.get('u') || new URLSearchParams(location.search).get('u');
-      const mode = ['war', 'economy'].includes(params?.get('build')) ? params.get('build') : undefined;
-      if (u && (refresh || $username.value.toLowerCase() !== u.toLowerCase())) {
-        $username.value = u;
-        run({ mode });
-      } else if (state && mode && mode !== state.mode) {
-        setMode(mode);
-      } else if (!$username.value) {
-        $username.focus();
-      }
+      const u = params.get('u');
+      const mode = ['war', 'economy'].includes(params.get('build')) ? params.get('build') : undefined;
+      if (refresh || asked.toLowerCase() !== u.toLowerCase()) run(u, mode);
+      else if (state && mode && mode !== state.mode) setMode(mode);
     },
   };
 })();

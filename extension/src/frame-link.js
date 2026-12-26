@@ -35,17 +35,17 @@ const FrameLink = (() => {
   // How often the site is asked for the newest version, where the browser doesn't update the extension itself; the setting that keeps the answer.
   const LATEST_EVERY = 6 * 3600e3, LATEST = 'extension-latest';
   // The frame now: { el, port (once it said it is there), waiting (messages
-  // for it until then), began, readyMs, ping (the one unanswered), waited }.
+  // for it until then), began, readyMs, pinged (not answered yet), waited }.
   let frame = null, next = 1, lost = 0, lastLoss = null, permissions = null, settings = {}, watching = false;
   // The site's newest version, as last heard: { at, of (this version, which asked), version, page }.
   let latest = null;
-  // Requests not yet answered, by id: { message, resolve, reject }. Questions to the frame itself, by id. Model workers, by id.
+  // Requests not yet answered, by id: { message, resolve, reject }. Those for the newest version, by id. Model workers, by id.
   const requests = new Map(), asks = new Map(), workers = new Map();
 
   function open() {
     if (frame) return frame;
     const el = document.createElement('iframe');
-    const f = frame = { el, port: null, waiting: [], began: performance.now(), readyMs: null, ping: null, waited: 0 };
+    const f = frame = { el, port: null, waiting: [], began: performance.now(), readyMs: null, pinged: false, waited: 0 };
     const hello = e => {
       if (e.origin !== SELF || e.source !== el.contentWindow || e.data?.kind !== 'irish-tools:frame') return;
       removeEventListener('message', hello);
@@ -83,21 +83,21 @@ const FrameLink = (() => {
       requests.delete(data.id);
       if (data.error) { job.reject(new TypeError(`Failed to fetch (${data.error})`)); return; }
       const bodiless = data.status === 204 || data.status === 205 || data.status === 304;
-      job.resolve(new Response(bodiless ? null : data.body, { status: data.status, statusText: data.statusText || '', headers: data.headers }));
-    } else if (kind === 'answer') {
+      job.resolve(new Response(bodiless ? null : data.body, { status: data.status, statusText: data.statusText, headers: data.headers }));
+    } else if (kind === 'latest') {
       const ask = asks.get(data.id);
       asks.delete(data.id);
-      if (data.error) ask?.reject(new Error(data.error)); else ask?.resolve(data.answer);
+      if (data.error) ask.reject(new Error(data.error)); else ask.resolve(data.found);
     } else if (kind === 'worker:message') workers.get(data.w)?.onmessage?.({ data: data.data });
     else if (kind === 'worker:error') {
       const stand = workers.get(data.w);
       if (!stand) return;
       workers.delete(data.w);
-      stand.onerror?.({ message: data.message, preventDefault() {} });
-    } else if (kind === 'pong') { if (f.ping === data.n) f.ping = null; }
+      stand.onerror({ message: data.message });
+    } else if (kind === 'pong') f.pinged = false;
   }
 
-  // Whether Firefox lets the extension on the game's pages and reach the
+  // Whether the browser lets the extension on the game's pages and reach the
   // tools' server: only its background may ask. Asked as the script starts,
   // and each time the page is seen again (it may have been allowed meanwhile).
   function askGranted() {
@@ -116,7 +116,7 @@ const FrameLink = (() => {
     f.el.remove();
     lastLoss = why;
     if (wasUp) lost++;
-    for (const [id, job] of [...requests]) {
+    for (const [id, job] of requests) {
       if (wasUp && job.message.method === 'GET') continue;
       requests.delete(id);
       job.reject(new TypeError(`Failed to fetch (${why})`));
@@ -127,8 +127,8 @@ const FrameLink = (() => {
     const stands = [...workers.values()];
     workers.clear();
     for (const stand of stands) {
-      if (wasUp && stand.onlost) stand.onlost();
-      else stand.onerror?.({ message: why, preventDefault() {} });
+      if (wasUp) stand.onlost();
+      else stand.onerror({ message: why });
     }
   }
 
@@ -145,16 +145,16 @@ const FrameLink = (() => {
       last = now;
       if (!f) return;
       if (!f.el.isConnected) { drop(f, "the game's page took the frame off"); return; }
-      if (f.ping == null || document.visibilityState !== 'visible' || gap >= 2000) return;
+      if (!f.pinged || document.visibilityState !== 'visible' || gap >= 2000) return;
       f.waited += gap;
       if (f.waited >= PATIENCE) drop(f, 'the frame stopped answering');
     }, 1000);
     const ask = () => {
       const f = frame;
-      if (document.visibilityState !== 'visible' || !f?.port || f.ping != null) return;
-      f.ping = next++;
+      if (document.visibilityState !== 'visible' || !f?.port || f.pinged) return;
+      f.pinged = true;
       f.waited = 0;
-      f.port.postMessage({ kind: 'ping', n: f.ping });
+      f.port.postMessage({ kind: 'ping' });
     };
     document.addEventListener('visibilitychange', ask);
     addEventListener('pageshow', ask);
@@ -168,7 +168,7 @@ const FrameLink = (() => {
       if (init.signal?.aborted) return aborted();
       if (init.body != null && typeof init.body !== 'string') return reject(new TypeError('Only a text body goes through the frame.'));
       const id = next++;
-      const message = { kind: 'fetch', id, url: String(url), method: (init.method || 'GET').toUpperCase(), headers: [...new Headers(init.headers || {})], body: init.body ?? null };
+      const message = { kind: 'fetch', id, url: String(url), method: (init.method || 'GET').toUpperCase(), headers: [...new Headers(init.headers)], body: init.body ?? null };
       requests.set(id, { message, resolve, reject });
       send(message);
       init.signal?.addEventListener('abort', () => {
@@ -192,12 +192,12 @@ const FrameLink = (() => {
     return stand;
   }
 
-  // A question for the frame itself ({ kind: 'latest' }), answered with what it found.
-  function ask(question) {
+  // The site's newest version, asked of the frame: { version, page }.
+  function askLatest() {
     return new Promise((resolve, reject) => {
       const id = next++;
       asks.set(id, { resolve, reject });
-      send({ kind: 'ask', id, question });
+      send({ kind: 'latest', id });
     });
   }
 
@@ -209,14 +209,13 @@ const FrameLink = (() => {
   };
 
   // Asks which version the site has, unless this version heard it lately.
-  // Only in a browser that doesn't update the extension itself.
   function lookForNewer() {
     if (EXTENSION_BUILD.updatesItself) return;
     const kept = get(LATEST, null);
     if (kept?.of === SCRIPT_VERSION && Date.now() - kept.at < LATEST_EVERY && Date.now() >= kept.at) { latest = kept; return; }
-    ask({ kind: 'latest' }).then(found => {
-      if (!found || !/^\d+(\.\d+){0,3}$/.test(found.version || '')) return;
-      latest = { at: Date.now(), of: SCRIPT_VERSION, version: found.version, page: String(found.page || '') };
+    askLatest().then(found => {
+      if (!/^\d+(\.\d+){0,3}$/.test(found.version)) return;
+      latest = { at: Date.now(), of: SCRIPT_VERSION, version: found.version, page: found.page };
       set(LATEST, latest);
     }, () => { /* asked again on the next page */ });
   }
@@ -228,8 +227,7 @@ const FrameLink = (() => {
   }
 
   // A line for the top of the drawer: while the extension may not reach
-  // the tools' server, or once the site has a newer version than this one
-  // (only where the browser doesn't update it itself).
+  // the tools' server, or once the site has a newer version than this one.
   function note() {
     if (permissions && !permissions.error && !permissions.server) {
       return `The extension isn't allowed to reach the tools' server yet. <a href="${ext.runtime.getURL('options.html')}" target="_blank" rel="noopener">Allow it</a>`;
@@ -252,7 +250,7 @@ const FrameLink = (() => {
   }
 
   // The settings read, then kept in step with other tabs.
-  const settled = ext.storage.local.get(null).then(all => { settings = { ...all }; }, () => { settings = {}; }).then(() => {
+  const settled = ext.storage.local.get(null).then(all => { settings = all; }, () => { /* starts from none */ }).then(() => {
     ext.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local') return;
       for (const [name, { newValue }] of Object.entries(changes)) {

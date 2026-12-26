@@ -14,6 +14,7 @@
 @host
 userscript/src/bridge.js
 userscript/src/page-probes.js
+js/figures.js
 js/shared.js
 js/loot-core.js
 js/loot-market.js

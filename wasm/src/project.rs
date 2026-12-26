@@ -1,6 +1,6 @@
 //! The planner's projection: what a company's roster earns, hour by hour,
 //! over the horizon (`scene_of`, `effects`, `instant`, `trait_hours`,
-//! `training_mean`, `profit_on`, `production_points_on`).
+//! `training_mean`, `profit_on`, `output_on`).
 //!
 //! Inputs are flat records: an employee (`EmployeeRecord`), a company
 //! (`CompanyRecord`) and the members with their tools (`Call`). The records
@@ -17,9 +17,11 @@
 //! The order of the sums is part of the result: `instant`'s comments give it.
 
 use crate::cfg::CFG;
-use crate::hourly::{HourlyEffects, StatArgument, has_hourly, hourly};
-use crate::model::Situation;
-use crate::rules::{PeerRow, peer_production_into, rarity_odds, shown_luck, toolbox_rate};
+use crate::hourly::{HourlyEffects, has_hourly, hourly};
+use crate::model::{ProductionEvent, Situation};
+use crate::rules::{
+    OrdinaryPass, PeerRow, peer_production_into, rarity_odds, shown_luck, toolbox_rate,
+};
 use crate::traits::Trait::{self, *};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -81,8 +83,8 @@ pub(crate) fn truthy_string(id: u32) -> bool {
 
 // --- Records ---
 
-/// The traits `instant` asks about (`flagsFor`), and the ones whose timing
-/// adds boundaries (`traitHours`), as bits.
+/// The traits `instant` asks about, and the ones whose timing
+/// adds boundaries (`trait_hours`), as bits.
 pub mod flag {
     pub const RIVAL: u32 = 1;
     pub const MENTOR: u32 = 1 << 1;
@@ -132,13 +134,6 @@ impl TraitRecord {
     }
 }
 
-/// A timed event: `delta` for `hours_left` more hours.
-#[derive(Clone, Copy)]
-pub struct TimedEvent {
-    pub delta: f64,
-    pub hours_left: f64,
-}
-
 /// An employee as the projection reads it. The numbers `validate` requires
 /// (age, production, responsibility, wage, tenure, employed days) are NaN
 /// when unknown, and no export projects an employee with one: they check
@@ -178,15 +173,15 @@ pub struct EmployeeRecord {
     /// (`team_luck` of the traits as reported).
     pub reported_team_luck: f64,
     /// The Luck their own traits gave them when the game reported it
-    /// (`own_trait_luck` at the reported tenure).
+    /// (`reported_own_trait_luck`).
     pub reported_own_luck: f64,
     /// Whether they were a Trainer when the game reported the coworkers'
     /// trainings a day.
     pub reported_trainer: bool,
     /// Happiness events: delta, hours left.
-    pub happiness_events: Vec<TimedEvent>,
+    pub happiness_events: Vec<ProductionEvent>,
     /// Production events: delta %, hours left.
-    pub production_events: Vec<TimedEvent>,
+    pub production_events: Vec<ProductionEvent>,
     /// Hours they are still away on an event, 0 for someone at work. Until
     /// they return they make nothing, find nothing, get no wage and don't
     /// wear their tool. They stay on the roster: their coworkers keep the
@@ -208,23 +203,29 @@ impl EmployeeRecord {
             - if self.flags & JINX != 0 { 2.0 } else { 0.0 }
     }
 
-    /// The Luck their own traits give them after `tenure` days in the
-    /// company (Gambler, Burnout, Diamond in the Rough on Luck), as the
-    /// hourly effects add it.
-    pub(crate) fn own_trait_luck(&self, tenure: f64) -> f64 {
+    /// What a tool's bonus is worth to them beside its own points: 40 more
+    /// with Handy, 25 less with Improviser, who has those without one.
+    pub(crate) fn tool_trait_bonus(&self) -> f64 {
+        self.traits.iter().fold(0.0, |v, t| {
+            v + match t.id {
+                Some(Handy) => 40.0,
+                Some(Improviser) => -25.0,
+                _ => 0.0,
+            }
+        })
+    }
+
+    /// The Luck their own traits (Gambler, Burnout, Diamond in the Rough on
+    /// Luck) gave them when the game reported it: at the hour the projection
+    /// starts, as `effects` reads the tenure.
+    pub(crate) fn reported_own_trait_luck(&self) -> f64 {
         let mut luck = 0.0;
         for t in &self.traits {
             if let Some(id) = t.id {
-                luck += crate::hourly::own_luck(id, t.arg_text.as_deref(), tenure);
+                luck += crate::hourly::own_luck(id, t.arg_text.as_deref(), self.tenure + EPS);
             }
         }
         luck
-    }
-
-    /// The Luck their own traits gave them when the game reported it: at
-    /// the hour the projection starts, as `effects` reads the tenure.
-    pub(crate) fn reported_own_trait_luck(&self) -> f64 {
-        self.own_trait_luck(self.tenure + EPS)
     }
 
     /// Fills in the flags from the traits.
@@ -252,7 +253,7 @@ impl EmployeeRecord {
                 LateBloomer | EarlyBloomer | WornOut => AGE,
                 _ => 0,
             };
-            if !skip_hourly(id) && (id == CreatureOfHabit || id == Comic || has_hourly(id)) {
+            if !skip_hourly(id) && has_hourly(id) {
                 f |= HOURLY;
             }
         }
@@ -272,28 +273,25 @@ pub fn runs_out(hours: f64, away: f64) -> f64 {
 }
 
 /// The seats of a company empty now, each hired into today: its capacity
-/// less the employees it has and a seat still counted as its holder's
-/// (`held`). None where a Talks to Machines holder works alone: those seats
-/// are kept empty.
-pub fn empty_seats(capacity: f64, employees: usize, held: bool, lone_machinist: bool) -> usize {
+/// less the employees it has. None where a Talks to Machines holder works
+/// alone: those seats are kept empty.
+fn empty_seats(capacity: f64, employees: usize, lone_machinist: bool) -> usize {
     if lone_machinist {
         return 0;
     }
-    (capacity - employees as f64 - if held { 1.0 } else { 0.0 }).max(0.0) as usize
+    (capacity - employees as f64).max(0.0) as usize
 }
 
 /// When a company's seats open, in days from now, each hired into then: a
-/// seat empty now at 0 (`empty_seats`), a seat still counted as its
-/// holder's when they retire (`held`, their working days left) and each
-/// member's when they do (`members`, theirs).
+/// seat empty now at 0 (`empty_seats`), each member's when they retire
+/// (`members`, their working days left).
 pub fn seat_openings(
     capacity: f64,
     members: impl ExactSizeIterator<Item = f64>,
-    held: Option<f64>,
     lone_machinist: bool,
 ) -> impl Iterator<Item = f64> {
-    let empty = empty_seats(capacity, members.len(), held.is_some(), lone_machinist);
-    (0..empty).map(|_| 0.0).chain(held).chain(members)
+    let empty = empty_seats(capacity, members.len(), lone_machinist);
+    (0..empty).map(|_| 0.0).chain(members)
 }
 
 /// The team's scouted Recruits. Each Recruiter at work scouts one hand a
@@ -351,8 +349,7 @@ impl Scouting {
     /// an equal share of the day's scouts.
     pub fn share(&self, day: usize, id: u32) -> f64 {
         let count = self.others_at(day, id) + 1;
-        let earned = self.earned(day, count);
-        if earned == 0.0 { 0.0 } else { earned / count as f64 }
+        self.earned(day, count) / count as f64
     }
     /// Until when the table counts `id` among its Recruiters at work, in
     /// days: 0 when it doesn't.
@@ -367,9 +364,6 @@ impl Scouting {
     /// table has it even when they work on past it (a Health kick's days).
     pub fn added(&self, day: usize, id: u32, ahead: usize) -> f64 {
         let Some(seats) = self.days.get(day) else { return 0.0 };
-        if seats.is_empty() {
-            return 0.0;
-        }
         let skip = self
             .leavers
             .iter()
@@ -398,15 +392,9 @@ pub fn wage_at(e: &EmployeeRecord, hour: f64) -> f64 {
                 - ((e.employed_days + EPS) / 7.0).floor())
 }
 
-/// `paidProduction` of `{ production, traitProduction }`.
-pub fn paid_production(production: f64, trait_production: f64) -> f64 {
-    (production + if crate::cfg::trait_production_paid() { trait_production } else { 0.0 }).max(1.0)
-}
-
-/// The wage on `trait_production` own-trait Production.
-fn paid_wage_at(e: &EmployeeRecord, hour: f64, trait_production: f64) -> f64 {
-    wage_at(e, hour) * paid_production(e.production, trait_production)
-        / paid_production(e.production, e.trait_production)
+/// The Production the wage is paid on: hired and trained, never below 1.
+pub fn paid_production(production: f64) -> f64 {
+    production.max(1.0)
 }
 
 /// A company as the projection reads it. Its margin and tax are NaN when
@@ -417,12 +405,11 @@ pub struct CompanyRecord {
     pub product: u32,
     pub product_text: Option<Rc<str>>,
     pub item_type_text: Option<Rc<str>>,
-    /// The tool type its good takes (`TOOL_OF[product]`), interned.
+    /// The tool type its good takes, interned.
     pub tool_type: u32,
     pub margin: f64,
     pub disabled: bool,
     pub engine_daily_prod: f64,
-    pub engine_bonus: f64,
     pub bonus: f64,
     pub tax: f64,
     /// The happiness its employee tax takes.
@@ -501,7 +488,7 @@ pub struct Call {
     pub training_quota: f64,
     pub management: f64,
     pub toolbox_value: f64,
-    /// How many work at the company in the snapshot (`currentSize`).
+    /// How many work at the company in the snapshot.
     pub current_size: f64,
     pub company: CompanyRecord,
     pub members: Vec<Member>,
@@ -531,7 +518,7 @@ impl View<'_> {
 
 // --- One hour: effects and instant ---
 
-/// What an employee's traits see of their coworkers (`scene`); fixed while
+/// What an employee's traits see of their coworkers; fixed while
 /// the roster is. `better_paid` and `has_tool` are set afresh each hour.
 #[derive(Default)]
 struct Scene {
@@ -539,7 +526,7 @@ struct Scene {
     male_coworkers: f64,
 }
 
-/// How an employee stands among a roster's other members (`scene`'s counts).
+/// How an employee stands among a roster's other members.
 #[derive(Clone, Copy)]
 pub struct Standing {
     pub coworkers: f64,
@@ -548,10 +535,6 @@ pub struct Standing {
     pub other_nationalities: f64,
 }
 
-/// Member `i`'s standing among `roster`.
-fn standing(view: &View, roster: &[usize], i: usize) -> Standing {
-    standing_by(roster.len(), |k| view.employee(roster[k]), view.employee(i))
-}
 /// The standing of `e` among the roster's `n` employees, `at(k)` the k-th.
 fn standing_by<'a>(
     n: usize,
@@ -590,7 +573,7 @@ fn standing_by<'a>(
     }
 }
 
-/// The situation `scene` builds for an employee among a roster at a
+/// The situation `scene_of` builds for an employee among a roster at a
 /// company: the training model's context.
 pub struct TrainingScene {
     pub standing: Standing,
@@ -607,7 +590,7 @@ pub fn scene_of(
     e: &EmployeeRecord,
 ) -> TrainingScene {
     let standing = standing_by(roster.len(), |k| roster[k], e);
-    let (place, home_core) = location(company, e.nationality);
+    let (place, home_core) = location(company.country, company.core_country, e.nationality);
     TrainingScene { standing, place, home_core, small_storage: small_storage(company) }
 }
 
@@ -622,27 +605,28 @@ pub fn place_name(i: usize) -> Rc<str> {
 }
 
 /// `locationSituation`: (place 0 abroad / 1 homeCore / 2 home, homeCore).
-fn location(company: &CompanyRecord, nationality: u32) -> (usize, bool) {
-    let place = if company.country != nationality {
+pub fn location(country: u32, core_country: u32, nationality: u32) -> (usize, bool) {
+    let home_core = core_country == nationality;
+    let place = if country != nationality {
         0
-    } else if company.core_country == nationality {
+    } else if home_core {
         1
     } else {
         2
     };
-    (place, company.core_country == nationality)
+    (place, home_core)
 }
 
 fn build_scene(view: &View, roster: &[usize], i: usize, scene: &mut Scene) {
     let co = &view.call.company;
-    let counts = standing(view, roster, i);
-    let (place, home_core) = location(co, view.employee(i).nationality);
+    let counts = standing_by(roster.len(), |k| view.employee(roster[k]), view.employee(i));
+    let (place, home_core) = location(co.country, co.core_country, view.employee(i).nationality);
     let s = &mut scene.situation;
     s.coworkers = counts.coworkers;
     s.female_coworkers = counts.female_coworkers;
     s.same_nationality_coworkers = Some(counts.same_nationality_coworkers > 0.0);
     s.other_nationalities = counts.other_nationalities;
-    s.place = Some(PLACES.with(|p| p[place].clone()));
+    s.place = Some(place_name(place));
     s.home_core = Some(home_core);
     s.item_type = co.item_type_text.clone();
     s.product = co.product_text.clone();
@@ -734,18 +718,6 @@ impl HourlyEffects for EffectCollector<'_> {
         self.effects.luck += d;
         0.0
     }
-    fn team_luck(&mut self, _: f64) -> f64 {
-        0.0
-    }
-    fn toolboxes(&mut self, _: f64) -> f64 {
-        0.0
-    }
-    fn wage(&mut self, _: f64) -> f64 {
-        0.0
-    }
-    fn raise(&mut self, _: f64) -> f64 {
-        0.0
-    }
     fn team_happiness(&mut self, h: f64) -> f64 {
         if self.comic {
             self.effects.comic = h
@@ -761,16 +733,6 @@ impl HourlyEffects for EffectCollector<'_> {
     fn engine(&mut self) -> f64 {
         self.effects.engine += self.engine_per_hour;
         0.0
-    }
-    fn quick_study(&mut self) -> f64 {
-        0.0
-    }
-    fn stat(&mut self, stat: StatArgument, k: f64) -> f64 {
-        match stat {
-            StatArgument::Production => self.production(k),
-            StatArgument::Responsibility => self.responsibility(k),
-            StatArgument::Other => self.luck(k),
-        }
     }
 }
 
@@ -813,7 +775,7 @@ fn effects(
     // hour, which project adds as a boundary. Age, for Early Bloomer, Late
     // Bloomer and Worn Out, steps at the daily boundaries.
     let tenure = (if moved { 0.0 } else { e.tenure }) + hour / 24.0 + EPS;
-    if e.flags & HOURLY == 0 || e.traits.is_empty() {
+    if e.flags & HOURLY == 0 {
         return out;
     }
     // Pay as reported: a move's change to own-trait Production isn't in it.
@@ -828,7 +790,7 @@ fn effects(
     scene.situation.better_paid = better_paid;
     scene.situation.has_tool = held;
     let age = e.age + (hour / 24.0).floor();
-    let engine = co.engine_daily_prod / 24.0 * (1.0 + co.engine_bonus);
+    let engine = co.engine_daily_prod / 24.0;
     for t in &e.traits {
         let Some(id) = t.id else { continue };
         if skip_hourly(id) {
@@ -852,8 +814,7 @@ fn effects(
         {
             continue;
         }
-        let comic = id == Comic;
-        if !comic && (!has_hourly(id) || id.rule().partner && !partner(view, roster, e.id, t.arg)) {
+        if !has_hourly(id) || id.rule().partner && !partner(view, roster, e.id, t.arg) {
             continue;
         }
         let mut x = EffectCollector {
@@ -861,12 +822,12 @@ fn effects(
             male_coworkers: scene.male_coworkers,
             age,
             tenure,
-            arg: if comic { None } else { t.arg_text.as_deref() },
+            arg: t.arg_text.as_deref(),
             engine_per_hour: engine,
             effects: &mut out,
             happiness: &mut happiness.own,
             team_happiness: &mut happiness.team,
-            comic,
+            comic: id == Comic,
         };
         hourly(id, &mut x);
     }
@@ -911,7 +872,7 @@ pub struct Row {
     pub profit: f64,
 }
 
-/// What `profitOn` needs to price a row on a later day of its stretch.
+/// What `profit_on` needs to price a row on a later day of its stretch.
 #[derive(Clone, Copy, Default)]
 struct ProfitTerms {
     engine: f64,
@@ -929,40 +890,25 @@ struct ProfitTerms {
     wage: f64,
 }
 
-/// A row's profit on a later day of the same stretch, where only
+/// A row's output on a later day of the same stretch, where only
 /// specialization moves: instant's arithmetic in the same order.
 #[inline]
-fn profit_on(terms: &ProfitTerms, day: f64, margin: f64) -> f64 {
-    terms.production / 4.0
+fn output_on(terms: &ProfitTerms, day: f64) -> f64 {
+    terms.production / CFG.output_divisor
         * (1.0
             + (terms.base_bonus
-                + (terms.saved + day * terms.specialization_rate).min(20.0)
+                + (terms.saved + day * terms.specialization_rate).min(CFG.specialization_max)
                 + terms.happiness
                 - 50.0
                 + terms.tool_bonus
                 + terms.anchor_bonus)
                 / 100.0)
             .max(0.0)
-        * margin
-        + terms.engine * margin
-        - terms.wage
-        + terms.loot
 }
-/// The production points behind `profit_on`: its output and engine terms
-/// (`ppOn`).
+/// A row's profit on that day.
 #[inline]
-fn production_points_on(terms: &ProfitTerms, day: f64) -> f64 {
-    terms.production / 4.0
-        * (1.0
-            + (terms.base_bonus
-                + (terms.saved + day * terms.specialization_rate).min(20.0)
-                + terms.happiness
-                - 50.0
-                + terms.tool_bonus
-                + terms.anchor_bonus)
-                / 100.0)
-            .max(0.0)
-        + terms.engine
+fn profit_on(terms: &ProfitTerms, day: f64, margin: f64) -> f64 {
+    output_on(terms, day) * margin + terms.engine * margin - terms.wage + terms.loot
 }
 
 /// Where the tool a member works with comes from.
@@ -1010,22 +956,53 @@ pub struct RetoolMember {
 
 /// What repricing a re-tooled company on another good of its class needs
 /// (the planner's `Env::value`).
-#[derive(Clone, Default)]
-pub struct Retooling {
+#[derive(Default)]
+struct Retooling {
     /// Whether every bonus before specialization stayed above -100%: output
     /// then moves linearly with specialization.
-    pub linear: bool,
+    linear: bool,
     /// By member, in the call's order.
-    pub members: Vec<RetoolMember>,
+    members: Vec<RetoolMember>,
     days: usize,
-    /// By member, `days` entries each (a repeated id's in its last member).
+    /// Each member's Production / 4 x hours worked on each day, `days`
+    /// entries each (a repeated id's in its last member).
     base_output: Vec<f64>,
 }
 
-impl Retooling {
-    /// Member `i`'s Production / 4 x hours worked on each day.
-    pub fn base_output(&self, i: usize) -> &[f64] {
-        &self.base_output[i * self.days..(i + 1) * self.days]
+/// `Retooling` as it is kept: most days repeat the day before, so their
+/// output is held once for all of them.
+pub struct RetoolTerms {
+    pub linear: bool,
+    members: Box<[(RetoolMember, u32)]>,
+    /// `(days, output a day)`, one member's after the other's; each member's
+    /// end is with them in `members`.
+    spans: Box<[(u32, f64)]>,
+}
+
+impl RetoolTerms {
+    fn of(r: &Retooling) -> RetoolTerms {
+        let mut spans: Vec<(u32, f64)> = Vec::new();
+        let members = r.members.iter().enumerate().map(|(i, &m)| {
+            let start = spans.len();
+            for &output in &r.base_output[i * r.days..(i + 1) * r.days] {
+                match spans[start..].last_mut() {
+                    Some((days, same)) if same.to_bits() == output.to_bits() => *days += 1,
+                    _ => spans.push((1, output)),
+                }
+            }
+            (m, spans.len() as u32)
+        });
+        RetoolTerms { linear: r.linear, members: members.collect(), spans: spans.into() }
+    }
+
+    /// The members in the call's order, each with their `(days, output)`.
+    pub fn members(&self) -> impl ExactSizeIterator<Item = (&RetoolMember, &[(u32, f64)])> {
+        let mut start = 0;
+        self.members.iter().map(move |(m, end)| {
+            let spans = &self.spans[start..*end as usize];
+            start = *end as usize;
+            (m, spans)
+        })
     }
 }
 
@@ -1052,8 +1029,8 @@ pub struct Projected {
 
 impl Projected {
     /// A re-tooled company's terms for repricing; None for one that isn't.
-    pub fn retooling(&self) -> Option<&Retooling> {
-        self.retooled.then_some(&self.retooling)
+    pub fn retooling(&self) -> Option<RetoolTerms> {
+        self.retooled.then(|| RetoolTerms::of(&self.retooling))
     }
 }
 
@@ -1082,10 +1059,7 @@ struct Workspace {
     profit_terms: Vec<ProfitTerms>,
     /// The hours at which effects are worked out afresh.
     boundaries: Vec<f64>,
-    /// Per member, where their totals are kept: the last member with their id.
-    totals_slot: Vec<usize>,
-    /// By slot: the totals, and the trainings made so far.
-    slot_totals: Vec<MemberTotals>,
+    /// By member index: the trainings made so far.
     progress: Vec<f64>,
     /// The last projection's result.
     result: Projected,
@@ -1180,8 +1154,8 @@ impl Workspace {
             let e = view.employee(i);
             let fx = self.effects[r];
             let flags = e.flags;
-            // Sums run in the order the effects were once collected in: own
-            // effects, the first coworker Comic, then coworkers in roster order.
+            // The order of the sums: own effects, the first coworker Comic,
+            // then coworkers in roster order.
             let (mut comic, mut coworker_luck, mut trainers) = (None, 0.0, 0.0);
             // What the coworkers' Lucky Charm and Jinx give now against what
             // they gave when the game reported Luck.
@@ -1197,8 +1171,7 @@ impl Workspace {
                 if comic.is_none() && self.effects[o].comic != 0.0 {
                     comic = Some(self.effects[o].comic);
                 }
-                coworker_luck = coworker_luck + if x.flags & LUCKY_CHARM != 0 { 3.0 } else { 0.0 }
-                    - if x.flags & JINX != 0 { 2.0 } else { 0.0 };
+                coworker_luck += x.team_luck();
                 team_luck_since += x.team_luck() - x.reported_team_luck;
                 let trainer = x.flags & TRAINER != 0;
                 if trainer {
@@ -1284,7 +1257,7 @@ impl Workspace {
             let away = hour < e.away_hours;
             let (saved, rate) =
                 if away { (saved, 0.0) } else { (saved - e.missed_days * rate, rate) };
-            let specialization = (saved + day * rate).min(20.0);
+            let specialization = (saved + day * rate).min(CFG.specialization_max);
             let anchor = if flags & ANCHOR != 0 && mood < 30.0 { -50.0 } else { 0.0 };
             let mut events = 0.0;
             for event in &e.production_events {
@@ -1298,9 +1271,13 @@ impl Workspace {
             // (nor age: they leave only by moving, and then start working).
             // Someone away does no work for no pay, but still trains.
             let off = co.disabled || away;
-            let output = if off { 0.0 } else { production / 4.0 * (1.0 + bonus / 100.0).max(0.0) };
+            let output = if off {
+                0.0
+            } else {
+                production / CFG.output_divisor * (1.0 + bonus / 100.0).max(0.0)
+            };
             // Current pay already includes Greedy, Modest and past Climber raises.
-            let wage = if off { 0.0 } else { paid_wage_at(e, hour, fx.production) };
+            let wage = if off { 0.0 } else { wage_at(e, hour) };
             let engine = if off { 0.0 } else { fx.engine };
             if off {
                 toolboxes = 0.0;
@@ -1350,7 +1327,7 @@ impl Workspace {
     }
 }
 
-// --- The horizon: projectCompany ---
+// --- The horizon ---
 
 /// Hours at which an employee's trait conditions or wage change.
 fn trait_hours(e: &EmployeeRecord, moved: bool, end: f64, mut push: impl FnMut(f64)) {
@@ -1384,11 +1361,7 @@ fn trait_hours(e: &EmployeeRecord, moved: bool, end: f64, mut push: impl FnMut(f
 /// A training's expected value at this Luck, from its value at each
 /// rarity.
 fn training_mean(values: &[f64; 5], luck: f64, management: f64) -> f64 {
-    let mut n = 0.0;
-    for (v, p) in values.iter().zip(rarity_odds(luck, management)) {
-        n += v * p;
-    }
-    n
+    values.iter().zip(rarity_odds(luck, management)).map(|(v, p)| v * p).sum()
 }
 
 /// The days a projection over `end` hours reports: at least one, and a
@@ -1427,24 +1400,17 @@ impl Workspace {
             let member = &call.members[i];
             let moved = e.company != co.id;
             let boundaries = &mut self.boundaries;
-            if let Some(line) = member.line {
-                for x in &call.segments[line.indices()] {
-                    if x.from > 0.0 {
-                        add_hour(boundaries, x.from);
-                    }
-                    if x.to < end {
-                        add_hour(boundaries, x.to);
-                    }
-                }
-            }
             let mut within = |h: f64| {
                 if h > 0.0 && h < end {
                     add_hour(boundaries, h)
                 }
             };
-            if member.line.is_none()
-                && let Some(t) = member.tool
-            {
+            if let Some(line) = member.line {
+                for x in &call.segments[line.indices()] {
+                    within(x.from);
+                    within(x.to);
+                }
+            } else if let Some(t) = member.tool {
                 within(runs_out(t.hours, e.away_hours));
             }
             within(working_days(e) * 24.0);
@@ -1467,14 +1433,8 @@ impl Workspace {
             }
         }
         self.boundaries.sort_by(f64::total_cmp);
-        // Per member, by their place in the call (the last of a repeated id).
-        self.totals_slot.clear();
-        for i in 0..n {
-            let id = view.employee(i).id;
-            self.totals_slot.push((0..n).rev().find(|&j| view.employee(j).id == id).unwrap_or(i));
-        }
-        self.slot_totals.clear();
-        self.slot_totals.resize(n, MemberTotals::NONE);
+        self.result.members.clear();
+        self.result.members.resize(n, MemberTotals::NONE);
         self.progress.clear();
         self.progress.resize(n, 0.0);
         self.result.daily.clear();
@@ -1494,14 +1454,14 @@ impl Workspace {
         let (mut value, mut pp) = (0.0, 0.0);
         let quota = call.training_quota;
         let management = call.management;
-        for b in 0..self.boundaries.len().saturating_sub(1) {
+        for b in 0..self.boundaries.len() - 1 {
             let (hour_from, hour_to) = (self.boundaries[b], self.boundaries[b + 1]);
             self.instant(view, hour_from);
             let row_count = self.rows.len();
             if quota > 0.0 {
                 for r in 0..row_count {
                     let row = self.rows[r];
-                    let slot = self.totals_slot[row.member];
+                    let slot = row.member;
                     let e = view.employee(slot);
                     let days_left = working_days(e);
                     let (Some(potential_left), Some(values)) =
@@ -1534,7 +1494,7 @@ impl Workspace {
                         let day = (days - 1.0).min(at.floor()) as usize;
                         self.result.daily[day] += benefit;
                         self.result.credits.push((slot, day, benefit));
-                        let totals = &mut self.slot_totals[slot];
+                        let totals = &mut self.result.members[slot];
                         totals.value += benefit;
                         totals.training += benefit;
                     };
@@ -1566,18 +1526,18 @@ impl Workspace {
                 for r in 0..row_count {
                     let row = &self.rows[r];
                     let terms = &self.profit_terms[r];
-                    let slot = self.totals_slot[row.member];
+                    let slot = row.member;
                     let gain =
                         (if day == start { row.profit } else { profit_on(terms, day, co.margin) })
                             * (next - h);
                     pp += (if day == start {
                         row.output + row.engine_output
                     } else {
-                        production_points_on(terms, day)
+                        output_on(terms, day) + terms.engine
                     }) * (next - h);
                     if switched {
                         self.result.retooling.base_output[slot * day_count + d] +=
-                            terms.production / 4.0 * (next - h);
+                            terms.production / CFG.output_divisor * (next - h);
                         if 1.0
                             + (terms.base_bonus + terms.happiness - 50.0
                                 + terms.tool_bonus
@@ -1590,7 +1550,7 @@ impl Workspace {
                     }
                     value += gain;
                     self.result.daily[d] += gain;
-                    let totals = &mut self.slot_totals[slot];
+                    let totals = &mut self.result.members[slot];
                     totals.value += gain;
                     if row.happiness < totals.min_happiness {
                         totals.min_happiness = row.happiness;
@@ -1627,7 +1587,7 @@ impl Workspace {
                     }
                     value += share;
                     self.result.daily[day] += share;
-                    self.slot_totals[self.totals_slot[i]].value += share;
+                    self.result.members[i].value += share;
                 }
                 if counted < until {
                     gained.push((counted, until));
@@ -1644,8 +1604,6 @@ impl Workspace {
         let result = &mut self.result;
         result.value = value;
         result.production_points = pp;
-        result.members.clear();
-        result.members.extend(self.totals_slot.iter().map(|&s| self.slot_totals[s]));
         result.retooled = switched;
         if switched {
             let retooling = &mut result.retooling;
@@ -1693,8 +1651,7 @@ pub struct DirectProjector {
 }
 
 impl DirectProjector {
-    /// `management` and `toolbox_value` as `+s.management` and
-    /// `+s.toolboxValue`; `current_size` as `currentSize`; training is off.
+    /// Training is off.
     pub fn new(
         company: CompanyRecord,
         management: f64,
@@ -1778,6 +1735,10 @@ impl CallProjector {
         self.workspace.project(&view);
         &self.workspace.result
     }
+    /// What the last `run` gave.
+    pub fn result(&self) -> &Projected {
+        &self.workspace.result
+    }
     /// The game still applies coworker traits until a retiring employee
     /// leaves the roster, even when they have no more shifts to project.
     pub fn observed_rows(&mut self, snapshot: &[EmployeeRecord]) -> &[Row] {
@@ -1797,93 +1758,25 @@ impl CallProjector {
 }
 
 /// Own-trait Production that depends on the good: Specialist on its good,
-/// Craftsman and Laborer by item type (`goodProduction`).
-pub fn good_production_of(e: &EmployeeRecord, product: u32, item_type: u32) -> f64 {
-    /// The `x` the hourly rules are handed: only Production is kept. The
-    /// three rules run read only the good, its item type and the arg.
-    struct ProductionCollector<'a> {
-        situation: &'a Situation,
-        arg: Option<&'a str>,
-        production: f64,
-    }
-    impl HourlyEffects for ProductionCollector<'_> {
-        fn situation(&self) -> &Situation {
-            self.situation
-        }
-        fn held(&self) -> bool {
-            true
-        }
-        fn male_coworkers(&self) -> f64 {
-            unreachable!()
-        }
-        fn happiness_loss(&self) -> f64 {
-            unreachable!()
-        }
-        fn arg(&self) -> Option<&str> {
-            self.arg
-        }
-        fn age(&self) -> f64 {
-            unreachable!()
-        }
-        fn tenure_days(&self) -> f64 {
-            unreachable!()
-        }
-        fn employed_days(&self) -> f64 {
-            unreachable!()
-        }
-        fn production(&mut self, d: f64) -> f64 {
-            self.production += d;
-            0.0
-        }
-        fn output_percent(&mut self, _: f64) -> f64 {
-            0.0
-        }
-        fn happiness(&mut self, _: f64) -> f64 {
-            0.0
-        }
-        fn responsibility(&mut self, _: f64) -> f64 {
-            0.0
-        }
-        fn luck(&mut self, _: f64) -> f64 {
-            0.0
-        }
-        fn team_luck(&mut self, _: f64) -> f64 {
-            0.0
-        }
-        fn toolboxes(&mut self, _: f64) -> f64 {
-            0.0
-        }
-        fn wage(&mut self, _: f64) -> f64 {
-            0.0
-        }
-        fn raise(&mut self, _: f64) -> f64 {
-            0.0
-        }
-        fn team_happiness(&mut self, _: f64) -> f64 {
-            0.0
-        }
-        fn team_production(&mut self, _: f64) -> f64 {
-            0.0
-        }
-        fn engine(&mut self) -> f64 {
-            0.0
-        }
-        fn quick_study(&mut self) -> f64 {
-            0.0
-        }
-        fn stat(&mut self, _: StatArgument, _: f64) -> f64 {
-            0.0
-        }
-    }
+/// Craftsman and Laborer by item type.
+pub fn good_production_of(traits: &[TraitRecord], product: u32, item_type: u32) -> f64 {
     let situation = Situation {
         product: string(product),
         item_type: string(item_type),
         ..Situation::default()
     };
-    let mut x = ProductionCollector { situation: &situation, arg: None, production: 0.0 };
-    for t in &e.traits {
+    // The three rules read only the good, its item type and the arg.
+    let mut x = OrdinaryPass {
+        situation: &situation,
+        production: 0.0,
+        arg: None,
+        age: 0.0,
+        tenure_days: 0.0,
+        employed_days: 0.0,
+    };
+    for t in traits {
         if let Some(id @ (Specialist | Craftsman | Laborer)) = t.id {
-            x.arg = t.arg_text.as_deref();
+            x.arg = t.arg_text.clone();
             hourly(id, &mut x);
         }
     }
@@ -1905,6 +1798,31 @@ mod tests {
     }
 
     #[test]
+    fn retooling_terms_keep_every_day() {
+        let member = |saved| RetoolMember { saved, rate: 1.0, missed: 0.0 };
+        let days = [2.0, 2.0, 0.5, 0.0, -0.0, 7.0, 7.0, 7.0, 7.0, 7.0];
+        let r = Retooling {
+            linear: true,
+            members: vec![member(3.0), member(4.0)],
+            days: 5,
+            base_output: days.to_vec(),
+        };
+        let kept = RetoolTerms::of(&r);
+        let mut each = Vec::new();
+        for (m, spans) in kept.members() {
+            each.push((m.saved, spans.len()));
+            for (i, &(n, output)) in spans.iter().enumerate() {
+                assert!(n > 0 && (i == 0 || spans[i - 1].1.to_bits() != output.to_bits()));
+            }
+        }
+        assert_eq!(each, [(3.0, 4), (4.0, 1)], "the second starts a span of their own");
+        let all = kept.members().flat_map(|(_, spans)| spans);
+        let bits: Vec<u64> =
+            all.flat_map(|&(n, output)| vec![output.to_bits(); n as usize]).collect();
+        assert_eq!(bits, days.map(f64::to_bits));
+    }
+
+    #[test]
     fn part_days() {
         assert_eq!(day_count(0.0), 1);
         assert_eq!(day_count(168.0), 7);
@@ -1912,32 +1830,30 @@ mod tests {
         assert_eq!(day_count(168.5), 8);
     }
 
-    // Seats empty now: the capacity less the employees and a seat still
-    // held; none beside a Talks to Machines holder working alone.
-    #[test]
-    fn seats_empty_now() {
-        assert_eq!(empty_seats(3.0, 1, false, false), 2);
-        assert_eq!(empty_seats(3.0, 2, true, false), 0);
-        assert_eq!(empty_seats(3.0, 3, false, false), 0);
-        assert_eq!(empty_seats(3.0, 4, true, false), 0);
-        assert_eq!(empty_seats(3.0, 1, false, true), 0);
-        assert_eq!(empty_seats(f64::NAN, 1, false, false), 0);
+    /// A member with no tool, line or saved days.
+    fn alone(employee: &EmployeeRecord) -> HeldMember<'_> {
+        HeldMember { employee, saved: 0.0, tool: None, line: None, line_start: 0.0 }
     }
 
-    // Recruiting's rule: a seat opens when it is empty now or when its
-    // employee retires, and a Recruiter adds a candidate to each set that
-    // opens while they work.
+    // Seats empty now: the capacity less the employees; none beside a Talks
+    // to Machines holder working alone.
+    #[test]
+    fn seats_empty_now() {
+        assert_eq!(empty_seats(3.0, 1, false), 2);
+        assert_eq!(empty_seats(3.0, 3, false), 0);
+        assert_eq!(empty_seats(3.0, 4, false), 0);
+        assert_eq!(empty_seats(3.0, 1, true), 0);
+        assert_eq!(empty_seats(f64::NAN, 1, false), 0);
+    }
+
+    // A seat opens when it is empty now or when its employee retires.
     #[test]
     fn recruiting_over_the_seats_that_open() {
-        let openings = |days: &[f64]| {
-            seat_openings(4.0, days.iter().copied(), None, false).collect::<Vec<_>>()
-        };
+        let openings =
+            |days: &[f64]| seat_openings(4.0, days.iter().copied(), false).collect::<Vec<_>>();
         assert_eq!(openings(&[5.0, 8.0]), [0.0, 0.0, 5.0, 8.0]);
         assert_eq!(openings(&[5.0, 8.0, 9.0, 9.5]), [5.0, 8.0, 9.0, 9.5]);
-        // A seat still its holder's opens when they retire, not now.
-        let held = seat_openings(4.0, [5.0, 8.0].into_iter(), Some(3.0), false);
-        assert_eq!(held.collect::<Vec<_>>(), [0.0, 3.0, 5.0, 8.0]);
-        let alone = seat_openings(4.0, [5.0].into_iter(), None, true);
+        let alone = seat_openings(4.0, [5.0].into_iter(), true);
         assert_eq!(alone.collect::<Vec<_>>(), [5.0]);
     }
 
@@ -2037,16 +1953,7 @@ mod tests {
             e
         };
         let rate = |members: &[EmployeeRecord], size: f64| {
-            let held: Vec<HeldMember> = members
-                .iter()
-                .map(|employee| HeldMember {
-                    employee,
-                    saved: 0.0,
-                    tool: None,
-                    line: None,
-                    line_start: 0.0,
-                })
-                .collect();
+            let held: Vec<HeldMember> = members.iter().map(alone).collect();
             let mut projector = DirectProjector::new(company.clone(), 0.0, 0.0, size);
             projector.row(&held, 2).map(|row| row.trainings_per_day)
         };
@@ -2106,16 +2013,7 @@ mod tests {
                 capacity,
                 ..CompanyRecord::default()
             };
-            let held: Vec<HeldMember> = members
-                .iter()
-                .map(|employee| HeldMember {
-                    employee,
-                    saved: 0.0,
-                    tool: None,
-                    line: None,
-                    line_start: 0.0,
-                })
-                .collect();
+            let held: Vec<HeldMember> = members.iter().map(alone).collect();
             let size = members.len() as f64;
             let mut projector = DirectProjector::new(company, 0.0, 0.0, size);
             projector.call.seats_held = seats_held;
@@ -2176,16 +2074,7 @@ mod tests {
             e
         };
         let value = |members: &[EmployeeRecord]| {
-            let held: Vec<HeldMember> = members
-                .iter()
-                .map(|employee| HeldMember {
-                    employee,
-                    saved: 0.0,
-                    tool: None,
-                    line: None,
-                    line_start: 0.0,
-                })
-                .collect();
+            let held: Vec<HeldMember> = members.iter().map(alone).collect();
             DirectProjector::new(company.clone(), 0.0, 0.0, 2.0).value(9.0 * 24.0, &held)
         };
         let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} against {b}");
@@ -2208,25 +2097,16 @@ mod tests {
             vec![(10, 5.0, 4.0)],
         );
         let company = CompanyRecord { scouting: Some(Rc::new(table)), ..CompanyRecord::default() };
-        let value = |retire: f64| {
-            let mut e = person(10, true);
+        let value = |recruiter: bool, retire: f64| {
+            let mut e = person(10, recruiter);
             e.retire_in_days = Some(retire);
-            let held =
-                [HeldMember { employee: &e, saved: 0.0, tool: None, line: None, line_start: 0.0 }];
-            DirectProjector::new(company.clone(), 0.0, 0.0, 1.0).value(9.0 * 24.0, &held)
+            DirectProjector::new(company.clone(), 0.0, 0.0, 1.0).value(9.0 * 24.0, &[alone(&e)])
         };
         // Day 2: half the seat with the other Recruiter. Day 5, a Health
         // kick's: their own seat (4) isn't theirs and the other scouts the
         // seat worth 3, so it adds nothing.
-        let without = |retire: f64| {
-            let mut e = person(10, false);
-            e.retire_in_days = Some(retire);
-            let held =
-                [HeldMember { employee: &e, saved: 0.0, tool: None, line: None, line_start: 0.0 }];
-            DirectProjector::new(company.clone(), 0.0, 0.0, 1.0).value(9.0 * 24.0, &held)
-        };
-        near(value(5.0) - without(5.0), 3.5);
-        near(value(6.0) - without(6.0), 3.5);
+        near(value(true, 5.0) - value(false, 5.0), 3.5);
+        near(value(true, 6.0) - value(false, 6.0), 3.5);
     }
 
     #[test]

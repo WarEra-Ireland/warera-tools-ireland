@@ -56,7 +56,6 @@ const BarMarks = (() => {
   // Opens or closes the panel. Which side of the button it opens on is
   // chosen once, when it opens, so that its own changes never move it.
   function open(shown) {
-    if (!panel) return;
     panel.hidden = !shown;
     delete panel.dataset.side;
   }
@@ -100,10 +99,11 @@ const BarMarks = (() => {
   const triggerStyle = ';cursor:pointer;position:relative;flex:0 0 auto;height:16px;padding:0 4px;font-size:11px;line-height:1;pointer-events:auto;font-variant-numeric:tabular-nums';
   function createPlanner(root) {
     removePlanner();
+    const { colour, schemes } = GameLook;
     anchor = root;
     panel = document.createElement('div');
     panel.hidden = true;
-    panel.style.cssText = 'position:fixed;z-index:2147483646;width:min(270px,calc(100vw - 16px));box-sizing:border-box;padding:12px;background:#131c1e;color:#b5cbcf;border:1px solid #405f65;border-radius:7px;box-shadow:0 6px 20px #0009;font-size:13px;line-height:1.5';
+    panel.style.cssText = `position:fixed;z-index:2147483646;width:min(270px,calc(100vw - 16px));box-sizing:border-box;padding:12px;background:${colour.card};color:${colour.text};border:1px solid ${schemes.gray.edge};border-radius:7px;box-shadow:0 6px 20px #0009;font-size:13px;line-height:1.5`;
     const row = document.createElement('div');
     row.style.cssText = 'display:flex;align-items:center;gap:8px';
     const label = document.createElement('b');
@@ -119,7 +119,7 @@ const BarMarks = (() => {
     row.append(label, control('−', 'One hour less', () => change(-1)), duration,
       control('+', 'One hour more', () => change(1)));
     const advice = document.createElement('div'), note = document.createElement('div');
-    advice.style.cssText = 'color:#9fccaa;margin-top:8px;font-size:16px;font-weight:700';
+    advice.style.cssText = `color:${schemes.green.text};margin-top:8px;font-size:16px;font-weight:700`;
     const presets = document.createElement('div');
     presets.style.cssText = 'display:flex;gap:4px;margin:9px 0';
     for (const h of [0, 1, 2, 3, 4, 6]) {
@@ -133,7 +133,7 @@ const BarMarks = (() => {
     const input = document.createElement('input');
     input.type = 'time';
     input.setAttribute('aria-label', 'Local return time');
-    input.style.cssText = 'color-scheme:dark;min-width:0;flex:1;background:#203033;color:#b5cbcf;border:1px solid #405f65;border-radius:4px;height:30px';
+    input.style.cssText = `color-scheme:dark;min-width:0;flex:1;background:${schemes.gray.flat};color:${colour.text};border:1px solid ${schemes.gray.edge};border-radius:4px;height:30px`;
     const apply = control('Set', 'Use next occurrence of this time', () => {
       if (!input.value) return input.focus();
       saveTimer(BarRules.nextReturn(Date.now(), input.value));
@@ -178,7 +178,7 @@ const BarMarks = (() => {
     row.children[2].textContent = duration;
     advice.textContent = plan.hits + (plan.hits === 1 ? ' hit' : ' hits') + ' · Eat ' + plan.meals;
     const day = new Date(returnAt).toDateString() === new Date(now).toDateString() ? 'today' : 'tomorrow';
-    const end = new Date(returnAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const end = Figures.time(returnAt);
     note.textContent = BarRules.amount(plan.target) + ' HP after hits, before eating. ' +
       (returnAt ? plan.ticks + (plan.ticks === 1 ? ' refill' : ' refills') + ' before normal advice resumes ' + day + ' at ' + end + '.'
         : 'Choose hours or set the next local time.');

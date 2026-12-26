@@ -7,8 +7,8 @@
  *  (fighting-store.js).
  *
  *  The search is deterministic for a snapshot, seed and depth; this page
- *  owns the clock: about fifteen seconds for initial results, about two
- *  minutes more on "Search longer", and Stop keeps every completed round.
+ *  owns the clock: two seconds for initial results, half a minute more on
+ *  "Search longer", and Stop keeps every completed round.
  *  It runs one search per spare core in fighting-search-worker.js, each
  *  from its own seed, and merges them; or one here in slices where a worker can't
  *  start (a page opened from file://).
@@ -16,21 +16,21 @@
  *  Access: citizens of The Emerald Accord's member countries (the shared checkAlliance).
  */
 const FightingBuildTool = (() => {
-  const $username = document.getElementById('fb-username');
-  const $go       = document.getElementById('fb-go');
   const $hint     = document.getElementById('fb-hint');
   const $out      = document.getElementById('fb-out');
   const $replay   = document.getElementById('fb-replay');
-  // A stalled load can be replaced: handleSubmit drops a replaced one's results.
-  const steps     = makeSteps(document.getElementById('fb-steps'),
-    { onStall: () => { $go.disabled = false; }, retryHint: 'Press Load to start again.' });
-  const restoreSteps = makeSteps(document.getElementById('fb-restore-steps'), { retryHint: 'Load your player to start a new search.' });
+  const steps     = makeSteps(document.getElementById('fb-steps'), ['Finding user', 'Loading profile and game config',
+    'Loading companies, employees and managers', 'Pricing products, consumables and equipment', 'Planning your companies'],
+    { retryHint: 'Press Load to start again.' });
+  const restoreSteps = makeSteps(document.getElementById('fb-restore-steps'), ['Reading your saved search', 'Restoring each search', 'Combining the results'],
+    { retryHint: 'Load your player to start a new search.' });
   const setStatus = makeStatus(document.getElementById('fb-status'));
 
-  // Benchmarked: most of what searching longer finds comes in the first
-  // 15 s, and past about 2 min more, each extra minute gains little.
-  const INITIAL_MS = 15000;
-  const LONGER_MS = 120000;
+  // Benchmarked: one core tries about a million builds in the first 2 s, or
+  // 150,000 on a device six times slower, and past half a minute more,
+  // searching gains little.
+  const INITIAL_MS = 2000;
+  const LONGER_MS = 30000;
   const SLICE_MS = 80;          // work between yields to the page, without a worker
   // The workers load their scripts with this query. The deploy stamps it from
   // the worker's and its imports' contents; a local preview needs the cache off.
@@ -39,20 +39,13 @@ const FightingBuildTool = (() => {
   const SEED = 1;                // the first worker's; each next one's is one more
   const MAX_WORKERS = 4;         // more gained little, and hurt where cores are fewer than reported
   const GRACE_MS = 400;         // past the deadline, before the page stops waiting
+  const SILENT_MS = 30_000;     // without a word from any worker, before the page searches itself
   const MANUAL_KEY = 'fb-manual-builds';   // { [userId]: strategy }, one draft per player
 
-  const SKILL_LABEL = {
-    attack: 'Attack', precision: 'Precision', criticalChance: 'Critical chance', criticalDamages: 'Critical damage',
-    armor: 'Armor', dodge: 'Dodge', health: 'Health', hunger: 'Hunger', lootChance: 'Loot chance',
-    energy: 'Energy', stamina: 'Stamina', companies: 'Companies',
-    production: 'Production', management: 'Management',
-  };
   const SLOT_LABEL = { weapon: 'Weapon', helmet: 'Helmet', chest: 'Chest', gloves: 'Gloves', pants: 'Pants', boots: 'Boots' };
-  const BASIS_LABEL = { 'pre-buyer-tax': 'before buyer tax', untaxed: 'no market tax', 'tax-inclusive': 'tax-inclusive', 'seller-proceeds': 'seller proceeds', unknown: 'unknown basis' };
   const PHASE_LABEL = { unpilled: 'Unpilled', buff: 'Buff phase', debuff: 'Debuff companion' };
 
-  // market: the snapshot as loaded or refreshed; settings are layered on
-  // to make the snapshot a search runs against.
+  // market: the snapshot as loaded; settings are layered on to make the snapshot a search runs against.
   let market = null;
   let settings = {};
   let saved = FightingStore.load();
@@ -86,17 +79,53 @@ const FightingBuildTool = (() => {
     try { localStorage.setItem(MANUAL_KEY, JSON.stringify({ ...readManualStore(), [market.profile.userId]: imported ? undefined : manual })); } catch {}
   }
 
+  // At least three workers: on two cores, one alone falls behind the plans being made meanwhile.
+  const trainingsRead = source => EconomyPlans.trainingsRead(source, { workerFactory: EmployeeAssignments.plannerWorker, workers: Math.max(3, EmployeeAssignments.plannerWorkers()) });
+
+  /*
+   *  Today's trainings are counted only for a number of companies without a
+   *  plan, or beside a company the planner leaves alone, and reading them
+   *  first works them out, which takes seconds: so in workers, before any
+   *  build that counts them is valued here. readFor(source, strategies) does
+   *  that for builds about to be valued at `source`: null when they count
+   *  none, or all are in.
+   */
+  const companiesOf = (source, skills) => EconomyCore.companyLimit(FightingCore.effectiveSkills(source, skills || {}).companies?.value);
+  function readFor(source, strategies) {
+    if (!EconomySnapshot.waitingTrainings(source.trainings)?.totals.length) return null;
+    const counts = new Set(strategies.map(s => companiesOf(source, s.skills)));
+    return [...counts].some(n => EconomyCore.forCount(source, n) === source) ? trainingsRead(source) : null;
+  }
+  // The builds the page values besides a search's: the player's own and the saved ones.
+  const ownBuilds = source => [{ skills: source.profile.currentSkills }, readManualStore()[source.profile.userId], ...saved.map(e => e.strategy)].filter(Boolean);
+
+  // What a search under the current settings reads of a snapshot: without
+  // today's trainings when no number of companies it may come to counts them.
+  function searchedOf(snapshot) {
+    const lock = settings.skillLocks?.companies;
+    const { values } = market.config.skills.companies || {}, more = FightingCore.effectiveSkills(snapshot, {}).companies?.strategic || 0;
+    const counts = lock != null ? [EconomyCore.companyLimit(values[lock] + more)] : EconomyPlans.counts(market);
+    const without = counts.map(n => EconomyCore.forCount(snapshot, n));
+    return without.length && without.every(s => s !== snapshot) ? without[0] : snapshot;
+  }
+
   // A player's market, with their companies planned for as many as they may
-  // run today: a fresh load searches with the skills as they are.
-  async function loadMarket(player, { step, onPlanning = () => {} } = {}) {
-    const loaded = await FightingSnapshot.load(player, { step, tools: EmployeeTrainingTool.loadToolLog });
-    const count = FightingCore.companiesNow(loaded);
+  // run today: a fresh load searches with the skills as they are. `whole`, for
+  // this page itself: the market is asked for early, and today's trainings are
+  // worked out beside the plan when a build of the player's or a company the
+  // planner leaves alone will count them.
+  async function loadMarket(player, { step, whole = false, onPlanning = () => {} } = {}) {
+    const loaded = await FightingSnapshot.load(player, { step, tools: EmployeeTrainingTool.loadToolLog, early: whole });
+    const count = FightingCore.companiesNow(loaded), owned = loaded.production?.companies || [];
+    const counted = () => owned.some(c => c.notPlanned && !c.disabled) || ownBuilds(loaded).some(b => Math.min(owned.length, companiesOf(loaded, b.skills)) !== count);
+    if (whole && counted()) trainingsRead(loaded);
     if (!loaded.planning || !count) return loaded;
     const job = EconomyPlans.start(EconomyPlans.inBrowser(loaded.planning, loaded.profile.userId),
       { counts: [count], workerFactory: EmployeeAssignments.plannerWorker });
     onPlanning(job);
-    const plans = await job.done;
-    return plans ? EconomyPlans.withPlans(loaded, plans) : loaded;
+    const plans = await job.done, planned = plans ? EconomyPlans.withPlans(loaded, plans) : loaded;
+    if (EconomyCore.forCount(planned, count) === planned) await trainingsRead(planned);
+    return planned;
   }
 
   // The other numbers of companies, planned beside the first search: a build
@@ -129,14 +158,17 @@ const FightingBuildTool = (() => {
     return counts.every(c => have[c] || n != null && c !== n);
   }
 
-  // The run's snapshot, with the plans made since it began: your build and
-  // the saved ones may run another number of companies than its search does.
+  // The run's snapshot, with the plans made since it began and the trainings
+  // its search leaves out: your build and the saved ones may run another
+  // number of companies than the search does.
   let valuedCache = {};
   function valuedOn() {
-    const plans = market.production?.plans, own = run.snapshot.production?.plans;
-    if (!plans || !own || plans === own) return run.snapshot;
-    if (valuedCache.from !== run.snapshot || valuedCache.plans !== plans) {
-      valuedCache = { from: run.snapshot, plans, snapshot: EconomyPlans.withPlans(run.snapshot, plans) };
+    const from = run.snapshot, own = from.production?.plans, plans = own && market.production?.plans || own;
+    const { trainings } = from.profile.userId === market.profile.userId ? market : from;
+    if (plans === own && trainings === from.trainings) return from;
+    if (valuedCache.from !== from || valuedCache.plans !== plans || valuedCache.trainings !== trainings) {
+      const whole = Object.freeze({ ...from, trainings });
+      valuedCache = { from, plans, trainings, snapshot: plans === own ? whole : EconomyPlans.withPlans(whole, plans) };
     }
     return valuedCache.snapshot;
   }
@@ -149,12 +181,7 @@ const FightingBuildTool = (() => {
   }
 
   // --- Formatting ---
-  // A formatter per precision, made once: toLocaleString with options makes
-  // a new one on every call, tens of times slower over many figures.
-  const coinFormats = new Map();
-  const coinFormat = (dp) => coinFormats.get(dp)
-    || coinFormats.set(dp, new Intl.NumberFormat(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp })).get(dp);
-  const coins = (v, dp = 2) => v == null ? '—' : `${v < 0 ? '−' : ''}₿${coinFormat(dp).format(Math.abs(v))}`;
+  const coins = (v, dp = 2) => v == null ? '—' : `${v < 0 ? '−' : ''}₿${Figures.num(Math.abs(v), dp)}`;
   const signed = (v, dp = 2) => v == null ? '—' : `${v > 0 ? '+' : ''}${coins(v, dp)}`;
   const dmg = (v) => v == null ? '—' : fmtNum(Math.round(v));
   // Damage in millions, for a week's.
@@ -170,14 +197,13 @@ const FightingBuildTool = (() => {
   // tint carries the tier; the tile's tooltip and alt text name it.
   const STAT_SHORT = { attack: 'Attack', precision: 'Precision', criticalChance: 'Crit chance', criticalDamages: 'Crit damage',
                        armor: 'Armor', dodge: 'Dodge', lootChance: 'Loot' };
-  const RARITIES = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic'];
   const cap = (w) => w.charAt(0).toUpperCase() + w.slice(1);
   const gearName = (e) => e.slot === 'weapon' ? cap(e.code) : SLOT_LABEL[e.slot];
   const gearImage = (e) => `images/${e.slot === 'weapon' ? e.code : e.slot}.png`;
   // An empty slot's outline: the slot's picture, a gun for the weapon.
   const emptySlotImage = (slot) => `images/${slot === 'weapon' ? 'gun' : slot}.png`;
-  const statLine = (stats) => Object.entries(stats).map(([k, v]) => `+${v} ${STAT_SHORT[k] || SKILL_LABEL[k] || k}`).join(', ');
-  const rarityOf = (e) => RARITIES.includes(e.rarity) ? e.rarity : null;
+  const statLine = (stats) => Object.entries(stats).map(([k, v]) => `+${Figures.num(v)} ${STAT_SHORT[k] || SKILL_LABEL[k] || k}`).join(', ');
+  const rarityOf = (e) => RARITY_TIERS.includes(e.rarity) ? e.rarity : null;
   // The item named with its rarity, as its tooltip and screen readers give it.
   const gearLabel = (e) => {
     const rarity = rarityOf(e);
@@ -190,7 +216,7 @@ const FightingBuildTool = (() => {
   };
   const gearTile = (e) => slotTile(e, gearLabel(e));
   const statSpans = (stats) => `<span class="fb-gear-stats">${Object.entries(stats).map(([k, v]) =>
-    `<span><b>+${v}</b> ${escapeHtml(STAT_SHORT[k] || SKILL_LABEL[k] || k)}</span>`).join('')}</span>`;
+    `<span><b>+${Figures.num(v)}</b> ${escapeHtml(STAT_SHORT[k] || SKILL_LABEL[k] || k)}</span>`).join('')}</span>`;
   // A tile with the item's name beside it and `lines` under the name. The
   // rarity is written out only where the tile's colour can't carry it: when
   // it's unknown, or with `rarityShown` where it tells otherwise alike items
@@ -204,7 +230,7 @@ const FightingBuildTool = (() => {
 
   // Consumables and loot drawn like gear: the game's picture on its rarity colour.
   const itemTile = (code) => {
-    const r = market.config.rarities?.[code] ?? market.config.items[code]?.rarity, rarity = RARITIES.includes(r) ? r : null;
+    const r = market.config.rarities?.[code] ?? market.config.items[code]?.rarity, rarity = RARITY_TIERS.includes(r) ? r : null;
     return `<span class="fb-slot fb-slot-sm ${rarity ? `fb-rar-${rarity}` : ''}" title="${escapeHtml(itemName(code))}">
       <img src="images/${encodeURIComponent(code)}.png" alt="" loading="lazy" onerror="this.remove()"></span>`;
   };
@@ -240,10 +266,14 @@ const FightingBuildTool = (() => {
     energy: 'M11 15H6L13 1V9H18L11 23V15Z',
     production: 'M14.79,10.62L3.5,21.9L2.1,20.5L13.38,9.21L14.79,10.62M19.27,7.73L19.86,7.14L19.07,6.35L19.71,5.71L18.29,4.29L17.65,4.93L16.86,4.14L16.27,4.73C14.53,3.31 12.57,2.17 10.47,1.37L9.64,3.16C11.39,4.08 13,5.19 14.5,6.5L14,7L17,10L17.5,9.5C18.81,11 19.92,12.61 20.84,14.36L22.63,13.53C21.83,11.43 20.69,9.47 19.27,7.73Z',
     management: 'M12 3C14.21 3 16 4.79 16 7S14.21 11 12 11 8 9.21 8 7 9.79 3 12 3M16 13.54C16 14.6 15.72 17.07 13.81 19.83L13 15L13.94 13.12C13.32 13.05 12.67 13 12 13S10.68 13.05 10.06 13.12L11 15L10.19 19.83C8.28 17.07 8 14.6 8 13.54C5.61 14.24 4 15.5 4 17V21H20V17C20 15.5 18.4 14.24 16 13.54Z',
-    stamina: 'M16.5,5.5A2,2 0 0,0 18.5,3.5A2,2 0 0,0 16.5,1.5A2,2 0 0,0 14.5,3.5A2,2 0 0,0 16.5,5.5M12.9,19.4L13.9,15L16,17V23H18V15.5L15.9,13.5L16.5,10.5C17.89,12.09 19.89,13 22,13V11C20.24,11.03 18.6,10.11 17.7,8.6L16.7,7C16.34,6.4 15.7,6 15,6C14.7,6 14.5,6.1 14.2,6.1L9,8.3V13H11V9.6L12.8,8.9L11.2,17L6.3,16L5.9,18L12.9,19.4M4,9A1,1 0 0,1 3,8A1,1 0 0,1 4,7H7V9H4M5,5A1,1 0 0,1 4,4A1,1 0 0,1 5,3H10V5H5M3,13A1,1 0 0,1 2,12A1,1 0 0,1 3,11H7V13H3Z',
     companies: 'M4,18V20H8V18H4M4,14V16H14V14H4M10,18V20H14V18H10M16,14V16H20V14H16M16,18V20H20V18H16M2,22V8L7,12V8L12,12V8L17,12L18,2H21L22,12V22H2Z',
   };
   const skillIcon = (name) => SKILL_ICON[name] ? `<span class="fb-sk-badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${SKILL_ICON[name]}"/></svg></span>` : '';
+  // Every skill under its group's heading, drawn by row(name); a group whose rows are all empty is left out.
+  const skillGroupsHtml = (row) => `<div class="fb-skill-groups">${SKILL_GROUPS.map(([title, names]) => {
+    const rows = names.map(row).join('');
+    return rows ? `<section class="fb-skill-group"><h4>${title}</h4>${rows}</section>` : '';
+  }).join('')}</div>`;
   function skillsHtml(snapshot, result) {
     const row = (name) => {
       const s = result.effectiveSkills[name];
@@ -265,15 +295,14 @@ const FightingBuildTool = (() => {
             s.strategic ? ` <span class="fb-tag" title="From your alliance's strategic resources">+${fmt(s.strategic, 0)} strategic</span>` : ''}</span>${change}</div>
         <div class="fb-segs" role="img" aria-label="${SKILL_LABEL[name]} level ${s.level} of ${max}">${segments}</div></div>`;
     };
-    return `<div class="fb-skill-groups">${SKILL_GROUPS.map(([title, names]) => `
-      <section class="fb-skill-group"><h4>${title}</h4>${names.map(row).join('')}</section>`).join('')}</div>`;
+    return skillGroupsHtml(row);
   }
 
-  const when = (iso) => iso ? new Date(iso).toLocaleString() : '—';
+  const when = (iso) => iso ? Figures.moment(iso) : '—';
   // Gear priced by hand in Your build: rolls nobody has sold recently. A
   // search result's summary lists no prices, and never has hand prices.
   const estimatedGear = result => result.prices?.some(p => p.source === 'nearest');
-  const handPriced = (result) => (result.prices || []).filter(p => p.role === 'equipment' && p.source === 'manual' && p.value != null).length;
+  const handPriced = (result) => (result.prices || []).filter(p => p.source === 'manual' && p.value != null).length;
   const handTag = (n) => n ? `<span class="fb-tag fb-tag-own" title="Gear with no recent sales, priced at what you entered">${
     n} hand-entered price${n === 1 ? '' : 's'}</span>` : '';
   const flags = (c) => [
@@ -349,7 +378,9 @@ const FightingBuildTool = (() => {
 
   // --- Layout ---
   function renderShell() {
-    $out.innerHTML = `
+    const leftOut = leftOutText(market);
+    $out.innerHTML = `${leftOut ? `
+      <div class="status">${escapeHtml(leftOut)} Refresh data to try again.</div>` : ''}
       <div id="fb-setup" class="fb-setup"></div>
       <div class="fb-pin"><div id="fb-pinned" class="fb-pinned" inert></div></div>
       <div id="fb-search" class="fb-search"></div>
@@ -373,11 +404,15 @@ const FightingBuildTool = (() => {
     chartObserver.disconnect();
     chartObserver.observe(document.getElementById('fb-charts'));
     renderSetup();
+    debuffLive = null;   // the last player's
     loadDebuff();
     renderPanels();
     renderManual();
     renderSaved();
   }
+
+  // The companies that didn't load, which every build's income leaves out.
+  const leftOutText = (snapshot) => EmployeeSummaryCard.leftOutText(EconomyCore.prepare(snapshot)?.unread || []);
 
   const st = () => run?.snapshot.settings || FightingSnapshot.withSettings(market, settings).settings;
 
@@ -394,7 +429,6 @@ const FightingBuildTool = (() => {
   // What the picked type gets, under the battle bonus field.
   function renderBonusHint() {
     const el = document.getElementById('fb-bonus-hint');
-    if (!el || !market) return;
     const snapshot = FightingSnapshot.withSettings(market, settings);
     const cap = FightingCore.battleBonusCap(snapshot);
     const used = FightingCore.battleBonusOf(snapshot);
@@ -517,7 +551,7 @@ const FightingBuildTool = (() => {
   function renderSetupSummary() {
     const s = st();
     renderBonusHint();
-    const locks = Object.entries(s.skillLocks || {}).filter(([, l]) => l != null)
+    const locks = Object.entries(s.skillLocks).filter(([, l]) => l != null).sort(([a], [b]) => skillRank(a) - skillRank(b))
       .map(([k, l]) => `${SKILL_LABEL[k] || k} ${l}${k === 'companies' ? ` (${companyCount(l)} companies)` : ''}`);
     const incomeOff = Object.entries(s.incomeToggles).filter(([, on]) => !on).map(([k]) => k.replace(/[A-Z]/g, c => ` ${c.toLowerCase()}`));
     const incomeHtml = `<span>income off</span> ${escapeHtml(incomeOff.join(', '))}`;
@@ -532,9 +566,7 @@ const FightingBuildTool = (() => {
         : goChip('<span>no equipment budget</span>', 'locks'),
       !incomeOff.length ? '' : ledgerShown ? goChip(incomeHtml, 'ledger', { on: true }) : pinChip(incomeHtml),
     ].join('');
-    const activeEl = document.getElementById('fb-active');
-    if (!activeEl) return;
-    activeEl.innerHTML = active;
+    document.getElementById('fb-active').innerHTML = active;
     const [pills, pillsTitle] = {
       both: [`${PILL_ICON}<span>both</span>`, 'Comparing pilled and unpilled builds'],
       unpilled: [`<span>no</span> ${PILL_ICON}`, 'Unpilled builds only'],
@@ -545,10 +577,10 @@ const FightingBuildTool = (() => {
     const unitType = FightingCore.unitTypeOf(planned);
     const unit = FightingCore.UNIT_TYPES[unitType].label + (s.underContract ? ' under contract' : '');
     const rank = s.rankDamagePct ?? market.profile.rankDamagePct;
-    const bonus = +(FightingCore.battleBonusOf(planned) * 100).toFixed(1);
+    const bonus = Figures.num(FightingCore.battleBonusOf(planned) * 100, 0, 1);
     document.getElementById('fb-battle-summary').innerHTML = `
-      ${unit}${unitType === market.profile.unitType ? ' (yours)' : ''} · <b>+${bonus}% battle</b> · +${rank}% rank<br>
-      ${coins(s.bountyPer1000, s.bountyPer1000 ? 3 : 0)} / 1k damage · ${s.muHelpHealthPerDay} HP / day from MU`;
+      ${unit}${unitType === market.profile.unitType ? ' (yours)' : ''} · <b>+${bonus}% battle</b> · +${Figures.num(rank)}% rank<br>
+      ${coins(s.bountyPer1000, s.bountyPer1000 ? 3 : 0)} / 1k damage · ${Figures.num(s.muHelpHealthPerDay)} HP / day from MU`;
     const unpilled = s.pillMode === 'unpilled';
     document.getElementById('fb-same-gear').disabled = unpilled;
     document.getElementById('fb-money-summary').innerHTML = `
@@ -557,7 +589,7 @@ const FightingBuildTool = (() => {
       · ${s.includeStale ? 'Stale prices included' : 'Fresh prices only'}`;
     const battle = [`<span>Battle</span>&nbsp;rank&nbsp;${fmt(s.rankDamagePct ?? market.profile.rankDamagePct, 1)}%`,
       `bonus&nbsp;${fmt(FightingCore.battleBonusOf(planned) * 100, 0)}%${unitType === 'paramilitary' ? ''
-        : `&nbsp;(${FightingCore.UNIT_TYPES[unitType].label.replace(' ', '&nbsp;')})`}`, `bounty&nbsp;${coins(s.bountyPer1000, 3)}/1k`, `MU&nbsp;${s.muHelpHealthPerDay}`].join('&nbsp;· ');
+        : `&nbsp;(${FightingCore.UNIT_TYPES[unitType].label.replace(' ', '&nbsp;')})`}`, `bounty&nbsp;${coins(s.bountyPer1000, 3)}/1k`, `MU&nbsp;${Figures.num(s.muHelpHealthPerDay)}`].join('&nbsp;· ');
     document.getElementById('fb-pinned').innerHTML = `
       ${goChip(battle, 'battle')}
       <div class="fb-pin-strip">
@@ -569,29 +601,44 @@ const FightingBuildTool = (() => {
 
   // --- Search driver ---
   function drive(ms) {
-    if (run.initializing) return;
-    run.running = true; run.stop = false;
-    run.driveStarted = performance.now(); run.driveMs = ms;
+    run.running = true; run.stop = false; run.error = null;
+    run.driveMs = ms;
     renderSearch();
     const live = run.searches.filter(x => x.worker);
     if (!live.length) return driveHere(ms);
-    // The deadline is absolute, so worker start-up counts against it, and
-    // the page stops waiting for a worker still busy shortly after it.
-    const r = run, until = Date.now() + ms;
+    // Each worker counts the time from its own start.
+    const r = run;
     for (const x of live) {
       x.running = true;
-      x.worker.postMessage(x.sent ? { until, depth: x.target }
-        : { until, depth: x.target, snapshot: r.snapshot, seed: x.seed, checkpoint: x.checkpoint, runId: r.id });
+      x.worker.postMessage(x.sent ? { ms, depth: x.target }
+        : { ms, depth: x.target, snapshot: r.snapshot, seed: x.seed, runId: r.id });
       x.sent = true;
     }
     clearTimeout(r.overrun);
-    if (!Number.isFinite(ms)) return;   // a replay ends at its rounds, not a deadline
+    r.overrun = null;
+    // None that starts, and none that fails either: the search goes on here.
+    clearTimeout(r.silence);
+    r.silence = setTimeout(() => {
+      if (run !== r || !r.running) return;
+      for (const x of r.searches) { x.worker?.terminate(); x.worker = null; x.running = false; }
+      dropMerger(r);
+      driveHere(r.driveMs);
+    }, SILENT_MS);
+  }
+
+  // Once one worker has started, the page stops waiting for any still busy
+  // shortly after its time is up. A replay ends at its rounds, not a time.
+  function watchTime(r) {
+    clearTimeout(r.silence);
+    if (!r.overrun && r.running && Number.isFinite(r.driveMs)) endAfter(r, r.driveMs + GRACE_MS);
+  }
+  function endAfter(r, ms) {
     r.overrun = setTimeout(() => {
       if (run !== r || !r.running) return;
       stopWorkers(r);
       for (const x of r.searches) x.running = false;
       finish(r);
-    }, ms + GRACE_MS);
+    }, ms);
   }
 
   // One worker per core the page can spare, each searching from its own seed
@@ -605,7 +652,7 @@ const FightingBuildTool = (() => {
       let worker = null;
       try { worker = new Worker(WORKER_URL); } catch {}
       const x = { seed: seeds[i] ?? SEED + i, worker, result: null, meta: null, seq: 0,
-        checkpoint: null, running: false, sent: false, savedAt: null };
+        checkpoint: null, running: false, sent: false };
       searches.push(x);
       if (!worker) {
         if (!seeds.length && i === 0) break;
@@ -613,14 +660,21 @@ const FightingBuildTool = (() => {
       }
       worker.onmessage = ({ data }) => {
         if (data.restoreError) return x.restoring?.reject(new Error(data.restoreError));
+        if (data.error) {
+          worker.terminate();
+          x.worker = null; x.running = false;
+          if (run !== r) return;
+          r.error = data.error;
+          return progress(r);
+        }
         // Kept even before a restored run is the page's: a repost after the
         // merge worker fails can arrive while the others still restore.
-        x.seq = data.seq; x.meta = data.meta; x.savedAt = data.savedAt;
+        x.seq = data.seq; x.meta = data.meta;
         if (data.result) x.result = data.result;
         if (data.restored) return x.restoring?.resolve();
         if (run !== r) return;
         x.running = data.running;
-        x.checkpoint = null;
+        watchTime(r);
         x.saveError = data.saveError;
         if (!r.running && !data.running) show(r).then(() => { if (run === r) renderResults(); });
         else progress(r);
@@ -659,12 +713,16 @@ const FightingBuildTool = (() => {
     // Without it the workers send their results here again, and the page merges.
     merger.onerror = (e) => {
       e.preventDefault();
-      merger.terminate();
-      r.merger = null;
-      for (const resolve of r.merges.values()) resolve(undefined);
-      r.merges.clear();
+      dropMerger(r);
       for (const x of r.searches) x.worker?.postMessage({ direct: true });
     };
+  }
+
+  function dropMerger(r) {
+    r.merger?.terminate();
+    r.merger = null;
+    for (const resolve of r.merges?.values() || []) resolve(undefined);
+    r.merges?.clear();
   }
 
   // The merge worker's merge of every result up to those the page has seen;
@@ -711,7 +769,8 @@ const FightingBuildTool = (() => {
   // Merges are numbered so a slower earlier one never replaces a later one.
   async function show(r) {
     const mine = r.shown = (r.shown || 0) + 1;
-    let result = r.merger ? await mergeRemote(r) : undefined;
+    // Nothing found yet is nothing to merge, and the merge worker may not have started either.
+    let result = r.merger && r.searches.some(x => x.seq) ? await mergeRemote(r) : undefined;
     if (result === undefined) {
       const results = r.searches.map(x => x.result).filter(Boolean);
       result = results.length ? FightingSearch.merge(r.snapshot, results) : null;
@@ -735,8 +794,8 @@ const FightingBuildTool = (() => {
 
   async function finish(r) {
     clearTimeout(r.overrun);
+    clearTimeout(r.silence);
     r.running = false;
-    r.searchedMs = (r.searchedMs || 0) + (performance.now() - r.driveStarted);
     await show(r);
     if (run !== r) return;
     renderResults();
@@ -758,11 +817,17 @@ const FightingBuildTool = (() => {
       if (!open.length) break;
       const x = open[index++ % open.length];
       const t = performance.now(), at = x.checkpoint?.depth || 0;
-      x.result = FightingSearch.search(r.snapshot, { seed: x.seed,
-        depth: at + Math.min(rounds, (x.target ?? Infinity) - at), checkpoint: x.checkpoint });
+      try {
+        x.result = FightingSearch.search(r.snapshot, { seed: x.seed,
+          depth: at + Math.min(rounds, (x.target ?? Infinity) - at), checkpoint: x.checkpoint });
+      } catch (error) {
+        console.error('[fighting search]', error);
+        r.error = error.message || String(error);
+        break;
+      }
       x.checkpoint = x.result.checkpoint;
       x.seq += 1; x.local = true;
-      x.meta = { metadata: x.result.metadata, infeasible: x.result.infeasible, count: x.result.frontier.length };
+      x.meta = { metadata: x.result.metadata };
       const took = performance.now() - t;
       rounds = Math.max(1, Math.min(40, Math.round(rounds * SLICE_MS / Math.max(1, took))));
       if (Date.now() - lastSave >= 5000) { lastSave = Date.now(); saveHere(r); }
@@ -780,8 +845,7 @@ const FightingBuildTool = (() => {
     if (!r.id) return;
     await Promise.all(r.searches.filter(x => x.checkpoint).map(async x => {
       try {
-        x.savedAt = await FightingProgress.save(r.id, x.checkpoint);
-        x.saveError = !x.savedAt;
+        x.saveError = !await FightingProgress.save(r.id, x.checkpoint);
       } catch { x.saveError = true; }
     }));
     if (run === r) renderProgress();
@@ -791,6 +855,7 @@ const FightingBuildTool = (() => {
     token++;
     clearTimeout(progressTimer); progressTimer = 0;
     clearTimeout(run?.overrun);
+    clearTimeout(run?.silence);
     clearTimeout(dataAgeTimer);
     for (const x of run?.searches || []) x.worker?.terminate();
     run?.merger?.terminate();
@@ -799,12 +864,12 @@ const FightingBuildTool = (() => {
   // Search ids come from crypto.randomUUID, which needs a secure page.
   const insecure = () => insecurePageMessage('The build search');
   async function startSearch(sharedPreview = null) {
-    if (!market) return;
     if (insecure()) { setStatus(insecure(), true); return; }
     endRun();
-    const r = run = { id: replay ? null : crypto.randomUUID(), snapshot: currentSnapshot(), result: null, preview: sharedPreview,
+    const r = run = { id: replay ? null : crypto.randomUUID(), snapshot: searchedOf(currentSnapshot()), result: null, preview: sharedPreview,
       running: false, stop: false, initializing: true };
     r.searches = [];
+    const started = token;
     renderSetupSummary();
     renderManualSummary();
     renderCompare();
@@ -816,13 +881,18 @@ const FightingBuildTool = (() => {
       await companyPlans.job.done;
       if (run !== r) return;
       r.planning = false;
-      r.snapshot = currentSnapshot();
+      r.snapshot = searchedOf(currentSnapshot());
     }
     // Plans for some counts and not for others wouldn't compare.
-    if (!plansCover()) r.snapshot = EconomyPlans.withPlans(r.snapshot, null);
+    const searched = plansCover() ? r.snapshot : EconomyPlans.withPlans(currentSnapshot(), null);
+    await trainingsRead(searched);
+    if (run !== r || token !== started) return;   // another search, or another player's load
+    r.snapshot = searched;
     if (r.id) try {
-      await FightingProgress.begin({ id: r.id, snapshot: r.snapshot, market, settings,
-        modelVersion: FightingCore.MODEL_VERSION });
+      // Trainings not read yet are kept as what they are worked out from.
+      const unread = EconomySnapshot.waitingTrainings(market.trainings);
+      await FightingProgress.begin({ id: r.id, snapshot: r.snapshot, settings, modelVersion: FightingCore.MODEL_VERSION,
+        ...(unread?.totals.length ? { market: { ...market, trainings: {} }, trainings: unread.kept() } : { market }) });
     } catch { r.saveError = true; }
     if (run !== r) return;
     r.initializing = false;
@@ -839,18 +909,15 @@ const FightingBuildTool = (() => {
     const el = document.getElementById('fb-age');
     if (!el || !market) return;
     const now = Date.now();
-    // The profile is fetched first, so it dates the whole load; a price
-    // refresh since then makes only the prices newer. New searches reuse it.
+    // The profile is fetched first, so it dates the whole load. New searches reuse it.
     const age = Math.max(0, now - Date.parse(market.fetchedAt?.profile ?? market.asOf));
-    const prices = Math.max(0, now - Date.parse(market.asOf));
     const known = Number.isFinite(age);
-    const fmt = (ms) => ms < 60_000 ? 'under a minute' : formatDuration(ms);
     el.dataset.age = known ? ['fresh', 'old', 'stale'][AGE_BANDS.filter(b => age >= b).length] : 'stale';
     const freshness = { fresh: 'Fresh', old: 'Aging', stale: 'Stale' }[el.dataset.age];
     el.querySelector('span').textContent = known
-      ? `${freshness} · ${age < 60_000 ? '<1m' : formatDuration(age).split(' ')[0]} old` : 'Age unknown';
+      ? `${freshness} · ${shortDuration(age)} old` : 'Age unknown';
     el.title = known
-      ? `Loaded ${fmt(age)} ago${prices < age - 60_000 ? `, prices refreshed ${fmt(prices)} ago` : ''}. Click to refresh profile, companies, employees and market data, and restart the search.`
+      ? `Loaded ${age < 60_000 ? 'under a minute' : formatDuration(age)} ago. Click to refresh profile, companies, employees and market data, and restart the search.`
       : 'Loaded at an unknown time. Click to refresh profile, companies, employees and market data, and restart the search.';
     el.setAttribute('aria-label', `Refresh data. ${known ? freshness + '. ' : ''}${el.title}`);
     // Tick as the age crosses each minute, so the label never lags.
@@ -861,7 +928,7 @@ const FightingBuildTool = (() => {
     const el = document.getElementById('fb-progress-note');
     if (!el) return;
     // Saving is silent; only a failure is worth a line.
-    const text = run.id && (run.saveError || (run.searches || []).some(x => x.saveError))
+    const text = run.id && (run.saveError || run.searches.some(x => x.saveError))
       ? 'Search progress could not be saved in this browser. You can keep searching; reloading may lose progress. Another tab starting a search also replaces the saved search.'
       : '';
     if (el.textContent !== text) el.textContent = text;
@@ -878,10 +945,9 @@ const FightingBuildTool = (() => {
     const saved = stored.run;
     const who = saved.snapshot?.profile?.username;
     if (username && who?.toLowerCase() !== username.toLowerCase()) return false;
-    // Older searches didn't record which phase the equipment came from.
-    if (username && saved.market?.profile?.pillEffect === undefined) return false;
     const r = { id: saved.id, snapshot: saved.snapshot, result: null, running: false,
       stop: false };
+    let source = null;
     restoreSteps.reset();
     restoreSteps.setStep(1, 'done', { sub: who ? `For ${who}` : '' });
     let restored = 0;
@@ -889,11 +955,12 @@ const FightingBuildTool = (() => {
     restoreSteps.setStep(2, 'active', { count: count() });
     try {
       if (saved.version !== 2 || saved.modelVersion !== FightingCore.MODEL_VERSION || !saved.market || !saved.settings) throw new Error('Saved with an older version of this tool');
+      source = saved.trainings ? Object.freeze({ ...saved.market, trainings: EconomySnapshot.keptTrainings(saved.trainings) }) : saved.market;
       r.searches = startWorkers(r, stored.seeds);
-      await Promise.all(r.searches.map(x => restoreOne(r, x).then(() => {
+      await Promise.all([readFor(source, ownBuilds(source)), ...r.searches.map(x => restoreOne(r, x).then(() => {
         restored += 1;
         if (mine === loadToken) restoreSteps.setStep(2, 'active', { count: count() });
-      })));
+      }))]);
     } catch (e) {
       for (const x of r.searches || []) x.worker?.terminate();
       r.merger?.terminate();
@@ -911,9 +978,9 @@ const FightingBuildTool = (() => {
     const looked = r.searches.reduce((t, x) => t + (x.meta?.metadata.evaluated || 0), 0);
     restoreSteps.setStep(2, 'done', { sub: `${fmtNum(looked)} builds looked at`, count: count() });
     restoreSteps.setStep(3, 'active');
-    market = saved.market; settings = saved.settings;
+    market = source; settings = saved.settings;
     planCompanies();
-    $username.value = saved.snapshot.profile.username;
+    asked = saved.snapshot.profile.username;
     loadManual(currentSnapshot());
     run = r;
     selectedId = null;
@@ -940,14 +1007,14 @@ const FightingBuildTool = (() => {
     const stored = await FightingProgress.loadCheckpoint(x.seed);
     if (!stored) throw new Error('No saved checkpoint.');
     x.result = FightingSearch.fromCheckpoint(r.snapshot, stored.checkpoint);
-    x.checkpoint = stored.checkpoint; x.savedAt = stored.savedAt;
+    x.checkpoint = stored.checkpoint;
     x.seq = 1; x.local = true;
-    x.meta = { metadata: x.result.metadata, infeasible: x.result.infeasible, count: x.result.frontier.length };
+    x.meta = { metadata: x.result.metadata };
   }
 
   // Builds evaluated so far: the workers' latest counts while they run.
   function evaluatedSoFar() {
-    const live = (run.searches || []).map(x => x.meta?.metadata).filter(Boolean);
+    const live = run.searches.map(x => x.meta?.metadata).filter(Boolean);
     if (!run.running || !live.length) return run.result?.metadata || null;
     return { evaluated: live.reduce((t, m) => t + m.evaluated, 0), depth: live.reduce((t, m) => t + m.depth, 0) };
   }
@@ -959,7 +1026,7 @@ const FightingBuildTool = (() => {
     if (!el) return;
     const m = evaluatedSoFar(), done = run.result?.metadata;
     const label = run.planning && companyPlans ? `Planning your companies: ${companyPlans.made} of ${companyPlans.total}…`
-      : run.initializing ? 'Preparing search…' : run.running ? run.replay ? 'Replaying…' : 'Searching…' : run.stop ? 'Search stopped' : 'Search finished';
+      : run.initializing ? 'Preparing search…' : run.running ? run.replay ? 'Replaying…' : 'Searching…' : run.error ? 'Search failed' : run.stop ? 'Search stopped' : 'Search finished';
     const count = m ? `${fmtNum(m.evaluated)} builds · Depth ${m.depth}` : '';
     renderDetails(done);
     if (run.replay) renderReplay();
@@ -975,7 +1042,7 @@ const FightingBuildTool = (() => {
     el.fbRun = run; el.fbRunning = run.running; el.fbInitializing = run.initializing;
     el.innerHTML = `
       <div class="fb-search-bar fb-has-help">${helpHtml('The search', `Each search starts from its own seed on up to four spare cores and
-        keeps the best builds found, in about 15 seconds. Search longer runs about two minutes more; Stop keeps every completed
+        keeps the best builds found, in about 2 seconds. Search longer runs about 30 seconds more; Stop keeps every completed
         round. Refresh data reloads your profile, companies, employees and prices and starts
         a new search. Data turns amber after 15 minutes and red after an hour.`)}
         <div class="fb-search-heading">
@@ -990,13 +1057,14 @@ const FightingBuildTool = (() => {
             Refresh data<span></span>
           </button>
           ${run.running ? '<button id="fb-stop">Stop</button>'
-            : run.replay ? '' : `<button id="fb-longer" ${run.initializing ? 'disabled' : ''}>Search longer · ~2 min</button>`}
+            : run.replay ? '' : `<button id="fb-longer" ${run.initializing ? 'disabled' : ''}>Search longer · ~30 s</button>`}
         </div>
         ${run.running && Number.isFinite(run.driveMs)
           ? `<div class="fb-search-time" aria-hidden="true" style="--duration:${run.driveMs}ms"></div>` : ''}
       </div>
       ${run.running ? `<p class="fb-note">${run.result ? 'The builds below are from before this search; they update when it finishes.'
-        : run.replay ? 'The builds appear when the replay finishes.' : 'The builds appear when the search finishes, in about 15 seconds.'}</p>` : ''}`;
+        : run.replay ? 'The builds appear when the replay finishes.' : 'The builds appear when the search finishes, in about 2 seconds.'}</p>`
+        : run.error ? `<div class="status error">The search ended on an error: ${escapeHtml(run.error)}</div>` : ''}`;
     // The age keeps itself current from here, on its own timer.
     renderDataAge();
     renderProgress();
@@ -1038,10 +1106,13 @@ const FightingBuildTool = (() => {
 `;
   }
 
-  function downloadInputs() {
+  async function downloadInputs() {
     if (!run?.result || run.running) return;
+    const r = run;
+    await trainingsRead(market);
+    if (run !== r || r.running) return;
     const searches = run.searches.filter(x => x.meta).map(x => ({ seed: x.seed, depth: x.meta.metadata.depth }));
-    const file = FightingReplay.create(run.snapshot, run.result, searches);
+    const file = FightingReplay.create(run.snapshot, run.result, searches, market.trainings);
     const name = `fighting-search-${run.snapshot.profile.username || 'player'}-${(run.snapshot.asOf || file.savedAt).slice(0, 16).replace(':', '')}.json`;
     const blob = new Blob([JSON.stringify(file)], { type: 'application/json' });
     const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name });
@@ -1098,6 +1169,10 @@ const FightingBuildTool = (() => {
       return box('info', `<strong>Viewing ${by}'s saved search</strong>
         <p>Changes search their inputs again, and nothing is saved in this browser.</p><div class="fb-controls">${back}</div>`);
     }
+    if (r.error && !r.running) {
+      return box('warn', `<strong>⚠ The replay failed</strong><p>This page couldn't search the inputs in the file.</p>
+        <div class="fb-controls">${back}</div>`);
+    }
     const reached = r.searches.map(x => x.meta?.metadata.depth || 0);
     const done = reached.reduce((t, d) => t + d, 0);
     if (r.running || !r.result) {
@@ -1130,7 +1205,8 @@ const FightingBuildTool = (() => {
     steps.hide(); restoreSteps.hide();
     setStatus('');
     replay.started = true;
-    market = file.snapshot; settings = {};
+    market = file.trainings ? Object.freeze({ ...file.snapshot, trainings: file.trainings }) : file.snapshot;
+    settings = {};
     planCompanies();
     loadManual(currentSnapshot());
     selectedId = null;
@@ -1160,7 +1236,7 @@ const FightingBuildTool = (() => {
     if (action === 'back') leaveReplay();
     if (action === 'cancel') { replay = null; renderReplay(); }
   });
-  document.getElementById('fb-hint').addEventListener('change', e => {
+  $hint.addEventListener('change', e => {
     if (e.target.matches('.fb-replay-file')) openReplay(e.target);
   });
 
@@ -1221,7 +1297,7 @@ const FightingBuildTool = (() => {
 
   // --- Charts ---
   // Linear axes with round, evenly spaced ticks.
-  function ticks(min, max, count = 5) {
+  function ticks(min, max, count) {
     if (!(max > min)) { const pad = Math.abs(min) * 0.1 || 1; min -= pad; max += pad; }
     const raw = (max - min) / count, mag = 10 ** Math.floor(Math.log10(raw));
     const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
@@ -1241,11 +1317,11 @@ const FightingBuildTool = (() => {
   // Drawn at its on-screen size, one unit a pixel, so text stays readable on
   // a phone instead of shrinking with the chart; narrow charts use compact
   // numbers and fewer ticks.
-  const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
-  function scatter({ title, points, counterpart = null, width: W, height: H }) {
+  const compact = (v) => v >= 1e6 ? `${Figures.num(v / 1e6, 0, 1)}M` : v >= 1000 ? `${Figures.num(v / 1000, 0, 1)}K` : fmtNum(v);
+  function scatter({ title, points, counterpart, width: W, height: H }) {
     const narrow = W < 560;
     const L = narrow ? 48 : 82, R = 16, T = 14, B = 42;
-    const yNum = narrow ? (v) => compact.format(v) : fmtNum;
+    const yNum = narrow ? compact : fmtNum;
     const scaled = counterpart ? [...points, counterpart] : points;
     const xs = scaled.map(netCost), ys = scaled.map(p => p.result.figures.dailyDamage);
     const count = (span, gap) => Math.max(3, Math.min(8, Math.floor(span / gap)));
@@ -1260,15 +1336,15 @@ const FightingBuildTool = (() => {
     const zero = `<line class="fb-zero" x1="${sx(0)}" x2="${sx(0)}" y1="${T}" y2="${H - B}"/>
       <text class="fb-axis" x="${sx(0) - 6}" y="${H - B - 6}" text-anchor="end">← earns money</text>
       <text class="fb-axis" x="${sx(0) + 6}" y="${H - B - 6}">loses money →</text>`;
+    const r = narrow ? 6 : 5;
+    const shape = (p, cls, cx, cy) => p.result.pilled
+      ? `<rect class="${cls}" x="${cx - r}" y="${cy - r}" width="${2 * r}" height="${2 * r}" transform="rotate(45 ${cx} ${cy})"/>`
+      : `<circle class="${cls}" cx="${cx}" cy="${cy}" r="${r}"/>`;
     const mark = (p, sel = false) => {
       const cx = sx(netCost(p)), cy = sy(p.result.figures.dailyDamage);
       const cls = `fb-pt ${p.result.pilled ? 'fb-pilled' : 'fb-unpilled'}${p.overBudget ? ' fb-pt-over' : ''}${
         sel ? ' fb-pt-sel' : ''}${picks.has(p.id) ? ' fb-pt-pick' : ''}${p.entry || p.manual ? ' fb-pt-saved' : ''}`;
-      const r = narrow ? 6 : 5;
-      const shape = p.result.pilled
-        ? `<rect class="${cls}" x="${cx - r}" y="${cy - r}" width="${2 * r}" height="${2 * r}" transform="rotate(45 ${cx} ${cy})"/>`
-        : `<circle class="${cls}" cx="${cx}" cy="${cy}" r="${r}"/>`;
-      return `<g data-fb-select="${p.id}">${shape}<circle class="fb-hit" cx="${cx}" cy="${cy}" r="${narrow ? 16 : 12}"/></g>`;
+      return `<g data-fb-select="${p.id}">${shape(p, cls, cx, cy)}<circle class="fb-hit" cx="${cx}" cy="${cy}" r="${narrow ? 16 : 12}"/></g>`;
     };
     // Picks draw last, on top; the selection is drawn again over them all,
     // in its own layer (selection), so a drag redraws only that.
@@ -1287,13 +1363,10 @@ const FightingBuildTool = (() => {
     // The selection's counterpart (its other pill state) is a faint point
     // joined to it, for reading only.
     const linked = counterpart && chosen ? (() => {
-      const cx = sx(netCost(counterpart)), cy = sy(counterpart.result.figures.dailyDamage), r = narrow ? 6 : 5;
+      const cx = sx(netCost(counterpart)), cy = sy(counterpart.result.figures.dailyDamage);
       const cls = `fb-pt fb-pt-counter ${counterpart.result.pilled ? 'fb-pilled' : 'fb-unpilled'}`;
-      const shape = counterpart.result.pilled
-        ? `<rect class="${cls}" x="${cx - r}" y="${cy - r}" width="${2 * r}" height="${2 * r}" transform="rotate(45 ${cx} ${cy})"/>`
-        : `<circle class="${cls}" cx="${cx}" cy="${cy}" r="${r}"/>`;
       return `<line class="fb-counter-link" x1="${sx(netCost(chosen))}" y1="${sy(chosen.result.figures.dailyDamage)}" x2="${cx}" y2="${cy}"/>
-        <g><title>${counterpart.result.pilled ? 'On a pill cycle' : 'Holding the pill'}: ${dmg(counterpart.result.figures.dailyDamage)} damage/day</title>${shape}</g>`;
+        <g><title>${counterpart.result.pilled ? 'On a pill cycle' : 'Holding the pill'}: ${dmg(counterpart.result.figures.dailyDamage)} damage/day</title>${shape(counterpart, cls, cx, cy)}</g>`;
     })() : '';
     // Each pick is labelled beside its point; a label that would overlap one
     // already placed moves up, with a leader line back to its point. A phone
@@ -1578,7 +1651,7 @@ const FightingBuildTool = (() => {
     const f = c.result.figures;
     tip.innerHTML = `${c.entry ? `<strong>${escapeHtml(c.entry.name || 'Saved build')}</strong> (saved, at today's prices)<br>`
       : c.manual ? '<strong>Your build</strong><br>' : ''}<strong>${dmg(f.dailyDamage)}</strong> damage/day${c.result.pilled ? ` · ${PILL_ICON}pilled` : ''}<br>
-      ${f.dailyBalance >= 0 ? `earns ${coins(f.dailyBalance)}` : `loses ${coins(-f.dailyBalance)}`} a day<br>
+      ${net(f.dailyBalance)}<br>
       gear to buy up front ${coins(f.equipmentPurchasePrice, 0)}${c.overBudget ? ' (over budget)' : ''}<br>
       fighting cost ${coins(f.dailyFightingCost)} · ${coins(f.costPer1000Damage, 3)}/1,000 damage`;
   }
@@ -1770,23 +1843,24 @@ const FightingBuildTool = (() => {
 
     // The figures, and how far each is from your build's.
     const mine = manualCandidate(), base = mine && !unplotted(mine) && !shown.manual ? mine.result.figures : null;
-    const cell = (diff, good, text, label) => `<div>${diff == null ? '' : `<b class="fb-num ${diff === 0 ? '' : good ? 'fb-pos' : 'fb-neg'}">${diff}</b>`}
+    // `diff` as the figure rounds it, so one that reads as no difference has no colour.
+    const cell = (diff, by, good, text, label) => `<div>${diff == null ? '' : `<b class="fb-num ${diff === 0 ? '' : good ? 'fb-pos' : 'fb-neg'}">${
+      diff > 0 ? '+' : diff < 0 ? '−' : '±'}${by}</b>`}
       <span class="fb-delta-val">${text}</span> ${label}</div>`;
-    const sign = (v, s) => `${v > 0 ? '+' : v < 0 ? '−' : '±'}${s}`;
     const dPct = base && base.dailyDamage ? Math.round((f.dailyDamage / base.dailyDamage - 1) * 100) : null;
-    const dBal = base ? f.dailyBalance - base.dailyBalance : null;
+    const dBal = base ? Math.round(f.dailyBalance - base.dailyBalance) : null;
     const dGear = base && f.equipmentPurchasePrice != null && base.equipmentPurchasePrice != null
-      ? f.equipmentPurchasePrice - base.equipmentPurchasePrice : null;
+      ? Math.round(f.equipmentPurchasePrice - base.equipmentPurchasePrice) : null;
     el.querySelector('.fb-delta').innerHTML = `
-      ${cell(dPct == null ? null : sign(dPct, `${Math.abs(dPct)}%`), dPct >= 0, dmg(f.dailyDamage), 'damage')}
-      ${cell(dBal == null ? null : sign(Math.round(dBal), coins(Math.abs(dBal), 0)), dBal >= 0, `${f.dailyBalance >= 0 ? '+' : '−'}${coins(Math.abs(f.dailyBalance), 0)}`, 'a day')}
-      ${cell(dGear == null ? null : sign(Math.round(dGear), coins(Math.abs(dGear), 0)), dGear <= 0, coins(f.equipmentPurchasePrice, 0), 'gear')}
+      ${cell(dPct, `${Math.abs(dPct)}%`, dPct > 0, dmg(f.dailyDamage), 'damage')}
+      ${cell(dBal, coins(Math.abs(dBal), 0), dBal > 0, signed(f.dailyBalance, 0), 'a day')}
+      ${cell(dGear, coins(Math.abs(dGear), 0), dGear < 0, coins(f.equipmentPurchasePrice, 0), 'gear')}
       ${base ? '<p class="fb-note fb-delta-head">Coloured figures compare with your build.</p>' : ''}`;
 
     // Measured last, once everything else is written, so the page is laid
     // out once for it rather than again after more changes.
     const bubble = track.querySelector('.fb-bubble');
-    bubble.textContent = f.dailyBalance >= 0 ? `+${coins(f.dailyBalance, 0)}/day` : `−${coins(-f.dailyBalance, 0)}/day`;
+    bubble.textContent = `${signed(f.dailyBalance, 0)}/day`;
     const half = bubble.offsetWidth / 2;
     bubble.style.left = `clamp(${half}px, ${x}%, calc(100% - ${half}px))`;
   }
@@ -1795,7 +1869,7 @@ const FightingBuildTool = (() => {
   function renderBuild() {
     const c = findBuild(selectedId);
     const el = document.getElementById('fb-build');
-    el.innerHTML = c ? buildHtml(c.snapshot || run.snapshot, c.result, c) : '';
+    el.innerHTML = c ? buildHtml(c.snapshot || run.snapshot, c) : '';
     renderDebuff();
     labelStacks(el);
     syncShopBar();
@@ -1811,10 +1885,8 @@ const FightingBuildTool = (() => {
   const shopPeriod = () => `${fmt(shopDays, 1)} day${shopDays === 1 ? '' : 's'}`;
   const shopOverview = (result, list) => ({ head: `${coins(list.total)} ${unit(`/ ${shopPeriod()}`)}`,
     detail: `${result.equipment.length} gear, ${coins(result.figures.equipmentPurchasePrice, 0)} up front` });
-  // A gear target's price entry, for its basis, source and dates.
-  const gearPriceOf = (result, e) => result.prices.find(p => p.role === 'equipment' && p.code === e.code && p.slot === e.slot
-    && JSON.stringify(p.stats) === JSON.stringify(e.stats)) || {};
-  const ago = (iso) => `${formatDuration(Date.now() - Date.parse(iso)).split(' ')[0]} ago`;
+  // A gear target's price entry, for its source and dates.
+  const gearPriceOf = (result, e) => result.prices.find(p => p.code === e.code && p.slot === e.slot && FightingCore.sameStats(p.stats, e.stats)) || {};
   // How far to trust a gear row's price: none to go on, the player's own
   // figure, or an estimate gone stale. Null for a fresh estimate or an item.
   const shopPriceFlag = (result, u) => {
@@ -1830,9 +1902,8 @@ const FightingBuildTool = (() => {
     if (p.value == null) return `<span class="fb-tag fb-shop-src fb-tag-warn" title="No recent sales of this roll and no price entered, so the build can't be valued.">no price</span>`;
     if (p.source === 'manual') return `<span class="fb-tag fb-shop-src fb-tag-own" title="No recent sales of this roll: priced at what you entered in Your build.">your price</span>`;
     const samples = result.equipment.find(e => e.slot === u.slot && e.code === u.code && FightingCore.sameStats(e.stats, u.stats))?.samples ?? 0;
-    const detail = `Estimate from recent full-condition sales, not a live listing. ${BASIS_LABEL[p.taxBasis] || 'unknown basis'}, ${
-      p.source || 'no source'}; fetched ${when(p.fetchedAt)}, last trade ${when(p.tradeDate)}${p.stale ? ' (stale)' : ''}.`;
-    const chip = `${p.source === 'nearest' ? 'Similar roll · ' : ''}${fmtNum(samples)} sale${samples === 1 ? '' : 's'}${p.tradeDate ? ` · ${ago(p.tradeDate)}` : ''}`;
+    const detail = `Estimate from recent full-condition sales, not a live listing. Before buyer tax, ${p.source}; fetched ${when(p.fetchedAt)}, last trade ${when(p.tradeDate)}${p.stale ? ' (stale)' : ''}.`;
+    const chip = `${p.source === 'nearest' ? 'Similar roll · ' : ''}${fmtNum(samples)} sale${samples === 1 ? '' : 's'}${p.tradeDate ? ` · ${shortDuration(Date.now() - Date.parse(p.tradeDate))} ago` : ''}`;
     return `<span class="fb-tag fb-shop-src${p.stale ? ' fb-tag-warn' : ''}" title="${escapeHtml(detail)}">${chip}</span>`;
   }
   // Rows in the order of Your build: gear by slot, then food, ammunition and
@@ -1857,7 +1928,7 @@ const FightingBuildTool = (() => {
   // flags what the hidden chip says.
   function shopLineHtml(result, u) {
     const src = shopSourceChip(result, u), perDay = u.perDay == null ? '—' : fmt(u.perDay, 2), flag = shopPriceFlag(result, u);
-    return `<div class="fb-shop-line${flag ? ` fb-shop-${flag}` : ''}"><div class="fb-shop-row">
+    return `<div class="${flag ? `fb-shop-${flag}` : ''}"><div class="fb-shop-row">
         <span class="fb-shop-item">${u.role === 'equipment' ? gearCard(u) : itemCard(u.code)}${src ? `<span class="fb-shop-tags">${src}</span>` : ''}</span>
         <span class="fb-shop-fig fb-shop-wide">${perDay}</span><span class="fb-shop-fig fb-shop-wide">${coins(u.unitCost)}</span>
         <span class="fb-shop-fig fb-shop-qty">${u.quantity == null ? '—' : `×${fmtNum(u.quantity)}`}</span>
@@ -1897,9 +1968,6 @@ const FightingBuildTool = (() => {
       shopOwnGear ? 'starting with the gear owned and fully repaired' : 'the first set of gear included'}.`;
   }
 
-  // The selected build in its other pill state: for a pilled build, the
-  // days you hold the pill; for an unpilled one, a pill cycle. Same skills
-  // and gear, so switching needs no reset and no purchase.
   // The next step up from a counterpart: the cheapest choice that does more
   // damage, with what the extra damage costs, so going over budget is a
   // choice the player can see.
@@ -1918,6 +1986,8 @@ const FightingBuildTool = (() => {
       coins(1000 * extraCost / extraDmg, 2)} per 1,000 extra damage. It goes over the budget.</p>`;
   }
 
+  // The selected build in its other pill state: same skills and gear, so
+  // switching needs no reset and no purchase.
   function counterpartFold(candidate) {
     const pilled = candidate.result.pilled, other = counterpartOf(candidate);
     const title = pilled ? 'Holding the pill' : 'On a pill cycle';
@@ -1936,16 +2006,15 @@ const FightingBuildTool = (() => {
       ? 'No food and ammunition choice for this build can be costed.' : 'No pill has a market price, so there is no pill cycle to value.'}</p>`, { help });
     const a = candidate.result.figures, b = other.result.figures;
     const pct = a.dailyDamage > 0 ? Math.round((b.dailyDamage / a.dailyDamage - 1) * 100) : null;
-    const same = (x, y) => JSON.stringify(x || null) === JSON.stringify(y || null);
-    const gearNote = !pilled || same(candidate.strategy.equipment, candidate.strategy.debuff?.equipment || candidate.strategy.equipment)
-      ? '' : same(other.strategy.equipment, candidate.strategy.equipment) ? 'buff gear' : 'debuff gear';
+    const gearNote = !pilled || sameJson(candidate.strategy.equipment, candidate.strategy.debuff?.equipment || candidate.strategy.equipment)
+      ? '' : sameJson(other.strategy.equipment, candidate.strategy.equipment) ? 'buff gear' : 'debuff gear';
     const row = (label, x, y) => `<tr><td>${label}</td><td class="num">${x}</td><td class="num">${y}</td></tr>`;
     const phaseRows = other.result.phases.map(p => `
-      <tr><td>${PHASE_LABEL[p.phase]}${p.hours && other.result.pilled ? ` (${p.hours} h)` : ''}${gearNote ? ` <span class="fb-tag">${gearNote}</span>` : ''}</td>
+      <tr><td>${PHASE_LABEL[p.phase]}${p.hours && other.result.pilled ? ` (${Figures.num(p.hours)} h)` : ''}${gearNote ? ` <span class="fb-tag">${gearNote}</span>` : ''}</td>
         <td><div class="fb-loadout">${[p.food, p.ammo].filter(Boolean).map(itemTile).join('') || '—'}</div></td>
         <td class="num">${fmt(p.attacksPerDay, 1)}</td><td class="num">${dmg(p.dailyDamage)}</td></tr>`).join('');
     const body = `${budget}
-      ${other.result.pilled ? `<p class="fb-note">One ${escapeHtml(itemName(other.result.schedule.pill))} every ${other.result.schedule.periodHours} h.</p>` : ''}
+      ${other.result.pilled ? `<p class="fb-note">One ${escapeHtml(itemName(other.result.schedule.pill))} every ${Figures.num(other.result.schedule.periodHours)} h.</p>` : ''}
       <table class="fb-table"><thead><tr><th></th><th class="num">This build</th><th class="num">${title}</th></tr></thead><tbody>
         ${row('Daily damage', dmg(a.dailyDamage), dmg(b.dailyDamage))}
         ${row('Daily fighting cost', coins(a.dailyFightingCost), coins(b.dailyFightingCost))}
@@ -1957,8 +2026,8 @@ const FightingBuildTool = (() => {
         b.dailyBalance == null ? '' : `${signed(b.dailyBalance)}/day`].filter(Boolean).join(' · ') }, body, { help });
   }
 
-  function buildHtml(snapshot, result, candidate) {
-    const f = result.figures;
+  function buildHtml(snapshot, candidate) {
+    const { result } = candidate, f = result.figures;
     const tile = (label, value, sub, cls = '') => `
       <div class="fb-tile ${cls}"><div class="fb-tile-label">${label}</div>
         <div class="fb-tile-value">${value}</div><div class="fb-tile-sub">${sub}</div></div>`;
@@ -1966,12 +2035,14 @@ const FightingBuildTool = (() => {
     const co = result.companies, work = co.selfWork, job = co.managerJob, trained = co.trainings;
     const kept = co.kept.flatMap(c => c.staff.filter(e => e.kept)).length;
     const managers = co.kept.filter(c => c.manager?.kept && !c.manager.inactive).length;
-    const places = co.newCompanies ? `your ${co.owned} and ${co.newCompanies} new`
-      : !co.dropped.length ? `your ${co.owned}` : co.plan ? `${co.kept.length} of your ${co.owned}` : `your best ${co.count} of ${co.owned}`;
+    // Those that didn't load are in none of the figures.
+    const count = co.count - co.unread.length, owned = co.owned - co.unread.length;
+    const places = co.newCompanies ? `your ${owned} and ${co.newCompanies} new`
+      : !co.dropped.length ? `your ${owned}` : co.plan ? `${co.kept.length} of your ${owned}` : `your best ${count} of ${owned}`;
     const detail = {
       production: co.engineIncome == null || work.income == null ? 'A product is unpriced or a company did not load.'
         : `Engines in ${places} companies ${coins(co.engineIncome)}${trained.count ? ` + ${fmt(trained.count, 0)} training${
-            trained.count === 1 ? '' : 's'} ${coins(trained.income)}` : ''} + self-work ${coins(work.income)}: ${fmt(work.worksPerDay, 1)}
+            trained.count === 1 ? '' : 's'} ${coins(trained.income)}` : ''}${!trained.unread ? '' : co.plan ? " (some couldn't be valued and aren't counted)" : " (your trainings couldn't be valued, so none are counted)"} + self-work ${coins(work.income)}: ${fmt(work.worksPerDay, 1)}
            works a day, ${fmtNum(Math.round(work.outputPP))} PP of ${escapeHtml(itemName(work.item))} at ${coins(work.margin, 3)} per PP`,
       employees: co.employeesIncome == null ? 'A product is unpriced or a company did not load.'
         : `${kept} employee${kept === 1 ? '' : 's'} in ${places} companies after wages${
@@ -1982,10 +2053,12 @@ const FightingBuildTool = (() => {
         : job.rate == null ? 'Manager pay unavailable.'
         : `${job.points} Management points × ${coins(job.rate, 4)} an hour${job.taxPct ? `, less ${fmt(job.taxPct, 0)}% manager tax` : ''}`,
       bounty: `${coins(snapshot.settings.bountyPer1000, 3)} per 1,000 damage`,
-      league: !snapshot.league ? 'Not in a league group this week.' : (({ place, of, week, days, prize }) =>
+      league: result.leagues.weekly.unread ? "Your weekly league couldn't be read, so its prize is left out of the balance. Refresh data to try again."
+        : !snapshot.league ? 'Not in a league group this week.' : (({ place, of, week, days, prize }) =>
         `${ordinal(place)} of ${of} in your group: this build's ${dmgM(week)} damage a week against your rivals' pace over
          the first ${fmt(days, 1)} days · ${prizeText(prize)} a week`)(result.leagues.weekly),
-      unitLeague: !snapshot.unitLeague ? 'Your unit is not in the unit league this week.' : (({ place, of, division, week, unitWeek, share, days, prize }) =>
+      unitLeague: result.leagues.unit.unread ? "Your unit's league couldn't be read, so its prize is left out of the balance. Refresh data to try again."
+        : !snapshot.unitLeague ? 'Your unit is not in the unit league this week.' : (({ place, of, division, week, unitWeek, share, days, prize }) =>
         `${ordinal(place)} of ${of} in ${LEAGUE_DIVISIONS[division] || 'its division'}: your ${dmgM(week)} of your unit's ${dmgM(unitWeek)}
          damage a week (${fmt(share * 100, 1)}%), at its members' pace over the first ${fmt(days, 1)} days · your part of
          ${prize ? prizeText(prize) : 'no prize'}: ${prizeText(prize, share)} a week`)(result.leagues.unit),
@@ -2033,7 +2106,7 @@ const FightingBuildTool = (() => {
     const staffRows = co.employeesIncome == null ? '' : co.kept.map(c => companyRows(c)).join('')
       + co.dropped.map(c => c.disabled ? companyHead(c, 'stays disabled') : companyRows(c, co.plan ? 'disabled by the plan' : 'left out: over the company count')).join('') + fresh;
     const phaseRows = result.phases.map(p => `
-      <tr><td>${PHASE_LABEL[p.phase]}${p.hours && result.pilled ? ` (${p.hours} h)` : ''}</td>
+      <tr><td>${PHASE_LABEL[p.phase]}</td>
         <td><div class="fb-loadout">${p.equipment.map(gearTile).join('') || 'no gear'}</div></td>
         <td><div class="fb-loadout">${[p.food, p.ammo].filter(Boolean).map(itemTile).join('') || '—'}</div></td>
         <td class="num">${fmt(p.attacksPerDay, 1)}</td><td class="num">${dmg(p.dailyDamage)}</td>
@@ -2044,7 +2117,7 @@ const FightingBuildTool = (() => {
     const shop = shopList(result);
     // A pilled build's schedule section is the live debuff spend-down (renderDebuff).
     const fighting = result.pilled ? `<div id="fb-debuff" data-cadence="One ${escapeHtml(itemName(result.schedule.pill))} every
-      ${result.schedule.periodHours} h (${result.schedule.buffHours} h buff, then ${result.schedule.debuffHours} h debuff)."></div>` : `
+      ${Figures.num(result.schedule.periodHours)} h (${Figures.num(result.schedule.buffHours)} h buff, then ${Figures.num(result.schedule.debuffHours)} h debuff)."></div>` : `
       <table class="fb-table fb-stack"><thead><tr><th>Phase</th><th>Gear</th><th>Food / ammo</th>
         <th class="num">Attacks/day</th>
         <th class="num">Damage/day</th><th class="num">Loadout price</th></tr></thead><tbody>${phaseRows}</tbody></table>`;
@@ -2075,15 +2148,16 @@ const FightingBuildTool = (() => {
           result.pilled ? ` · pills ${coins(cost.pill)}` : ''}`)}
         ${tile('Cost per 1,000 damage', coins(f.costPer1000Damage, 3), 'fighting cost only, before income')}
         ${tile('Equipment purchase price', coins(f.equipmentPurchasePrice), 'one-off, not in daily cost')}
-        ${tile('Daily balance', signed(f.dailyBalance), `${verdict}<br>income ${coins(income)} − fighting cost ${coins(f.dailyFightingCost)}`, verdictClass)}
+        ${tile('Daily balance', signed(f.dailyBalance), `${verdict}<br>income ${coins(income)} − fighting cost ${coins(f.dailyFightingCost)}${
+          result.ledger.filter(r => r.unread && r.enabled).map(r => `<br>without the ${r.label.toLowerCase()}, which couldn't be read`).join('')}`, verdictClass)}
       </div>
-      ${candidate ? `<div class="fb-controls"><button id="fb-save" class="secondary">Save this build as a snapshot</button>${
-        candidate.manual ? '' : '<button id="fb-edit" class="secondary">Copy to your build</button>'}</div>` : ''}
+      <div class="fb-controls"><button id="fb-save" class="secondary">Save this build as a snapshot</button>${
+        candidate.manual ? '' : '<button id="fb-edit" class="secondary">Copy to your build</button>'}</div>
       ${fold('fighting', result.pilled ? 'Pill schedule' : 'Fighting',
         { head: `${fmt(result.combat.attacksPerDay, 1)} ${unit('attacks/day')}`,
-          detail: result.pilled ? `${escapeHtml(itemName(result.schedule.pill))} every ${result.schedule.periodHours} h` : '' },
+          detail: result.pilled ? `${escapeHtml(itemName(result.schedule.pill))} every ${Figures.num(result.schedule.periodHours)} h` : '' },
         fighting, { open: true, help: result.pilled ? DEBUFF_HELP : '' })}
-      ${candidate ? counterpartFold(candidate) : ''}
+      ${counterpartFold(candidate)}
       ${fold('shop', 'Shopping list', shopOverview(result, shop), shopping, { help: `Daily figures average wear out; here each
         worn-out item is a whole one bought. Period sets how many days to buy for; Already own leaves out the first set of
         gear. Gear prices are estimates from recent sales (hover the chip, or tap the row on a phone, for its source); a roll
@@ -2094,7 +2168,7 @@ const FightingBuildTool = (() => {
           <b>League prizes</b> are paid each Monday. The weekly league places a week of this build's damage in your group,
           and the unit league adds it to your unit's and pays your share of its prize by damage. Both assume everyone else
           keeps their pace so far this week, so early in the week they are rough.` })}
-      ${staffRows ? fold('staff', 'Companies and employees', { head: `${co.count} ${unit('companies')}`, detail: [
+      ${staffRows ? fold('staff', 'Companies and employees', { head: `${count} ${unit('companies')}`, detail: [
         `${kept} employees`, managers ? `${managers} manager${managers === 1 ? '' : 's'}` : '',
         co.plan?.moved ? `${co.plan.moved} moved` : '', co.dropped.length ? `${co.dropped.length} left out` : '', co.newCompanies ? `${co.newCompanies} new` : ''].filter(Boolean).join(', ') },
         `<div class="fb-staff">${staffRows}</div>`, { help: co.plan ? `Your companies as
@@ -2187,7 +2261,7 @@ const FightingBuildTool = (() => {
   // segment sets that level (the top one again clears it), and − and + step.
   function skillRow(name, max, eff) {
     const s = eff[name], level = edit.skills[name] || 0;
-    const total = (market.config.skills[name]?.values.length || 11) - 1;
+    const total = market.config.skills[name].values.length - 1;
     const mastery = s.level - s.ordinary;
     const segs = Array.from({ length: total }, (_, i) => {
       const l = i + 1, locked = l > max;
@@ -2208,10 +2282,7 @@ const FightingBuildTool = (() => {
   function skillEditorHtml(o) {
     const max = Object.fromEntries(o.skills.map(k => [k.name, k.max]));
     const eff = FightingCore.effectiveSkills(FightingSnapshot.withSettings(market, settings), edit.skills);
-    return `<div class="fb-skill-groups">${SKILL_GROUPS.map(([title, names]) => {
-      const rows = names.filter(n => n in max).map(n => skillRow(n, max[n], eff)).join('');
-      return rows ? `<section class="fb-skill-group"><h4>${title}</h4>${rows}</section>` : '';
-    }).join('')}</div>`;
+    return skillGroupsHtml(name => name in max ? skillRow(name, max[name], eff) : '');
   }
 
   const editPoints = () => Object.values(edit.skills).reduce((t, l) => t + SkillRules.costToReachLevel(+l || 0), 0);
@@ -2263,7 +2334,6 @@ const FightingBuildTool = (() => {
   // The parts of the editor that follow typing, updated in place.
   function renderEditState() {
     const points = document.getElementById('fb-manual-points');
-    if (!points) return;
     const budget = market.profile.ordinarySkillBudget, spent = editPoints();
     points.innerHTML = `${spent} of ${budget} ordinary skill points${spent > budget ? ' <span class="fb-tag fb-tag-warn">over budget</span>' : ''}`;
     const dirty = editDirty();
@@ -2323,10 +2393,28 @@ const FightingBuildTool = (() => {
 
   // Applying values the edited build: its point, the selection and the
   // comparison follow.
-  function applyManual(reset = false) {
-    imported = reset;
-    manual = reset ? FightingCompare.importBuild(currentSnapshot()) : editedStrategy();
+  // Only the last choice counts: applying again, starting again or discarding
+  // drops a build still waiting to be applied.
+  let applying = 0;
+  function discardManual() {
+    applying++;
     edit = toEdit(manual);
+    renderManual();
+  }
+  async function applyManual(reset = false) {
+    const turn = ++applying;
+    const next = reset ? FightingCompare.importBuild(currentSnapshot()) : editedStrategy();
+    const reading = readFor(market, [next]), mine = loadToken;
+    if (reading) {
+      document.getElementById('fb-manual-apply').disabled = true;
+      document.getElementById('fb-manual-dirty').textContent = 'Working out your employees\' trainings…';
+      await reading;
+      if (mine !== loadToken || turn !== applying) return;
+    }
+    imported = reset;
+    manual = next;
+    // What was changed since stays in the editor, still to be applied.
+    if (reset || JSON.stringify(editedStrategy()) === JSON.stringify(next)) edit = toEdit(manual);
     writeManual();
     renderManual();
     if (run?.result && !run.result.infeasible.length) { renderCharts(); renderBrowse(); if (selectedId === 'manual') renderBuild(); }
@@ -2349,17 +2437,15 @@ const FightingBuildTool = (() => {
     const row = document.querySelector(`#fb-manual [data-fb-slot-row="${phase}:${slot}"]`);
     if (row) row.outerHTML = slotButton(phase, slot);
   }
+  const highestLevel = (name) => FightingSearch.ordinaryMaxima(market)[name];
   function redrawSkill(name) {
-    const o = FightingCompare.manualOptions(market);
-    const max = o.skills.find(k => k.name === name)?.max ?? 0;
     const row = document.querySelector(`#fb-manual [data-fb-skill-row="${name}"]`);
-    if (row) row.outerHTML = skillRow(name, max, FightingCore.effectiveSkills(FightingSnapshot.withSettings(market, settings), edit.skills));
+    if (row) row.outerHTML = skillRow(name, highestLevel(name), FightingCore.effectiveSkills(FightingSnapshot.withSettings(market, settings), edit.skills));
   }
 
   function editManual(t, committed) {
-    const d = t.dataset, v = t.value, kind = d.fbM;
-    if (!kind || !edit) return;
-    if (kind === 'stat' || kind === 'price') return editPicked(t, committed);
+    const kind = t.dataset.fbM;
+    if (kind === 'stat' || kind === 'price') return editPicked(t);
     if (kind === 'same' && committed) {
       if (t.checked) delete edit.debuff;
       else edit.debuff = { equipment: clone(edit.equipment), food: edit.food, ammo: edit.ammo };
@@ -2370,11 +2456,11 @@ const FightingBuildTool = (() => {
   // Taps on the editor's buttons and the picker's.
   function clickManual(b) {
     const d = b.dataset, kind = d.fbM;
-    const max = (name) => FightingCompare.manualOptions(market).skills.find(k => k.name === name)?.max ?? 0;
     if (kind === 'seg' || kind === 'inc' || kind === 'dec') {
       const cur = edit.skills[d.fbSkill] || 0, l = +d.fbLevel;
       const next = kind === 'inc' ? cur + 1 : kind === 'dec' ? cur - 1 : l === cur ? l - 1 : l;
-      edit.skills[d.fbSkill] = Math.max(0, Math.min(max(d.fbSkill), next));
+      edit.skills[d.fbSkill] = Math.max(0, Math.min(highestLevel(d.fbSkill), next));
+      if (d.fbSkill === 'companies') readFor(market, [edit]);   // so that applying it waits less
       redrawSkill(d.fbSkill);
       // Keep focus on the control tapped, for stepping with the keyboard.
       document.querySelector(`#fb-manual [data-fb-skill-row="${d.fbSkill}"] [data-fb-m="${kind}"]${kind === 'seg' ? `[data-fb-level="${l}"]` : ''}`)?.focus();
@@ -2421,7 +2507,6 @@ const FightingBuildTool = (() => {
 
   function renderPicker() {
     const dialog = document.getElementById('fb-picker');
-    if (!dialog || !picker) return;
     const { slot } = picker, phaseNote = edit.pill ? ` · ${picker.phase === 'debuff' ? 'debuff' : 'buff'} phase` : '';
     const head = (title) => `<div class="fb-picker-head"><h3>${title}<span class="fb-detail">${phaseNote}</span></h3>
       <button type="button" class="secondary fb-small" data-fb-m="pick-done">Done</button></div>`;
@@ -2444,7 +2529,7 @@ const FightingBuildTool = (() => {
     const stats = statKeys(item, e).map(k => {
       const [lo, hi] = item.ranges?.[k] || [0, Math.max(100, e.stats[k] || 0)];
       const label = escapeHtml(STAT_SHORT[k] || SKILL_LABEL[k] || k);
-      return `<div class="fb-pick-stat"><span class="fb-pick-stat-name">${label}</span>
+      return `<div class="fb-pick-stat"><span>${label}</span>
         <input type="range" min="${lo}" max="${hi}" step="1" value="${e.stats[k] ?? lo}" data-fb-m="stat" data-fb-key="${k}" aria-label="${label}">
         <input type="number" min="0" step="1" value="${e.stats[k] ?? ''}" data-fb-m="stat" data-fb-key="${k}" aria-label="${label}, typed">
         <span class="fb-detail">${item.ranges?.[k] ? `${lo}–${hi}` : ''}</span></div>`;
@@ -2457,16 +2542,14 @@ const FightingBuildTool = (() => {
       <div id="fb-picker-price" class="fb-pick-price"></div>
       <h4 class="fb-manual-phase">Sold recently <span class="fb-detail">cheapest first</span></h4>
       <div id="fb-picker-rolls" class="fb-pick-rolls"></div>`;
-    renderPickerPrice(true);
+    renderPickerPrice();
     renderPickerRolls();
   }
 
   // The rolls sold recently, the one matching the stats marked.
   function renderPickerRolls() {
-    const el = document.getElementById('fb-picker-rolls');
-    if (!el) return;
     const e = pickedGear(), item = pickedItem();
-    el.innerHTML = item.rolls.length ? item.rolls.map((r, i) => `
+    document.getElementById('fb-picker-rolls').innerHTML = item.rolls.length ? item.rolls.map((r, i) => `
       <button type="button" class="fb-pick-roll ${FightingCore.sameStats(r.stats, e.stats) ? 'fb-picked' : ''}" data-fb-m="pick-roll" data-fb-index="${i}">
         ${statSpans(r.stats)}
         <span class="fb-pick-roll-price">${r.price == null ? 'no price' : coins(r.price)}</span></button>`).join('')
@@ -2474,16 +2557,16 @@ const FightingBuildTool = (() => {
   }
 
   // Leave the input in place while the player types a price.
-  function renderPickerPrice(force = false) {
+  function renderPickerPrice() {
     const el = document.getElementById('fb-picker-price');
     if (!el) return;
     const e = pickedGear(), sale = editorSale(e);
     const state = JSON.stringify(sale);
-    if (!force && el.dataset.state === state) return;
+    if (el.dataset.state === state) return;
     el.dataset.state = state;
     el.innerHTML = sale?.exact
       ? `<span>Price <b>${coins(sale.price)}</b></span><span class="fb-detail">Recent sales of this exact roll.</span>`
-      : `<label>You'd pay <input type="number" min="0" step="0.01" value="${e.price ?? ''}" placeholder="${sale ? sale.price.toFixed(2) : 'no sales'}" data-fb-m="price"></label>
+      : `<label>You'd pay <input type="number" min="0" step="0.01" value="${e.price ?? ''}" placeholder="${sale ? Figures.num(sale.price, 2) : 'no sales'}" data-fb-m="price"></label>
          <span class="fb-detail">${sale
            ? `Leave blank to use ≈${coins(sale.price)} from the closest sold roll (${escapeHtml(statLine(sale.stats))}). Your stats stay the same.`
            : 'No sales for this item. Enter a price to include its cost and wear.'}</span>`;
@@ -2601,9 +2684,9 @@ const FightingBuildTool = (() => {
     const month = FightingCompare.MONTH_DAYS;
     const FIG = {
       dailyDamage: ['Daily damage', dmg, v => v == null ? '—' : `${v > 0 ? '+' : ''}${dmg(v)}`],
-      dailyIncome: ['Daily income', v => coins(v), v => signed(v), 'the enabled ledger streams'],
-      dailyFightingCost: ['Daily fighting cost', v => coins(v), v => signed(v), 'ammunition, food, pills and gear wear'],
-      dailyBalance: ['Net a day', v => signed(v), v => signed(v), 'income − fighting cost'],
+      dailyIncome: ['Daily income', coins, signed, 'the enabled ledger streams'],
+      dailyFightingCost: ['Daily fighting cost', coins, signed, 'ammunition, food, pills and gear wear'],
+      dailyBalance: ['Net a day', signed, signed, 'income − fighting cost'],
       equipmentPurchasePrice: ['Gear bought up front', v => coins(v, 0), v => signed(v, 0), 'one-off'],
       monthNet: [`Net over ${month} days`, v => signed(v, 0), v => signed(v, 0), `${month} days' net, less the gear bought up front`],
       costPer1000Damage: ['Cost per 1,000 damage', v => coins(v, 3), v => signed(v, 3), 'fighting cost only'],
@@ -2627,7 +2710,7 @@ const FightingBuildTool = (() => {
     const lvl = (s) => `${s.level}${s.mastery ? ` <span class="fb-detail">(${s.ordinary} + mastery)</span>` : ''}`;
     const skills = [...c.skills].sort((x, y) => skillRank(x.name) - skillRank(y.name)).map(k => `<tr class="${k.same ? '' : 'fb-diff'}"><td>${SKILL_LABEL[k.name] || k.name}</td>
       <td>${lvl(k.a)}</td><td>${lvl(k.b)}</td><td class="num fb-compare-delta">${k.same ? '' : `${k.b.level - k.a.level > 0 ? '+' : ''}${k.b.level - k.a.level}`}</td></tr>`).join('');
-    const PHASE = { unpilled: 'Loadout', buff: 'Buff phase', debuff: 'Debuff companion' };
+    const PHASE = { ...PHASE_LABEL, unpilled: 'Loadout' };
     const cell = (e) => e ? gearCard(e) : '<span class="fb-detail">none</span>';
     const item = (code) => code ? itemCard(code) : '<span class="fb-detail">none</span>';
     const phases = c.phases.map(p => `<tr class="fb-compare-phase"><th colspan="4">${PHASE[p.phase]}${
@@ -2653,17 +2736,18 @@ const FightingBuildTool = (() => {
     <path d="${closed ? 'M5 7V5a3 3 0 0 1 6 0v2' : 'M5 7V5a3 3 0 0 1 5.8-1.1'}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
     <rect x="3" y="7" width="10" height="7.5" rx="1.5" fill="currentColor"/></svg>`;
   // Companies run at the full capacity of the effective companies level.
-  const companyCount = (level) => Math.max(FightingCore.MIN_COMPANIES, Math.floor((run?.snapshot || market).config.skills.companies.values[level]));
+  const companyCount = (level) => EconomyCore.companyLimit((run?.snapshot || market).config.skills.companies.values[level]);
   function lockFloor(name) { return FightingCore.effectiveSkills(market, {})[name].level; }
-  function lockEditorHtml(locks, modelled) {
+  function lockEditorHtml(locks) {
     const max = Object.fromEntries(FightingCompare.manualOptions(market).skills.map(k => [k.name, k.max]));
     const floor = FightingCore.effectiveSkills(market, {});
     const top = FightingCore.effectiveSkills(market, max);
-    const current = FightingCore.effectiveSkills(market, market.profile.currentSkills || {});
+    const current = FightingCore.effectiveSkills(market, market.profile.currentSkills);
     const row = (name) => {
+      if (!market.config.skills[name]) return '';
       const lock = locks[name], locked = lock != null;
       const total = market.config.skills[name].values.length - 1;
-      const low = floor[name].level, high = name in max ? top[name].level : total;
+      const low = floor[name].level, high = top[name].level;
       const segs = Array.from({ length: total }, (_, i) => {
         const l = i + 1, off = l < low || l > high;
         return `<button type="button" class="fb-seg ${locked && l <= lock ? 'on' : l <= low ? 'mastery' : ''}${off ? ' locked' : ''}"
@@ -2678,13 +2762,10 @@ const FightingBuildTool = (() => {
             title="${locked ? 'Locked: click to free' : `Free: click to lock at level ${current[name].level}`}">${PADLOCK(locked)}</button></div>
         <div class="fb-segs">${segs}</div></div>`;
     };
-    return `<div class="fb-skill-groups">${SKILL_GROUPS.map(([title, names]) => {
-      const rows = names.filter(n => modelled.includes(n)).map(row).join('');
-      return rows ? `<section class="fb-skill-group"><h4>${title}</h4>${rows}</section>` : '';
-    }).join('')}</div>`;
+    return skillGroupsHtml(row);
   }
   function changeLock(name, level) {
-    const locks = { ...(st().skillLocks || {}) };
+    const locks = { ...st().skillLocks };
     if (level == null) delete locks[name]; else locks[name] = level;
     changeSettings({ skillLocks: locks });
     renderPanels();
@@ -2692,9 +2773,9 @@ const FightingBuildTool = (() => {
 
   // A fold whose overrides are set is highlighted, so a closed fold still says
   // the search is constrained.
-  const locksActive = s => Object.values(s.skillLocks || {}).some(l => l != null) || s.equipmentBudget != null;
+  const locksActive = s => Object.values(s.skillLocks).some(l => l != null) || s.equipmentBudget != null;
   function locksOverview(s) {
-    const locks = Object.values(s.skillLocks || {}).filter(l => l != null).length;
+    const locks = Object.values(s.skillLocks).filter(l => l != null).length;
     const set = [locks ? `${locks} lock${locks === 1 ? '' : 's'}` : '', s.equipmentBudget != null ? `budget ${coins(s.equipmentBudget, 0)}` : ''];
     return { head: set.filter(Boolean).join(' · ') || unit('defaults') };
   }
@@ -2720,7 +2801,6 @@ const FightingBuildTool = (() => {
   const hourMark = (t) => Math.floor(t / HOUR_MS);
   const barFloor = (bar, ticks) => Math.max(0, bar.max - ticks * bar.regen);
   const barNum = (v) => fmt(Math.max(0, v), 1);
-  const clock = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
   const DEBUFF_HELP = `<p>While a pill's debuff runs, your bars refill by 10% of their size on every hour's tick. Anything that
     would refill past full before the debuff ends is lost. This works out how low you can take health and hunger now
@@ -2730,8 +2810,7 @@ const FightingBuildTool = (() => {
     healing goes to waste. Military-unit help isn't counted.</p>`;
 
   async function loadDebuff() {
-    const userId = market?.profile.userId, mine = ++debuffToken;
-    if (!userId) return;
+    const { userId } = market.profile, mine = ++debuffToken;
     try {
       const u = await trpc('user.getUserById', { userId }, { retry: true, fresh: true });
       if (mine !== debuffToken) return;
@@ -2749,7 +2828,7 @@ const FightingBuildTool = (() => {
 
   function renderDebuff() {
     const el = document.getElementById('fb-debuff');
-    if (!el || !market) return;
+    if (!el) return;
     const d = debuffLive, now = Date.now();
     const refresh = (label) => `<button type="button" class="secondary" data-fb-debuff-refresh>${label}</button>`;
     let overview, body;
@@ -2758,7 +2837,7 @@ const FightingBuildTool = (() => {
     } else if (d.error) {
       body = `<p class="fb-note">Your live bars couldn't be read: ${escapeHtml(d.error)}</p>${refresh('Try again')}`;
     } else if (!d.endAt || d.endAt <= now) {
-      body = `<p class="fb-note">${el.dataset.cadence} No debuff is running now${d.endAt ? ` (the last one ended at ${clock(d.endAt)})` : ''}.
+      body = `<p class="fb-note">${el.dataset.cadence} No debuff is running now${d.endAt ? ` (the last one ended at ${Figures.time(d.endAt)})` : ''}.
         While one runs, this shows how low to take your bars so they're full again when it ends.</p>${refresh('Check for a debuff')}`;
     } else {
       // Bars change only on a tick, so the reading plus any ticks since is still current.
@@ -2772,7 +2851,7 @@ const FightingBuildTool = (() => {
       const foods = Math.max(0, Math.floor(hunger - gFloor + 1e-9));
       const lastTick = hourMark(d.endAt) * HOUR_MS;
       const full = ticks === 0 ? 'No tick is left before it ends, so nothing more comes back: keep what you have.'
-        : `The ${clock(lastTick)} tick brings both bars back to full.`;
+        : `The ${Figures.time(lastTick)} tick brings both bars back to full.`;
       const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
       const pct = (v, max) => max > 0 ? Math.min(100, Math.max(0, v / max * 100)) : 0;
 
@@ -2782,7 +2861,7 @@ const FightingBuildTool = (() => {
       const tile = (label, value, sub, extra = '') => `<div class="fb-db-tile"><span class="fb-db-tile-label">${label}</span>
         <span class="fb-db-tile-value">${value}</span><span class="fb-detail">${sub}</span>${extra}</div>`;
       const tiles = `<div class="fb-db-tiles">
-        ${tile('Debuff ends', clock(d.endAt), `in ${formatDuration(d.endAt - now)} · ${plural(ticks, 'tick')} left`,
+        ${tile('Debuff ends', Figures.time(d.endAt), `in ${formatDuration(d.endAt - now)} · ${plural(ticks, 'tick')} left`,
           through == null ? '' : `<span class="fb-db-progress" role="img" aria-label="${Math.round(through)}% of the debuff gone"><span style="width:${through}%"></span></span>`)}
         ${tile('Spare attacks', attacks, `${barNum(perAttack)} health each after ${Math.round(armor * 100)}% armor`)}
         ${tile('Spare food', foods, foods ? `eat ${foods === 1 ? 'it' : 'them'} when health is low` : 'none above the floor')}
@@ -2792,7 +2871,7 @@ const FightingBuildTool = (() => {
       // empty rest, with a notch at each tick's 10%.
       const meter = (name, label, bar, have, floor, spend) => {
         const f = pct(floor, bar.max), c = pct(have, bar.max), below = have < floor;
-        return `<div class="fb-db-meter fb-sk-${SKILL_COLOUR[name]}">
+        return `<div class="fb-sk-${SKILL_COLOUR[name]}">
           <div class="fb-db-meter-head">${skillIcon(name)}<span class="fb-db-meter-name">${label}</span>
             <span class="fb-db-meter-now">${barNum(have)} <span class="fb-detail">/ ${barNum(bar.max)}</span></span></div>
           <div class="fb-db-track" role="img" aria-label="${label} ${barNum(have)} of ${barNum(bar.max)}; go down to ${barNum(floor)}">
@@ -2817,7 +2896,7 @@ const FightingBuildTool = (() => {
       const marks = Array.from({ length: ticks + 1 }, (_, k) => k ? (hourMark(now) + k) * HOUR_MS : now);
       const firstShown = Math.max(0, marks.findLastIndex((_, k) => barFloor(d.health, ticks - k) === 0 && barFloor(d.hunger, ticks - k) === 0));
       const later = marks.slice(firstShown).map((t, i) => {
-        const left = ticks - firstShown - i, when = i + firstShown === 0 ? 'Now' : clock(t);
+        const left = ticks - firstShown - i, when = i + firstShown === 0 ? 'Now' : Figures.time(t);
         return { when, left, health: barFloor(d.health, left), hunger: barFloor(d.hunger, left), share: pct(barFloor(d.health, left), d.health.max) };
       });
       const columns = later.map(r => `<div class="fb-db-col${r.when === 'Now' ? ' fb-db-col-now' : ''}"
@@ -2841,14 +2920,14 @@ const FightingBuildTool = (() => {
         <p class="fb-note">${full} Take the bars down to the marker now and nothing refills past full.</p>
         ${meters}
         ${timeline}
-        <div class="fb-controls fb-db-foot">${refresh('Refresh bars')}<span class="fb-detail">Read at ${clock(d.at)}; re-read after each tick.</span></div>`;
+        <div class="fb-controls fb-db-foot">${refresh('Refresh bars')}<span class="fb-detail">Read at ${Figures.time(d.at)}; re-read after each tick.</span></div>`;
     }
     el.innerHTML = body;
     // While debuffed, the section's summary says how low to go; once the
     // debuff ends, the build redraws to put the schedule's summary back.
     const debuffed = !!overview;
     if (debuffed) setFoldSummary('fighting', overview);
-    el.closest('details')?.classList.toggle('fb-fold-on', debuffed);
+    el.closest('details').classList.toggle('fb-fold-on', debuffed);
     if (el.dataset.debuffed && !debuffed) return renderBuild();
     el.dataset.debuffed = debuffed ? '1' : '';
   }
@@ -2859,22 +2938,15 @@ const FightingBuildTool = (() => {
   // and activate re-reads the bars on the way back.
   const $view = document.querySelector('.view[data-view="fighting-build"]');
   setInterval(() => {
-    if (!market || !$view?.offsetParent || document.hidden || !document.getElementById('fb-debuff')) return;
+    if (!$view.offsetParent || document.hidden || !document.getElementById('fb-debuff')) return;
     if (debuffLive?.at && hourMark(Date.now() - 30_000) > hourMark(debuffLive.at)) loadDebuff();
     else renderDebuff();
   }, 30_000);
-  document.addEventListener('click', (e) => { if (e.target.closest?.('[data-fb-debuff-refresh]')) loadDebuff(); });
+  document.addEventListener('click', (e) => { if (e.target.closest('[data-fb-debuff-refresh]')) loadDebuff(); });
 
-  const modelledSkills = (source = market) => SKILL_ORDER.filter(k => source.config.skills[k]);
-  // Every modelled skill locked at the player's current level.
-  const currentLocks = (source = market) => {
-    const current = FightingCore.effectiveSkills(source, source.profile.currentSkills || {});
-    return Object.fromEntries(modelledSkills(source).map(k => [k, current[k].level]));
-  };
 
   function renderPanels() {
     const s = FightingSnapshot.withSettings(market, settings).settings;
-    const modelled = modelledSkills();
     document.getElementById('fb-panels').innerHTML = `
       ${fold('companies', 'Manager job', managerOverview(s), `
         <div class="fb-controls">
@@ -2888,7 +2960,7 @@ const FightingBuildTool = (() => {
           <button type="button" id="fb-lock-current" class="secondary">Lock all at your current levels</button>
           <button type="button" id="fb-lock-clear" class="secondary" ${locksActive(s) ? '' : 'disabled'}>Clear locks and budget</button>
         </div>
-        ${lockEditorHtml(s.skillLocks || {}, modelled)}
+        ${lockEditorHtml(s.skillLocks)}
         <div class="fb-controls">
           <label class="fb-toggle"><input id="fb-budget-on" type="checkbox" ${s.equipmentBudget != null ? 'checked' : ''}> Equipment budget</label>
           <label>Target ₿ <input id="fb-budget" type="number" min="0" step="10" value="${s.equipmentBudget ?? 500}" ${s.equipmentBudget == null ? 'disabled' : ''}></label>
@@ -2901,19 +2973,18 @@ const FightingBuildTool = (() => {
   // --- Saved snapshots ---
   // When a build was saved, as a relative chip ("5d") with the full date on
   // hover. Its prices are the page's, dated by the age pill at the top.
-  const since = (ms) => ms < 60_000 ? '<1m' : formatDuration(ms).split(' ')[0];
   function savedChip(iso) {
     const ms = Math.max(0, Date.now() - Date.parse(iso));
-    return Number.isFinite(ms) ? `<span class="fb-saved-chip" title="Saved ${escapeHtml(when(iso))}">saved ${since(ms)}</span>`
+    return Number.isFinite(ms) ? `<span class="fb-saved-chip" title="Saved ${escapeHtml(when(iso))}">saved ${shortDuration(ms)}</span>`
       : '<span class="fb-saved-chip" title="Saved at an unknown time">saved ?</span>';
   }
   // Days of balance it takes to earn back the gear.
   function payback(f) {
     const gear = f.equipmentPurchasePrice, bal = f.dailyBalance;
-    if (gear == null || bal == null || !(gear > 0)) return '';
+    if (bal == null || !(gear > 0)) return '';
     if (!(bal > 0)) return 'never pays back';
     const days = gear / bal;
-    return days < 1 ? 'pays back within a day' : `pays back in ${days < 10 ? days.toFixed(1) : fmtNum(Math.round(days))}d`;
+    return days < 1 ? 'pays back within a day' : `pays back in ${days < 10 ? Figures.num(days, 1) : fmtNum(Math.round(days))}d`;
   }
   function renderSaved() {
     const el = document.getElementById('fb-saved');
@@ -2929,13 +3000,13 @@ const FightingBuildTool = (() => {
           ? `<input class="fb-rename" data-fb-rename-input="${id}" value="${escapeHtml(e.name || '')}" maxlength="80" aria-label="Snapshot name">`
           : `${escapeHtml(e.name || 'Build')} <button class="fb-rename-btn" data-fb-rename="${id}" title="Rename" aria-label="Rename">✎</button>`}
           <div class="fb-saved-chips">${savedChip(e.savedAt)}</div>
-          <div class="fb-detail">${e.modelVersion}${e.manual ? ' · your build' : ''}${
+          <div class="fb-detail">${escapeHtml(e.modelVersion)}${e.manual ? ' · your build' : ''}${
           e.shared ? ` · shared${e.shared.by ? ` by ${escapeHtml(e.shared.by)}` : ''}` : ''}</div></div>
           ${e.strategy.pill ? pilledTag : ''}</div>
         <div class="fb-saved-tiles">${tile('Damage/day', dmg(f.dailyDamage))}${tile('Balance/day', signed(f.dailyBalance))}${
           tile('Upfront gear', coins(f.equipmentPurchasePrice, 0), payback(f))}</div>
         ${r ? '' : '<div class="fb-detail">Load a player to value this build.</div>'}
-        ${missing ? `<div class="fb-detail fb-saved-missing">Incomplete: no market price for ${escapeHtml(missing)}.</div>` : ''}
+        ${missing ? `<div class="fb-detail">Incomplete: no market price for ${escapeHtml(missing)}.</div>` : ''}
         ${why ? `<div class="fb-detail">Not plotted: ${escapeHtml(why)}</div>` : ''}
         <div class="fb-saved-foot">
           <button class="secondary fb-saved-chart" data-fb-show="${id}" aria-pressed="${on}" ${run?.result ? '' : 'disabled'}>${on ? '✓ On chart' : 'Show on chart'}</button>
@@ -2972,18 +3043,16 @@ const FightingBuildTool = (() => {
   //
   // The code is plain text, short enough to paste into chat, using only
   // URL-safe separators: fields split by ~, gear slots by _, numbers by dots.
-  //   3~skills~gear~food~ammo~pill~debuff gear~debuff food~debuff ammo~author~priced~name
-  // Skills are levels in SHARE_SKILLS order, a base-36 digit each. A slot is item.stat.stat….price,
-  // stats in the order of the item's rolled stats (alphabetical), the price in
-  // hundredths; an empty slot or consumable is empty. A debuff field or slot
-  // of - is the same as the buff phase. Links are written without prices and
-  // with priced left empty; a price in an incoming link is ignored. The
-  // retired Entrepreneurship skill keeps its place so older links still read.
+  //   3~skills~gear~food~ammo~pill~debuff gear~debuff food~debuff ammo~author~~name
+  // Skills are levels in SHARE_SKILLS order, a base-36 digit each. A slot is item.stat.stat…,
+  // stats in the order of the item's rolled stats (alphabetical); an empty slot
+  // or consumable is empty. A debuff field or slot of - is the same as the buff
+  // phase. The field before the name is always empty. The retired
+  // Entrepreneurship skill keeps its place so older links still read.
   const SHARE_SKILLS = ['attack', 'precision', 'criticalChance', 'criticalDamages', 'armor', 'dodge', 'health', 'hunger',
     'lootChance', 'companies', 'entrepreneurship', 'production', 'management', 'energy'];
   const shareStatKeys = (snapshot, code) => Object.keys(snapshot.config.items[code]?.ranges || {}).sort();
   const sameJson = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-
 
   function shareLink(e) {
     const st = e.strategy, d = st.pill ? st.debuff : null;
@@ -3001,7 +3070,7 @@ const FightingBuildTool = (() => {
 
   // { name, by, strategy(snapshot) }: the strategy needs the item config to
   // read gear stats.
-  async function readShare(code) {
+  function readShare(code) {
     try {
       const f = code.split('~');
       if (f[0] !== '3' || f.length < 12) throw new Error();
@@ -3048,12 +3117,18 @@ const FightingBuildTool = (() => {
     const code = pendingShare;
     if (!code) return;
     let data;
-    try { data = await readShare(code); } catch (err) { pendingShare = null; return setStatus(err.message, true); }
+    try { data = readShare(code); } catch (err) { pendingShare = null; return setStatus(err.message, true); }
     const name = data.name || 'Shared build';
     if (!run?.snapshot || !market) return setStatus(`Load your player to add the shared build "${name}" to your saved snapshots.`);
-    if (pendingShare !== code) return;
     pendingShare = null;
     const strategy = FightingCompare.cleanStrategy(market, data.strategy(market));
+    const reading = readFor(market, [strategy]), mine = loadToken;
+    if (reading) {
+      pendingShare = code;
+      await reading;
+      if (pendingShare !== code || mine !== loadToken) return;   // the next load takes it
+      pendingShare = null;
+    }
     const entry = FightingStore.createEntry(strategy, { savedAt: new Date().toISOString(), name, by: data.by || null });
     setSaved(FightingStore.addEntry(saved, { ...entry, shared: { by: data.by || null } }));
     setStatus(`Added "${name}"${data.by ? ` from ${data.by}` : ''} to your saved snapshots, valued with your settings and market prices.`);
@@ -3086,7 +3161,6 @@ const FightingBuildTool = (() => {
     if (e.target.id === 'fb-shop-days') {
       const d = +e.target.value;
       if (d > 0) { shopDays = d; renderShop(); }
-      return;
     }
   });
 
@@ -3103,7 +3177,6 @@ const FightingBuildTool = (() => {
     if (t.dataset.fbToggle) return changeSettings({ incomeToggles: { [t.dataset.fbToggle]: t.checked } });
     if (t.id === 'fb-import') return importFile(t.files?.[0]);
     if (t.matches('.fb-replay-file')) return openReplay(t);
-    if (t.id === 'fb-shop-days') return;
     const patch = {
       'fb-savings':         () => n == null ? null : { savingsTarget: n },
       'fb-loss':            () => n == null ? null : { lossAllowance: Math.max(0, n) },
@@ -3159,13 +3232,13 @@ const FightingBuildTool = (() => {
     const t = e.target;
     for (const m of $out.querySelectorAll('details.fb-saved-more[open]')) if (!m.contains(t) || t.closest('.fb-saved-menu')) m.open = false;
     // A phone's shopping-list line opens on a tap anywhere along it.
-    const line = t.closest?.('.fb-shop-row')?.parentElement;
+    const line = t.closest('.fb-shop-row')?.parentElement;
     if (line && getComputedStyle(line.querySelector('.fb-shop-open')).display !== 'none') {
       const open = line.classList.toggle('fb-shop-opened');
       line.querySelector('.fb-shop-open').setAttribute('aria-expanded', open);
       return;
     }
-    const go = t.closest?.('[data-fb-go]');
+    const go = t.closest('[data-fb-go]');
     if (go) {
       const f = $out.querySelector(`[data-fb-fold="${go.dataset.fbGo}"], [data-fb-card="${go.dataset.fbGo}"]`);
       if (!f) return;
@@ -3175,8 +3248,8 @@ const FightingBuildTool = (() => {
       f.classList.remove('fb-flash'); void f.offsetWidth; f.classList.add('fb-flash');
       return scrollClear(f);
     }
-    const mb = t.closest?.('button[data-fb-m]');
-    if (mb && mb.closest('#fb-manual, #fb-picker')) return clickManual(mb);
+    const mb = t.closest('button[data-fb-m]');
+    if (mb) return clickManual(mb);
     // A click on the picker's backdrop closes it.
     if (t.id === 'fb-picker') {
       const r = t.getBoundingClientRect();
@@ -3186,60 +3259,61 @@ const FightingBuildTool = (() => {
     if (t.id === 'fb-stop') {
       run.stop = true;
       stopWorkers(run);
+      // Workers still starting can't answer yet: the page doesn't wait for them.
+      if (!run.overrun && run.searches.some(x => x.worker)) endAfter(run, GRACE_MS);
       return;
     }
-    const lk = t.closest?.('[data-fb-lock-skill], [data-fb-lock-toggle]');
+    const lk = t.closest('[data-fb-lock-skill], [data-fb-lock-toggle]');
     if (lk) {
       const { fbLockSkill: name, fbLockLevel: level, fbLockToggle: toggle } = lk.dataset;
-      const locks = st().skillLocks || {};
-      if (toggle) changeLock(toggle, locks[toggle] != null ? null
-        : FightingCore.effectiveSkills(market, market.profile.currentSkills || {})[toggle].level);
+      const locks = st().skillLocks;
+      if (toggle) changeLock(toggle, locks[toggle] != null ? null : FightingCompare.currentLocks(market)[toggle]);
       else changeLock(name, locks[name] === +level ? lockFloor(name) : +level);
       const sel = toggle ? `[data-fb-lock-toggle="${toggle}"]` : `[data-fb-lock-skill="${name}"][data-fb-lock-level="${level}"]`;
       return document.querySelector(`#fb-panels ${sel}`)?.focus();
     }
     if (t.id === 'fb-lock-current' || t.id === 'fb-lock-clear') {
-      changeSettings(t.id === 'fb-lock-clear' ? { skillLocks: {}, equipmentBudget: null } : { skillLocks: currentLocks() });
+      changeSettings(t.id === 'fb-lock-clear' ? { skillLocks: {}, equipmentBudget: null } : { skillLocks: FightingCompare.currentLocks(market) });
       renderPanels();
       return document.getElementById(locksActive(st()) ? t.id : 'fb-lock-current')?.focus();
     }
     if (t.id === 'fb-longer') return drive(LONGER_MS);
     if (t.id === 'fb-replay-save') return downloadInputs();
-    if (t.closest?.('#fb-age')) { clearToolCache(); $username.value = market.profile.username; return handleSubmit(); }
-    if (t.closest?.('#fb-chart-full')) return openFullChart();
-    const view = t.closest?.('[data-fb-view]');
+    if (t.closest('#fb-age')) { clearToolCache(); return load(market.profile.username); }
+    if (t.closest('#fb-chart-full')) return openFullChart();
+    const view = t.closest('[data-fb-view]');
     if (view) { ({ bands, all: chartAll = false } = VIEWS[+view.dataset.fbView]); renderCharts(); return renderBrowse(); }
     if (t.id === 'fb-prev' || t.id === 'fb-next') return stepTo(neighbour(t.id === 'fb-next' ? 1 : -1));
     if (t.id === 'fb-chart-close') return closeFullChart();
     if (t.id === 'fb-save') return saveCandidate(findBuild(selectedId));
     if (t.id === 'fb-edit') return copyToManual(findBuild(selectedId));
-    if (t.dataset?.fbEditSaved) return copyToManual(findBuild(`saved:${t.dataset.fbEditSaved}`));
+    if (t.dataset.fbEditSaved) return copyToManual(findBuild(`saved:${t.dataset.fbEditSaved}`));
     if (t.id === 'fb-manual-show') { select('manual'); return scrollClear(document.getElementById('fb-build')); }
     if (t.id === 'fb-manual-save') return saveCandidate(manualCandidate());
     if (t.id === 'fb-manual-apply') return applyManual();
-    if (t.id === 'fb-manual-discard') { edit = toEdit(manual); return renderManual(); }
+    if (t.id === 'fb-manual-discard') return discardManual();
     if (t.id === 'fb-manual-clear-prices') return clearEditPrices();
     if (t.id === 'fb-manual-reset') return applyManual(true);
     if (t.id === 'fb-compare-swap') {
       compare = { a: document.getElementById('fb-compare-b').value, b: document.getElementById('fb-compare-a').value };
       return renderCompare();
     }
-    if (t.dataset?.fbHoldBudget) {
+    if (t.dataset.fbHoldBudget) {
       holdBudget = t.dataset.fbHoldBudget;
       try { localStorage.setItem(HOLD_KEY, holdBudget); } catch {}
       renderBuild();
       return renderCharts();
     }
-    if (t.dataset?.fbShopDays) {
+    if (t.dataset.fbShopDays) {
       shopDays = +t.dataset.fbShopDays;
       document.getElementById('fb-shop-days').value = shopDays;
       return renderShop();
     }
-    if (t.dataset?.fbShopOwn) {
+    if (t.dataset.fbShopOwn) {
       shopOwnGear = t.dataset.fbShopOwn === '1';
       return renderShop();
     }
-    if (t.dataset?.fbShow) {
+    if (t.dataset.fbShow) {
       const id = t.dataset.fbShow;
       if (!shown.delete(id)) shown.add(id);
       const c = shownBuilds().find(x => x.entry.id === id);
@@ -3247,18 +3321,18 @@ const FightingBuildTool = (() => {
       renderSaved();
       return renderResults();
     }
-    if (t.dataset?.fbRename) {
+    if (t.dataset.fbRename) {
       renaming = t.dataset.fbRename;
       renderSaved();
       const input = $out.querySelector('input[data-fb-rename-input]');
       input?.focus();
       return input?.select();
     }
-    if (t.dataset?.fbShare) {
+    if (t.dataset.fbShare) {
       const e = saved.find(x => x.id === t.dataset.fbShare);
       return e && copyShareLink(e).catch(err => setStatus(err.message, true));
     }
-    if (t.dataset?.fbRemove) {
+    if (t.dataset.fbRemove) {
       const wasShown = shown.delete(t.dataset.fbRemove);
       setSaved(FightingStore.removeEntry(saved, t.dataset.fbRemove));
       if (wasShown && run?.result) renderResults();
@@ -3271,23 +3345,17 @@ const FightingBuildTool = (() => {
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
       return;
     }
-    const sel = t.closest?.('[data-fb-select]');
+    const sel = t.closest('[data-fb-select]');
     if (sel && !(sel.closest('svg') && performance.now() - scrubEnded < 400)) select(sel.dataset.fbSelect);
   });
   $out.addEventListener('focusout', e => {
-    const id = e.target.dataset?.fbRenameInput;
+    const id = e.target.dataset.fbRenameInput;
     if (id && renaming === id) renameSaved(id, e.target.value);
   });
   $out.addEventListener('keydown', e => {
-    if (e.target.dataset?.fbRenameInput) {
+    if (e.target.dataset.fbRenameInput) {
       if (e.key === 'Enter') renameSaved(e.target.dataset.fbRenameInput, e.target.value);
       if (e.key === 'Escape') { renaming = null; renderSaved(); }
-      return;
-    }
-    // Enter in the editor applies it, once the field's change is in.
-    if (e.key === 'Enter' && e.target.matches?.('#fb-manual input')) {
-      editManual(e.target, true);
-      if (editDirty()) applyManual();
       return;
     }
     const sel = e.target.closest?.('.fb-role[data-fb-select]');
@@ -3305,7 +3373,7 @@ const FightingBuildTool = (() => {
   // left to scroll the page, and a tap still selects the point under it.
   let scrub = null, scrubEnded = 0;
   $out.addEventListener('pointerdown', e => {
-    if (e.button || !e.target.closest?.('#fb-charts .fb-chart svg')) return;
+    if (e.button || !e.target.closest('#fb-charts .fb-chart svg')) return;
     scrub = { id: e.pointerId, x: e.clientX, y: e.clientY, on: false };
   });
   $out.addEventListener('pointermove', e => {
@@ -3346,7 +3414,9 @@ const FightingBuildTool = (() => {
   async function importFile(file) {
     if (!file) return;
     try {
-      setSaved(FightingStore.mergeEntries(saved, FightingStore.importEntries(await file.text())));
+      const entries = FightingStore.importEntries(await file.text());
+      if (market) await readFor(market, entries.map(e => e.strategy));
+      setSaved(FightingStore.mergeEntries(saved, entries));
       setStatus('');
       flashFold('saved');
     } catch (err) {
@@ -3374,37 +3444,40 @@ const FightingBuildTool = (() => {
     try {
       const source = await job.load;
       if (preview !== job) return;
-      const snapshot = FightingSnapshot.withSettings(source, { skillLocks: currentLocks(source) });
+      const loaded = FightingSnapshot.withSettings(source, { skillLocks: FightingCompare.currentLocks(source) });
+      // Every build searched keeps today's number of companies; a stored one may have another.
+      const snapshot = EconomyCore.forCount(loaded, FightingCore.companiesNow(loaded));
       const stored = readManualStore()[source.profile.userId];
       const draft = stored ? FightingCompare.cleanStrategy(source, stored) : FightingCompare.importBuild(snapshot);
-      const own = FightingCore.evaluateStrategy(ownPhaseGear(FightingCompare.withManualGear(snapshot, draft)), draft);
+      const own = FightingCore.evaluateStrategy(ownPhaseGear(FightingCompare.withManualGear(loaded, draft)), draft);
       const worker = job.worker = new Worker(WORKER_URL);
       worker.onerror = () => {
         worker.terminate();
         if (job === preview) update({ error: 'Search unavailable. Try opening the full tool.' });
       };
-      worker.onmessage = ({ data: { result, running } }) => {
+      worker.onmessage = ({ data: { result, running, error } }) => {
+        if (error) return worker.onerror();
         if (!running) { worker.terminate(); job.worker = null; }
         if (job !== preview) return;
         if (result.infeasible.length) return update({ error: result.infeasible.join(' ') });
-        update({ damage: own.figures.dailyDamage, running,
+        update({ damage: own.figures.dailyDamage, running, leftOut: leftOutText(source),
           picks: FightingSearch.pickRoles(result.frontier, snapshot.settings) });
       };
-      worker.postMessage({ snapshot, seed: SEED, until: Date.now() + INITIAL_MS });
+      worker.postMessage({ snapshot, seed: SEED, ms: INITIAL_MS });
     } catch (error) {
       job.worker?.terminate();
       if (preview === job) { preview = null; update({ error: error.message }); }
     }
   }
 
-  async function handleSubmit({ fromDashboard = false } = {}) {
-    const raw = $username.value.trim();
-    if (!raw) { setStatus('Please enter an in-game username.', true); $username.focus(); return; }
+  // The player the page was last asked for.
+  let asked = '';
+  async function load(username, { fromDashboard = false } = {}) {
+    asked = username;
     if (insecure()) { setStatus(insecure(), true); return; }
     // A load started over a stalled one replaces it: the old one's results
     // are dropped when they arrive.
     const mine = ++loadToken;
-    $go.disabled = true;
     replay = null;
     renderReplay();
     endRun();
@@ -3418,23 +3491,23 @@ const FightingBuildTool = (() => {
     restoreSteps.hide();
     steps.reset();
     try {
-      steps.setStep(1, 'active', { sub: `Searching for "${raw}"` });
-      const shared = fromDashboard && preview?.player.username.toLowerCase() === raw.toLowerCase()
+      steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
+      const shared = fromDashboard && preview?.player.username.toLowerCase() === username.toLowerCase()
         && preview.generation === toolCacheGeneration && Date.now() - preview.at < MARKET_TTL_MS ? preview : null;
-      const player = shared?.player ?? await resolveUsername(raw);
-      if (mine !== loadToken) return;
-      if (!player) { steps.markActiveAsError('No user found'); throw new Error(`No War Era user found with username "${raw}".`); }
-      await checkAlliance(player);
+      const player = shared?.player ?? (await findPlayer(username)).user;
+      if (shared) await checkAlliance(player);
       if (mine !== loadToken) return;
       steps.setStep(1, 'done', { count: `→ ${player.username}` });
-      try { window.history.replaceState(null, '', `#fighting-build?u=${encodeURIComponent(player.username)}`); } catch {}
+      writeHash('fighting-build', { u: player.username });
 
       const step = (n, state, info) => { if (mine === loadToken) steps.setStep(n, state, info); };
-      const loaded = await (shared?.load ?? loadMarket(player, { step, onPlanning(job) {
+      const loaded = await (shared?.load ?? loadMarket(player, { step, whole: true, onPlanning(job) {
         if (mine !== loadToken) return job.stop();
         loadPlans = job;
         step(5, 'active', { sub: 'Which companies run, who works where, with which tool, and what they make' });
       } }));
+      if (mine !== loadToken) return;
+      await readFor(loaded, ownBuilds(loaded));
       if (mine !== loadToken) return;
       step(5, 'done', { sub: '' });
       // Finish the preview at its latest round before using the full worker pool.
@@ -3442,7 +3515,7 @@ const FightingBuildTool = (() => {
       market = loaded;
       setStatus('');
       // A fresh load starts with the skills as they are; unlock any to let the search move points.
-      settings = { skillLocks: currentLocks() };
+      settings = { skillLocks: FightingCompare.currentLocks(market) };
       loadManual(currentSnapshot());
       selectedId = null;
       steps.fadeOut(300);
@@ -3455,14 +3528,8 @@ const FightingBuildTool = (() => {
       if (mine !== loadToken) return;
       steps.markActiveAsError(e.message);
       setStatus(e.message, true);
-    } finally {
-      if (mine === loadToken) $go.disabled = false;
     }
   }
-
-  $go.addEventListener('click', handleSubmit);
-  $username.addEventListener('keydown', e => { if (e.key === 'Enter') handleSubmit(); });
-  RecentPlayers.mount(document.getElementById('fb-recent'), u => { $username.value = u; handleSubmit(); });
 
   let restoredOnce = false, noticeShown = false;
   return {
@@ -3476,11 +3543,11 @@ const FightingBuildTool = (() => {
         } catch { notice.open = true; }
         noticeShown = true;
       }
-      const u = (params && params.get && params.get('u')) || '';
-      const b = params?.get?.('b');
+      const u = params.get('u') || '';
+      const b = params.get('b');
       if (b) {
         pendingShare = b;
-        try { window.history.replaceState(null, '', `#fighting-build${u ? `?u=${encodeURIComponent(u)}` : ''}`); } catch {}
+        writeHash('fighting-build', u ? { u } : {});
       }
       if (run) renderDataAge();
       if (market && document.getElementById('fb-debuff')) loadDebuff();
@@ -3491,8 +3558,7 @@ const FightingBuildTool = (() => {
         if (await restoreSearch(u, mine)) return takeShared();
         if (mine !== loadToken) return;
       }
-      if (u && (refresh || $username.value.toLowerCase() !== u.toLowerCase())) { $username.value = u; handleSubmit({ fromDashboard: true }); }
-      else if (!u && !$username.value) $username.focus();
+      if (refresh || asked.toLowerCase() !== u.toLowerCase()) load(u, { fromDashboard: true });
       takeShared();
     },
   };

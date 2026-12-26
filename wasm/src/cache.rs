@@ -60,14 +60,7 @@ impl<K: Hash + Eq, V, S: BuildHasher + Default> Recent<K, V, S> {
         if self.current.len() >= self.half && !self.current.contains_key(&key) {
             self.older = std::mem::take(&mut self.current);
         }
-        match self.current.entry(key) {
-            Entry::Occupied(entry) => {
-                let kept = entry.into_mut();
-                *kept = value;
-                kept
-            }
-            Entry::Vacant(entry) => entry.insert(value),
-        }
+        self.current.entry(key).insert_entry(value).into_mut()
     }
 }
 

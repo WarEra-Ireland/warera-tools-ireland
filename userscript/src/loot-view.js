@@ -13,14 +13,11 @@
 const LootView = (() => {
   const LM = LootMarket;
   const CSS = `
-    .lt-bar { display: flex; align-items: center; gap: 8px; padding: 0 4px; font-size: .75rem; color: var(--muted); }
-    .lt-bar button { margin-left: auto; padding: 0 8px; }
     .held { font-size: 1.1rem; font-variant-numeric: tabular-nums; }
     .basis { font-size: .75rem; color: var(--muted); }
     .what { white-space: nowrap; ${GameLook.stroke} }
     .cmp { display: grid; grid-template-columns: auto 1fr auto; gap: 5px 8px; align-items: center; margin-top: 9px; font-variant-numeric: tabular-nums; }
     .cmp-row { display: contents; color: var(--muted); }
-    .cmp-row i { display: block; height: 8px; border-radius: 99px; background: rgb(0 0 0 / .5); overflow: hidden; }
     .cmp-row b { display: block; height: 100%; border-radius: 99px; background: ${GameLook.bar('gray')}; }
     .cmp-row em { font-style: normal; text-align: right; }
     .cmp-row.win { color: var(--text); }
@@ -45,7 +42,7 @@ const LootView = (() => {
     .rar-pace b { display: block; height: 100%; border-radius: 99px; background: ${GameLook.bar('gray')}; }
     .rar-pct { text-align: right; color: var(--muted); }
     .rar-row.win .rar-pct { color: var(--go); }
-    .view:has(.lt-bar) { container: loot / inline-size; }
+    .view:has(.rar) { container: loot / inline-size; }
     @container loot (max-width: 340px) {
       .sec-head { flex-wrap: wrap; gap: 4px 7px; }
       .sec-head .grow:has(+ .verb + .what) { flex-basis: 100%; height: 0; }
@@ -54,48 +51,31 @@ const LootView = (() => {
       .rar-pct { font-size: .75rem; }
       .tags .tag { max-width: 100%; white-space: normal; }
     }
-    .load { padding: 10px 4px; font-size: .75rem; color: var(--muted); }
-    .load i { display: block; height: 6px; margin-bottom: 8px; border-radius: 99px; background: rgb(0 0 0 / .5); overflow: hidden; }
-    .load b { display: block; width: 35%; height: 100%; border-radius: 99px; background: ${GameLook.bar('green')}; animation: lt-slide 1.1s ease-in-out infinite alternate; }
-    @keyframes lt-slide { from { transform: translateX(0); } to { transform: translateX(186%); } }
-    @media (prefers-reduced-motion: reduce) { .load b { animation: none; width: 100%; opacity: .5; } }
   `;
 
-  const cap = (x) => x ? x[0].toUpperCase() + x.slice(1) : x;
-  const itemName = (item) => escapeHtml(cap(item.slot === 'weapon' ? item.code : item.slot));
-  const money = (x, d = 2) => x == null ? '—' : `${x < 0 ? '−' : ''}₿${Math.abs(x).toLocaleString('en', { minimumFractionDigits: d, maximumFractionDigits: d })}`;
-  // A sum of money: whole from a thousand up.
-  const sum = (x) => money(x, Math.abs(x) >= 1000 ? 0 : 2);
-  const count = (x) => Math.round(x).toLocaleString('en');
-  // One value over the one it is compared with, as a tag coloured by its sign.
-  const versus = (value, base, over) => {
+  const { itemName, sum } = LM;
+  // What one way pays over selling, as a tag coloured by its sign.
+  const versus = (value, base) => {
     const x = value / base - 1;
-    return `<span class="tag ${x >= 0 ? 'up' : 'down'}">${x < 0 ? '−' : '+'}${(Math.abs(x) * 100).toFixed(1)}% ${over}</span>`;
+    return `<span class="tag ${x >= 0 ? 'up' : 'down'}">${x < 0 ? '−' : '+'}${(Math.abs(x) * 100).toFixed(1)}% over selling</span>`;
   };
   const verb = (text, go) => `<b class="verb ${go ? 'go' : 'hold'}">${text}</b>`;
   const rarity = (r, text) => `<span class="what" style="color:${rarityColour(r)}">${text}</span>`;
   // Two bars to compare, each { label, v, win }, their sums to `places`.
   const bars = (rows, places = 2) => {
     const max = Math.max(...rows.map(r => r.v), 1e-9);
-    return `<div class="cmp">${rows.map(r => `<div class="cmp-row${r.win ? ' win' : ''}"><span>${r.label}</span><i><b style="width:${
+    return `<div class="cmp">${rows.map(r => `<div class="cmp-row${r.win ? ' win' : ''}"><span>${r.label}</span><i class="track"><b style="width:${
       (Math.max(0, r.v) / max * 100).toFixed(1)}%"></b></i><em>${places === 2 ? sum(r.v) : money(r.v, places)}</em></div>`).join('')}</div>`;
   };
 
-  let el = null, visible = false, market = null, loading = false, error = '', stepText = '', loadToken = 0;
+  let el = null, visible = false, market = null, loading = false, error = '', stepText = '';
 
   // --- What the game has loaded ---
-
-  // The player's inventory as the game last loaded it. The game asks for it
-  // two ways: on every page as the inventory with no owner named, and by
-  // name in its dismantle window.
-  const INVENTORY = ['inventory.getById', 'inventory.getMyInventory'];
-  const ownInventory = () => INVENTORY.map(name => ({ data: GameData.get(name), at: GameData.at(name) }))
-    .filter(x => x.data?.items).sort((a, b) => b.at - a.at)[0]?.data;
 
   // The player's loot: { scraps, cases: { code: count }, gear (the items not
   // equipped) }, or null until the game has loaded their inventory.
   function holdings() {
-    const inv = ownInventory();
+    const inv = Player.inventory();
     if (!inv) return null;
     const basics = inv.items.basics || {}, held = (k) => Number.isFinite(basics[k]) ? basics[k] : 0;
     const equipped = Player.equipped();
@@ -110,7 +90,7 @@ const LootView = (() => {
   // without a market or without a scrap or steel price on it.
   let judgedAt = '', judgedAs = null;
   function judged() {
-    const now = [market?.at.getTime(), ...INVENTORY.map(GameData.at), GameData.at('user.getMe'), GameData.at('inventory.equippedItems')].join('|');
+    const now = [market?.at.getTime(), Player.inventory()?.at, GameData.at('user.getMe'), GameData.at('inventory.equippedItems')].join('|');
     if (now !== judgedAt) {
       const own = holdings();
       judgedAt = now;
@@ -119,21 +99,15 @@ const LootView = (() => {
     return judgedAs;
   }
 
-  const gate = Player.gate;
-
   // --- Loading ---
 
   async function load({ fresh = false } = {}) {
-    const token = ++loadToken;
     loading = true;
     error = '';
     render();
     try {
-      const read = await LM.load({ fresh, step: (n, state, info) => { if (token === loadToken && state === 'active') { stepText = info?.sub || ''; render(); } } });
-      if (token !== loadToken) return;
-      market = read;
+      market = await LM.load({ fresh, step: (n, state, info) => { if (state === 'active') { stepText = info.sub; render(); } } });
     } catch (e) {
-      if (token !== loadToken) return;
       error = e.message;
     }
     loading = false;
@@ -178,7 +152,7 @@ const LootView = (() => {
       <div class="sec-head"><h3>Scraps</h3>${n ? `<span class="held">${count(n)}</span>` : ''}${per === 1 ? '<span class="basis">per scrap</span>' : ''}<span class="grow"></span>
         ${f.top ? `${verb('Craft', true)} ${rarity(best.rarity, name)}` : verb('Sell', false)}</div>
       ${bars([{ label: `Craft ${f.top ? '' : name}`, v: best.value * per, win: !!f.top }, { label: 'Sell', v: f.p.scrapPrice * per, win: !f.top }], per === 1 ? 3 : 2)}
-      <div class="tags">${f.top ? versus(best.value, f.p.scrapPrice, 'over selling') : ''}
+      <div class="tags">${f.top ? versus(best.value, f.p.scrapPrice) : ''}
         <span class="tag">${count(best.scraps)} scraps + ${best.steel} steel a craft</span>
         ${f.top && n ? `<span class="tag">${crafts ? `${count(crafts)} craft${crafts > 1 ? 's' : ''} held` : `${count(best.scraps - n)} scraps short`}</span>` : ''}${f.top ? thin(best) : ''}</div>
       ${rarityRows(f, n)}
@@ -192,7 +166,7 @@ const LootView = (() => {
     return `<section class="sec">
       <div class="sec-head">${head}${verb(c.opens ? 'Open' : 'Sell', c.opens)}</div>
       ${bars([{ label: 'Open', v: c.plan.open, win: c.opens }, { label: 'Sell', v: c.plan.sell, win: !c.opens }])}
-      ${c.opens ? `<div class="tags">${versus(c.plan.open, c.plan.sell, 'over selling')}</div>` : ''}
+      ${c.opens ? `<div class="tags">${versus(c.plan.open, c.plan.sell)}</div>` : ''}
     </section>`;
   }
 
@@ -213,20 +187,18 @@ const LootView = (() => {
 
   function render() {
     if (!el || !visible) return;
-    const who = gate();
-    if (who.wait) { el.innerHTML = `<p class="note">${escapeHtml(who.wait)}</p>`; return; }
-    if (!who.ok) { el.innerHTML = `<p class="note">${escapeHtml(who.message)}</p>`; return; }
+    const who = Player.gate();
+    if (!who.ok) { el.innerHTML = `<p class="note">${escapeHtml(who.wait || who.message)}</p>`; return; }
     if (!market && !loading && !error) { load(); return; }
     if (!market) {
-      el.innerHTML = loading ? `<div class="load"><i><b></b></i>${escapeHtml(stepText || 'Reading the market')}</div>`
-        : `<p class="note warn">${escapeHtml(error)}</p><div class="lt-bar"><button type="button" class="key" data-refresh>Try again</button></div>`;
+      el.innerHTML = loading ? `<div class="steps"><i class="on"><b></b></i></div><p class="note">${escapeHtml(stepText || 'Reading the market')}</p>`
+        : `<p class="note warn">${escapeHtml(error)}</p><div class="status"><button type="button" class="key" data-refresh>Try again</button></div>`;
       return;
     }
     const { own, f } = judged();
-    const time = market.at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const loaded = Math.max(...INVENTORY.map(name => GameData.at(name) || 0));
-    const stamp = `Prices at ${time}${loaded ? ` · inventory at ${new Date(loaded).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`;
-    el.innerHTML = `<div class="lt-bar"><span>${loading ? 'Reading the prices again…' : error ? `<span class="warn">${escapeHtml(error)}</span>` : stamp}</span>
+    const loaded = Player.inventory()?.at;
+    const stamp = `Prices at ${Figures.time(market.at)}${loaded ? ` · inventory at ${Figures.time(loaded)}` : ''}`;
+    el.innerHTML = `<div class="status"><span>${loading ? 'Reading the prices again…' : error ? `<span class="warn">${escapeHtml(error)}</span>` : stamp}</span>
         <button type="button" class="key" data-refresh ${loading ? 'disabled' : ''} title="Read the prices again">↻</button></div>
       ${f ? scrapSection(f, own) + f.cases.map(caseSection).join('') + gearSection(f, own)
           : '<p class="note">Nobody is buying scraps or selling steel now, so there is nothing to compare.</p>'}`;
@@ -272,7 +244,7 @@ const LootView = (() => {
   // that stands for a craft carries that craft's figure; an item just
   // crafted there is judged as any item held.
   function markTiles() {
-    const markFor = onInventory && gate().ok ? tileMarks() : null;
+    const markFor = onInventory && Player.gate().ok ? tileMarks() : null;
     if (!markFor) {
       if (marked) { ItemTiles.clear(); CraftWindow.clear(); }
       marked = false;
@@ -309,7 +281,7 @@ const LootView = (() => {
      */
     beside(inventory) {
       onInventory = inventory;
-      if (inventory && gate().ok && !market && !loading && !error) load();
+      if (inventory && Player.gate().ok && !market && !loading && !error) load();
       markTiles();
     },
   };

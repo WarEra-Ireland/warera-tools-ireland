@@ -3,9 +3,6 @@
  * The #clockin route and DOM names are retained for existing bookmarks.
  */
 const ClockInTool = (() => {
-  const $username = document.getElementById('clockin-username');
-  const $run = document.getElementById('clockin-go');
-  const $hint = document.getElementById('clockin-hint');
   const $summary = document.getElementById('clockin-summary');
   const $sumWorkers = document.getElementById('clockin-sum-workers');
   const $projection = document.getElementById('clockin-projection');
@@ -13,15 +10,14 @@ const ClockInTool = (() => {
   const $filterIdle = document.getElementById('clockin-filter-idle');
   const $sortRecent = document.getElementById('clockin-sort-recent');
   const $sortIdle = document.getElementById('clockin-sort-idle');
-  const steps = makeSteps(document.getElementById('clockin-steps'));
+  const steps = makeSteps(document.getElementById('clockin-steps'), ['Resolve username', 'Load companies & managers', 'Resolve manager profiles', 'Check activity & payroll']);
   const setStatus = makeStatus(document.getElementById('clockin-status'));
   let state = null;
   let runId = 0;
 
-  const ci_trpc = (endpoint, input) => trpc(endpoint, input, { retry: true, timeoutMs: 20000 });
-  const money = n => `₿${n.toLocaleString(undefined, { maximumFractionDigits: 3 })}`;
+  const money = n => `₿${Figures.num(n)}`;
   // Hourly wages to 4 decimals, the precision of the rate per point the game takes.
-  const wage = n => `₿${n.toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 4 })}/h`;
+  const wage = n => `₿${Figures.num(n, 4)}/h`;
 
   function timestamp(value) {
     const ms = value ? new Date(value).getTime() : NaN;
@@ -35,35 +31,28 @@ const ClockInTool = (() => {
     const ago = minutes < 1 ? 'just now' : minutes < 60 ? `${minutes}m ago`
       : minutes < 1440 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m ago`
       : `${Math.floor(minutes / 1440)}d ago`;
-    return `<span title="${escapeHtml(new Date(ms).toLocaleString())}">${ago}</span>`;
-  }
-
-  // The username's player (the shared lookup). Throws when no player has
-  // that name.
-  async function resolveUserId(username) {
-    const found = await lookupUsername(username, {
-      request: { timeoutMs: 20000 },
-      onProgress: (done, total, matches) => steps.setStep(1, 'active', {
-        sub: `Verifying among ${matches} match${matches === 1 ? '' : 'es'}`, count: `${done}/${total}` }),
-    });
-    if (!found.user) {
-      throw usernameLookupError(username, found, `Couldn't find a user called "${username}". ` +
-        'Double-check the spelling, or try again in a moment — the search API sometimes returns nothing on a hiccup.');
-    }
-    return { userId: found.user._id, username: found.user.username, country: found.user.country };
+    return `<span title="${escapeHtml(Figures.moment(ms))}">${ago}</span>`;
   }
 
   // `live`: whether this is still the account asked for.
   async function analyse(username, live) {
-    steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
-    const resolved = await resolveUserId(username);
-    steps.setStep(1, 'done', { count: resolved.username });
-    await checkAlliance(resolved);
+    const step = steps.setStepWhile(live);
+    step(1, 'active', { sub: `Searching for "${username}"` });
+    const { user } = await findPlayer(username, {
+      request: { timeoutMs: 20000 },
+      onProgress: (done, total, matches) => step(1, 'active', {
+        sub: `Verifying among ${matches} match${matches === 1 ? '' : 'es'}`, count: `${done}/${total}` }),
+      noMatch: `Couldn't find a user called "${username}". ` +
+        'Double-check the spelling, or try again in a moment — the search API sometimes returns nothing on a hiccup.',
+    });
+    step(1, 'done', { count: user.username });
 
-    const rows = await loadRows(resolved.userId, (n, status, detail) => { if (live()) steps.setStep(n, status, detail); });
+    const loaded = await loadRows(user._id, step), { rows } = loaded;
     if (!live()) return;
     steps.setStep(4, 'active', { sub: 'Pricing manager output and checking offers' });
-    state = { ownerUsername: resolved.username, rows };
+    state = { ownerUsername: user.username, rows };
+    const unread = missingText(loaded);
+    if (unread) setStatus(`${unread} Press Load to try again.`);
     if (rows.length) {
       try {
         const band = await priceRows(rows);
@@ -72,7 +61,7 @@ const ClockInTool = (() => {
         renderPlan(state);
       } catch (error) {
         if (!live()) return;
-        setStatus('Could not price manager changes. Showing activity and pay. ' + error.message, true);
+        setStatus(`Could not price manager changes. Showing activity and pay. ${error.message}${unread ? ` ${unread}` : ''}`, true);
       }
     }
     render();
@@ -80,34 +69,27 @@ const ClockInTool = (() => {
     steps.fadeOut(800);
   }
 
+  // Whether a row's manager didn't load: they may have one, so it is no vacancy.
+  const managerUnread = r => r.manager === undefined;
+
+  /*
+   *  The player's enabled companies: { rows: [{ company, manager (their
+   *  contract, null for none, undefined when it didn't load), profile }],
+   *  missing (the companies that didn't load, EmployeeTeam.records') }.
+   */
   async function loadRows(userId, step = () => {}) {
     step(2, 'active', { sub: 'Fetching companies' });
-    const companyIds = [];
-    let cursor;
-    do {
-      const page = await ci_trpc('company.getCompanies', {
-        userId, perPage: 100, ...(cursor ? { cursor } : {}),
-      });
-      companyIds.push(...(page?.items || []).map(c => typeof c === 'string' ? c : c._id));
-      cursor = page?.nextCursor;
-    } while (cursor);
-    const ids = [...new Set(companyIds)];
+    const page = await trpc('company.getCompanies', { userId, perPage: 100 }, { retry: true, timeoutMs: 20000 });
+    const ids = page?.items || [];
     const byCompany = ids.map(companyId => ({ companyId }));
-    const [companies, managers] = await Promise.all([
-      trpcMany('company.getById', byCompany),
+    const [{ companies, missing }, managers] = await Promise.all([
+      EmployeeTeam.records(ids),
       trpcMany('manager.getByCompanyId', byCompany),
     ]);
-    // A failed lookup is not an empty manager slot. Stop instead of reporting a false vacancy.
-    for (const result of [...companies, ...managers]) {
-      if (result.status === 'rejected') throw result.reason;
-    }
-    const rows = companies.flatMap((result, i) => {
-      const company = result.value;
-      if (!company || company.disabledAt) return [];
-      return [{ company, manager: managers[i].value, profile: null }];
-    });
+    const managerOf = new Map(ids.map((id, i) => [id, managers[i].status === 'fulfilled' ? managers[i].value || null : undefined]));
+    const rows = companies.filter(c => !c.disabledAt).map(company => ({ company, manager: managerOf.get(company._id), profile: null }));
     const managerIds = [...new Set(rows.map(r => r.manager?.user).filter(Boolean))];
-    step(2, 'done', { count: `${rows.length} companies · ${managerIds.length} managers` });
+    step(2, 'done', { count: `${rows.length} companies · ${managerIds.length} managers${missing.length ? ` · ${missing.length} didn't load` : ''}` });
 
     step(3, 'active', { sub: 'Loading manager names and activity', count: `0/${managerIds.length}` });
     const profiles = await trpcManyValues('user.getUserLite', managerIds.map(userId => ({ userId })), {
@@ -117,7 +99,16 @@ const ClockInTool = (() => {
     const profileById = new Map(managerIds.map((id, i) => [id, profiles[i]]));
     rows.forEach(row => { row.profile = profileById.get(row.manager?.user) || null; });
     step(3, 'done', { count: `${profiles.filter(Boolean).length}/${managerIds.length} profiles loaded` });
-    return rows;
+    return { rows, missing };
+  }
+
+  /** What of loadRows' answer didn't load, in words; empty when everything did. */
+  function missingText({ rows, missing }) {
+    const unread = rows.filter(managerUnread).map(r => r.company.name || ITEMS[r.company.itemCode]?.name || 'a company');
+    return [
+      missing.length ? EmployeeSummaryCard.missingText(missing, { what: 'The list and the figures' }) : '',
+      unread.length ? EmployeeSummaryCard.missingManagersText(unread) : '',
+    ].filter(Boolean).join(' ');
   }
 
   const $plan = document.getElementById('clockin-plan');
@@ -139,7 +130,9 @@ const ClockInTool = (() => {
     writeHash('clockin', params, { push: true });
   });
 
-  // Keep the dashboard's activity lookup independent of market and model availability.
+  // Keep the dashboard's activity lookup independent of market and model
+  // availability. A company whose manager didn't load gets no value, so
+  // nobody is hired or moved there.
   async function priceRows(rows, { includeOffers = true } = {}) {
     const by = rows.map(r => ({ companyId: r.company._id }));
     const [inputs, points, offers] = await Promise.all([
@@ -155,7 +148,7 @@ const ClockInTool = (() => {
       const productionPerPoint = points[i]?.productionPerPoint;
       const marginPerPP = market.list.find(p => p.code === r.company.itemCode)?.perPP;
       r.offer = offers[i]?.status === 'fulfilled' ? offers[i].value || null : undefined;
-      if (!Number.isFinite(productionPerPoint) || !Number.isFinite(marginPerPP)) return;
+      if (managerUnread(r) || !Number.isFinite(productionPerPoint) || !Number.isFinite(marginPerPP)) return;
       r.value = ManagerCore.companyValue({ productionPerPoint, marginPerPP, contract: r.manager, levels });
       if (r.offer) r.check = ManagerCore.offerCheck({ offer: r.offer, breakEvenRate: r.value.breakEvenRate, band, levels });
     });
@@ -163,8 +156,7 @@ const ClockInTool = (() => {
   }
 
   const daily = n => Number.isFinite(n) ? money(n) : '—';
-  const rateFormat = new Intl.NumberFormat('en', { minimumFractionDigits: 4, maximumFractionDigits: 6 });
-  const pointRate = n => Number.isFinite(n) ? `₿${rateFormat.format(n)}/pt/h` : '—';
+  const pointRate = n => Number.isFinite(n) ? `₿${Figures.num(n, 4, 6)}/pt/h` : '—';
   const companyLink = c => `<a href="${GAME_BASE}/company/${encodeURIComponent(c._id)}" target="_blank" rel="noopener">${escapeHtml(c.name || c.itemCode || 'Company')}</a>`;
   const managerName = r => escapeHtml(r.profile?.username || 'Current manager');
   function offerText(r) {
@@ -209,13 +201,13 @@ const ClockInTool = (() => {
     if (kind === 'hire') notes.push(offerText(r));
     if (option.verdict === 'slow') notes.push('May take longer to fill');
     if (kind === 'replace') notes.push(`Allow about ${option.gapHours} h to refill`);
-    if (availableAt) notes.push('Contract locked until ' + escapeHtml(new Date(availableAt).toLocaleString()));
+    if (availableAt) notes.push('Contract locked until ' + escapeHtml(Figures.moment(availableAt)));
     return [action, companyLink(company), notes.join(' · ')];
   }
 
   function renderPlan({ rows, band }) {
-    const contracts = rows.filter(r => r.manager);
-    const missing = rows.filter(r => !r.value).length;
+    const contracts = rows.filter(r => r.manager), unread = rows.filter(managerUnread).length;
+    const missing = rows.filter(r => !r.value && !managerUnread(r)).length;
     const { value, pay, profit } = ManagerCore.payrollTotals(rows);
     $totals.innerHTML = `<div class="clockin-heading"><strong>Daily earnings</strong>${profitHelp}<span class="clockin-caption">Recent trades</span></div>
       <div class="clockin-stats">
@@ -242,7 +234,7 @@ const ClockInTool = (() => {
         <div class="clockin-heading"><strong>Extra profit</strong>${changesHelp}<span class="clockin-caption">Gains may overlap</span></div>
         ${changes || `<p class="clockin-caption">${missing || !band ? 'No changes to show with the available prices.' : 'No changes clear the profit threshold.'}</p>`}
       </div>
-      <div class="clockin-caption">${contracts.length} managed · ${rows.length - contracts.length} vacant</div>`;
+      <div class="clockin-caption">${contracts.length} managed · ${rows.length - contracts.length - unread} vacant${unread ? ` · ${unread} not loaded` : ''}</div>`;
     $plan.hidden = false;
     selectTab(tabFor(hashParams()));
   }
@@ -278,20 +270,17 @@ const ClockInTool = (() => {
   }
 
   function render() {
-    if (!state) return;
     const now = Date.now();
     const rows = state.rows;
     const managers = rows.filter(r => r.manager);
     const active = managers.filter(r => r.manager.isInactive === false).length;
     const inactive = managers.filter(r => r.manager.isInactive === true).length;
-    const unknown = managers.length - active - inactive;
-    $sumWorkers.innerHTML = `${managers.length} <span class="sub">(${active} active · ${inactive} inactive${unknown ? ` · ${unknown} unknown` : ''} · ${rows.length - managers.length} vacancies)</span>`;
+    const unknown = managers.length - active - inactive, unread = rows.filter(managerUnread).length;
+    $sumWorkers.innerHTML = `${managers.length} <span class="sub">(${active} active · ${inactive} inactive${unknown ? ` · ${unknown} unknown` : ''} · ${rows.length - managers.length - unread} vacancies${unread ? ` · ${unread} not loaded` : ''})</span>`;
     $summary.style.display = '';
-    $hint.classList.add('hidden');
     renderProjection(rows);
 
-    let shown = rows.filter(r => !$filterIdle.checked || r.manager?.isInactive === true);
-    shown = shown.slice().sort((a, b) => {
+    const shown = rows.filter(r => !$filterIdle.checked || r.manager?.isInactive === true).sort((a, b) => {
       const aTime = timestamp(a.profile?.dates?.lastConnectionAt);
       const bTime = timestamp(b.profile?.dates?.lastConnectionAt);
       if (aTime == null) return bTime == null ? 0 : 1;
@@ -305,7 +294,7 @@ const ClockInTool = (() => {
     $workers.innerHTML = shown.map(r => {
       const { company, manager, profile, value } = r;
       const status = managerStatus(manager);
-      const name = manager ? `<a href="${GAME_BASE}/user/${encodeURIComponent(manager.user)}" target="_blank" rel="noopener">${escapeHtml(profile?.username || `User ${manager.user.slice(-6)}`)}</a>` : 'Vacant';
+      const name = manager ? `<a href="${GAME_BASE}/user/${encodeURIComponent(manager.user)}" target="_blank" rel="noopener">${escapeHtml(profile?.username || `User ${manager.user.slice(-6)}`)}</a>` : managerUnread(r) ? 'Manager not loaded' : 'Vacant';
       const pay = !Number.isFinite(manager?.hourlyWage) ? 'Wage unknown'
         : manager.isInactive ? `${wage(manager.hourlyWage)} (unpaid)` : wage(manager.hourlyWage);
       return `<div class="clockin-worker-card">
@@ -313,12 +302,12 @@ const ClockInTool = (() => {
           <div class="clockin-worker-name">${name}${manager ? `<span class="clockin-ago ${status.cls}">${status.label}</span>` : ''}</div>
           <a class="clockin-company" href="${GAME_BASE}/company/${encodeURIComponent(company._id)}" target="_blank" rel="noopener"><span class="clockin-company-name">${escapeHtml(company.name || 'Company')}</span></a>
           <div class="clockin-worker-meta">
-            ${!manager ? `<span class="clockin-item">${offerText(r)}</span>` : ''}
+            ${manager === null ? `<span class="clockin-item">${offerText(r)}</span>` : ''}
             ${value ? `<span class="clockin-item">Break-even <strong>${pointRate(value.breakEvenRate)}</strong></span>` : ''}
             ${manager && value ? `<span class="clockin-item">${value.points} ${value.points === 1 ? 'pt' : 'pts'} · ${pointRate(value.rate)}</span>
               <span class="clockin-item">Profit <strong>${daily(value.profitDay)}/day</strong></span>` : ''}
             ${manager ? `<span class="clockin-item">${pay}</span>
-              <span class="clockin-item">Bonus: <strong>${Number.isFinite(manager.productionBonusPercent) ? `+${manager.productionBonusPercent}%${manager.isInactive ? ' (inactive)' : ''}` : 'Unknown'}</strong></span>
+              <span class="clockin-item">Bonus: <strong>${Number.isFinite(manager.productionBonusPercent) ? `+${Figures.num(manager.productionBonusPercent)}%${manager.isInactive ? ' (inactive)' : ''}` : 'Unknown'}</strong></span>
               <span class="clockin-item">Last login: <strong>${dateHtml(profile?.dates?.lastConnectionAt, now)}</strong></span>
               <span class="clockin-item">Last care: <strong>${dateHtml(profile?.dates?.lastManagerCareAt, now)}</strong></span>
               ${manager.unpaidHours > 0 ? `<span class="clockin-item neg">${manager.unpaidHours} unpaid hours</span>` : ''}` : ''}
@@ -329,74 +318,50 @@ const ClockInTool = (() => {
   }
 
   /* ── Wire-up ────────────────────────────────────────────── */
-  async function run() {
-    const u = $username.value.trim();
-    if (!u) { $username.focus(); return; }
-
-    // Update the hash so this view is shareable. Preserve any extra
-    // params (like bypass=1) the user came in with so they survive the
-    // re-write — otherwise the gate can't see them after the run starts.
-    const params = hashParams();
-    params.set('u', u);
-    writeHash('clockin', params);
-
+  let asked = '';
+  async function run(username) {
+    asked = username;
     // A run still going for another account is overtaken, not waited on.
     const id = ++runId, live = () => id === runId;
-    $run.disabled = true;
-    $hint.classList.add('hidden');
     setStatus('');
     $plan.hidden = true;
     selectTab(tabs[1]);
     $workers.innerHTML = '';
     $summary.style.display = 'none';
-    if ($projection) $projection.style.display = 'none';
+    $projection.style.display = 'none';
     steps.reset();
     state = null;
     try {
-      await analyse(u, live);
+      await analyse(username, live);
       if (!live()) return;
-      RecentPlayers.remember(state?.ownerUsername);
-      // If the resolved name differs in case, rewrite the hash with the
-      // canonical form so refresh-by-URL stays stable. Same param-preserving
-      // pattern as above.
-      if (state?.ownerUsername && state.ownerUsername !== u) {
-        const q = hashParams();
-        q.set('u', state.ownerUsername);
-        writeHash('clockin', q);
-      }
+      RecentPlayers.remember(state.ownerUsername);
+      // The address gets the name as the game spells it; ?tab= stays.
+      const params = hashParams();
+      params.set('u', state.ownerUsername);
+      writeHash('clockin', params);
     } catch (e) {
       if (!live()) return;
       steps.markActiveAsError(e.message);
       setStatus(e.message, true);
-    } finally {
-      if (live()) $run.disabled = false;
     }
   }
 
-  $run.addEventListener('click', run);
-  $username.addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
-  RecentPlayers.mount(document.getElementById('clockin-recent'), u => { $username.value = u; run(); });
   $filterIdle.addEventListener('change', () => state && render());
   $sortRecent.addEventListener('change', () => state && render());
   $sortIdle.addEventListener('change',   () => state && render());
 
   return {
-    loadRows, priceRows,
+    loadRows, managerUnread, missingText, priceRows,
     /**
-     * Called by the router every time this view becomes active.
-     * Idempotent: if ?u= differs from the current input, update the
-     * field and re-run; otherwise show the tab ?tab= names.
-     * @param {URLSearchParams} [params]
+     * Called by the router every time this view becomes active. Runs again
+     * only for another name, or with `refresh`; otherwise shows the tab
+     * ?tab= names.
+     * @param {URLSearchParams} params
      */
     activate(params, { refresh = false } = {}) {
-      const u = (params && params.get('u'))
-             || new URLSearchParams(location.search).get('u');
-      if (u && (refresh || $username.value.toLowerCase() !== u.toLowerCase())) {
-        $username.value = u;
-        run();
-      } else if (!$username.value) {
-        $username.focus();
-      } else if (!$plan.hidden) selectTab(tabFor(params));
+      const u = params.get('u');
+      if (refresh || asked.toLowerCase() !== u.toLowerCase()) run(u);
+      else if (!$plan.hidden) selectTab(tabFor(params));
     },
   };
 })();

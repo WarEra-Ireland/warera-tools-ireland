@@ -17,15 +17,6 @@ const FightingBrief = (() => {
   const Compare = inNode ? require('../../js/fighting-compare.js') : FightingCompare;
 
   /**
-   * The skills a search leaves where the player has them: every modelled
-   * skill at its level now, as the site's page locks them on a fresh load.
-   */
-  function currentLocks(snapshot) {
-    const now = Core.effectiveSkills(snapshot, snapshot.profile.currentSkills || {});
-    return Object.fromEntries(Search.MODEL_SKILLS.filter(k => snapshot.config.skills[k]).map(k => [k, now[k].level]));
-  }
-
-  /**
    * The player's own build, valued: their skills and the gear and
    * ammunition they have equipped, as the site's tool drafts it, with the
    * food they eat and the pill they take ({ food, pill }, each an item's
@@ -37,8 +28,7 @@ const FightingBrief = (() => {
     return { strategy, result: Core.evaluateStrategy(Compare.withManualGear(snapshot, strategy), strategy) };
   }
 
-  const figuresOf = (result) => ({ ...result.figures });
-  const item = (e) => e && { code: e.code, rarity: e.rarity ?? null, stats: { ...e.stats }, price: e.price ?? null };
+  const item = (e) => e && { code: e.code, rarity: e.rarity ?? null, stats: e.stats, price: e.price ?? null };
 
   // What a build wears and uses in each of its phases, set against the
   // player's own: every slot's item with whether the player wears the same
@@ -63,15 +53,18 @@ const FightingBrief = (() => {
 
   /**
    * The brief of a search as it stands: { mine, picks, options, settings,
-   * searched }. `mine` is own()'s build, `report` what FightingSearch.search
+   * searched, infeasible (why nothing can be found, if so) }. `mine` is own()'s build, `report` what FightingSearch.search
    * or merge returned (null before the first round). mine: { figures,
-   * issues, priced, estimated, food, pill, pilled }; options: the foods and pills a
-   * build can use, each { code, rarity, price }.
+   * issues, priced, estimated, unread (the income left out because it
+   * couldn't be read, by name), leftOut (the companies whose income is
+   * left out because they didn't load, EconomyCore's `unread`), food,
+   * pill }; options: the foods and pills a build can use, each { code,
+   * rarity, price }.
    * Each pick: { role, label, build, explanation }, build null when the
    * search found none for the role (the explanation says why), else
-   * { figures, pilled, surplus (the self-funding pick's), loadout, buy
-   * (what the gear the player does not wear costs; null when a price is
-   * missing) }.
+   * { figures, pilled, surplus (the self-funding pick's), loadout, usage
+   * (what a day of it uses up), buy (what the gear the player does not wear
+   * costs; null when a price is missing) }.
    */
   function of(snapshot, mine, report) {
     const picks = (report?.picks || []).map(p => {
@@ -82,7 +75,7 @@ const FightingBrief = (() => {
       const toBuy = new Map(worn.phases.flatMap(ph => ph.gear).filter(g => g.item && !g.same)
         .map(g => [`${g.slot}|${g.item.code}|${JSON.stringify(g.item.stats)}`, g.item.price]));
       return { role: p.role, label: p.label, explanation: null, build: {
-        figures: figuresOf(result), pilled: !!result.pilled, surplus: p.surplus ?? null,
+        figures: result.figures, pilled: !!result.pilled, surplus: p.surplus ?? null,
         loadout: worn, usage: result.usage,
         buy: [...toBuy.values()].some(v => v == null) ? null : [...toBuy.values()].reduce((s, v) => s + v, 0),
       } };
@@ -90,17 +83,19 @@ const FightingBrief = (() => {
     const options = Compare.manualOptions(snapshot);
     const offered = (list) => list.map(o => ({ code: o.code, rarity: snapshot.config.items[o.code]?.rarity ?? null, price: o.price }));
     return {
-      mine: { figures: figuresOf(mine.result), issues: [...mine.result.issues], priced: mine.result.figures.dailyFightingCost != null,
+      mine: { figures: mine.result.figures, issues: mine.result.issues, priced: mine.result.figures.dailyFightingCost != null,
               estimated: mine.result.prices.some(p => p.source === 'nearest'),
-              food: mine.strategy.food ?? null, pill: mine.strategy.pill ?? null, pilled: !!mine.result.pilled },
+              unread: mine.result.ledger.filter(r => r.unread && r.enabled).map(r => r.label),
+              leftOut: mine.result.companies.unread.map(({ name, item, missing }) => ({ name, item, missing })),
+              food: mine.strategy.food ?? null, pill: mine.strategy.pill ?? null },
       picks,
       options: { foods: offered(options.foods), pills: offered(options.pills) },
       settings: { savingsTarget: snapshot.settings.savingsTarget, lossAllowance: snapshot.settings.lossAllowance },
-      searched: report ? { rounds: report.metadata.depth, builds: report.metadata.evaluated, kept: report.frontier.length } : null,
-      infeasible: report ? [...report.infeasible] : [],
+      searched: report ? { rounds: report.metadata.depth, builds: report.metadata.evaluated } : null,
+      infeasible: report ? report.infeasible : [],
     };
   }
 
-  return { currentLocks, own, of };
+  return { own, of };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = FightingBrief;

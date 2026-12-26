@@ -44,8 +44,6 @@
  *  works for a player of any country.
  * ═══════════════════════════════════════════════════════════════════ */
 const AdvisorTool = (() => {
-  const companyUrlFor = id => `${GAME_BASE}/company/${id}`;
-
   const CORE_BONUS_PCT = 5;
   const MOVE_COST_CONCRETE = 5;
   const TAX_WINDOW_DAYS = 7;
@@ -54,33 +52,20 @@ const AdvisorTool = (() => {
   const CONQUERED_CORE_TAX_PCT = 10;
 
   const $grid     = document.getElementById('adv-grid');
-  const $hint     = document.getElementById('adv-hint');
-  const $username = document.getElementById('adv-username');
-  const $go       = document.getElementById('adv-go');
   const $howto    = document.getElementById('adv-howto');
-  const steps     = makeSteps(document.getElementById('adv-steps'));
+  const steps     = makeSteps(document.getElementById('adv-steps'), ['Finding user', "Loading user's companies", 'Loading regions and taxes']);
   const setStatus = makeStatus(document.getElementById('adv-status'));
 
-  let lastResult = null;
-
   const adv_trpc = (endpoint, input) => trpc(endpoint, input, { retry: true });
-
-  // The username's player (the shared lookup), with their country for the
-  // alliance gate. Throws when no player has that name.
-  async function resolveUserId(username) {
-    const found = await lookupUsername(username, { onProgress: (done, total, matches) => steps.setStep(1, 'active', {
-      sub: `Verifying username among ${matches} match${matches === 1 ? '' : 'es'}`, count: `${done}/${total}` }) });
-    if (!found.user) throw usernameLookupError(username, found);
-    return { userId: found.user._id, username: found.user.username, country: found.user.country };
-  }
 
   const isCoreFor = (region, countryId) => !!region && region.initialCountry === countryId;
 
   // Employee output from location alone, as a percentage: the core bonus
   // minus the happiness employee tax takes (the employee model's rule, read
-  // into `loss` at load), a point of output per point.
-  const withLoss = side => ({ ...side, loss: EmployeeModel.api.taxHappinessLoss(side.tax ?? 0) });
-  const locationPct = side => (side.core ? CORE_BONUS_PCT : 0) - side.loss;
+  // into `loss` at load), a point of output per point. Null while the tax is
+  // unknown: its country didn't load.
+  const withLoss = side => ({ ...side, loss: side.tax == null ? null : EmployeeModel.api.taxHappinessLoss(side.tax) });
+  const locationPct = side => side.loss == null ? null : (side.core ? CORE_BONUS_PCT : 0) - side.loss;
 
   const finite = x => typeof x === 'number' && Number.isFinite(x);
 
@@ -132,6 +117,19 @@ const AdvisorTool = (() => {
   }
 
   /**
+   * The records of the countries behind the companies' employee tax, by id:
+   * each region's holder, who sets the rate, the country it started in, which
+   * gets a share of a conquered one's, and the owner's own. One that doesn't
+   * load is left out.
+   */
+  async function countriesOf(companies, regionsObj, homeCountryId) {
+    const ids = [...new Set([homeCountryId,
+      ...companies.flatMap(c => [regionsObj[c.region]?.country, regionsObj[c.region]?.initialCountry]).filter(Boolean)])];
+    const countries = await trpcManyValues('country.getCountryById', ids.map(countryId => ({ countryId })));
+    return Object.fromEntries(ids.map((id, i) => [id, countries[i]]).filter(([, country]) => country));
+  }
+
+  /**
    * Load and classify every company a user owns. Also used by the
    * dashboard's Migration card, so it reports progress through an optional
    * callback instead of touching this view's step panel.
@@ -139,33 +137,33 @@ const AdvisorTool = (() => {
    * @param {string} userId
    * @param {string} homeCountryId The owner's citizenship: their core regions are home.
    * @param {function(string, Object):void} [onStep] Called with (phase, info).
-   * @returns {Promise<{placements: Object[], homeRegions: Object[], home: Object}>}
+   * @returns {Promise<{placements: Object[], missing: Object[], homeRegions: Object[], home: Object}>}
+   *   `missing`: the companies that didn't load (EmployeeTeam.records').
    */
   async function loadPlacements(userId, homeCountryId, onStep) {
     if (!homeCountryId) throw new Error("Couldn't load this player's citizenship, so their core regions are unknown.");
     await EmployeeModel.ready;
     const companyList = await adv_trpc('company.getCompanies', { userId, perPage: 100 });
     const companyIds = companyList?.items || [];
-    if (!companyIds.length) return { placements: [], homeRegions: [], home: null };
+    if (!companyIds.length) return { placements: [], missing: [], homeRegions: [], home: null };
 
     onStep?.('companies', { done: 0, total: companyIds.length });
-    const settled = await trpcMany('company.getById',
-      companyIds.map(companyId => ({ companyId })),
-      { onProgress: (done, total) => onStep?.('companies', { done, total }) });
-    // Your own companies are the whole analysis, so a failure here is fatal
-    // rather than a gap to skip over.
-    const failed = settled.find(result => result.status === 'rejected');
-    if (failed) throw failed.reason;
-    const companies = settled.map(result => result.value).filter(Boolean);
+    // The largest read here, so it starts beside the companies. A failure is
+    // thrown where the regions are used.
+    const regionsRead = adv_trpc('region.getRegionsObject', {});
+    regionsRead.catch(() => {});
+    const { companies, missing } = await EmployeeTeam.records(companyIds, { onProgress: (done, total) => onStep?.('companies', { done, total }) });
 
     onStep?.('places', {});
     const byCompany = companies.map(c => ({ companyId: c._id }));
-    const [regionsObj, stats, rosters] = await Promise.all([
-      adv_trpc('region.getRegionsObject', {}),
+    const [regionsObj, countryById, stats, rosters] = await Promise.all([
+      regionsRead,
+      regionsRead.then(regions => countriesOf(companies, regions, homeCountryId)),
       // Wage history is a nice-to-have: a company without it just shows no
       // tax figure.
       trpcManyValues('work.getStatsByCompany', byCompany),
-      // Sizes the gain; a roster that doesn't load gets the stand-in below.
+      // Sizes the gain; a roster that doesn't load gets the stand-in below,
+      // and the gain is said to be rough (missingText).
       trpcManyValues('employee.getCompanyEmployees', byCompany),
     ]);
     const bonusPcts = rosters.map(rosterBonusPct);
@@ -173,27 +171,20 @@ const AdvisorTool = (() => {
     // Companies with no employees: what a hire would get from the owner's
     // Management and the company's manager (location is added per company).
     const empty = companies.map((c, i) => bonusPcts[i] == null ? i : -1).filter(i => i >= 0);
-    const standIn = new Map();
+    const standIn = new Map(), staffMissing = new Set(rosters.flatMap((roster, i) => roster ? [] : [i]));
     if (empty.length) {
       const [owner, managers] = await Promise.all([
         adv_trpc('user.getUserById', { userId }).catch(() => null),
-        trpcManyValues('manager.getByCompanyId', empty.map(i => byCompany[i])),
+        trpcMany('manager.getByCompanyId', empty.map(i => byCompany[i])),
       ]);
       const sk = owner?.skills?.management;
       const mgmtPct = EconomyCore.managementPct(sk?.total ?? sk?.level ?? 0);
       empty.forEach((i, k) => {
-        const m = managers[k];
+        const m = managers[k].value;
+        if (managers[k].status === 'rejected') staffMissing.add(i);
         standIn.set(i, mgmtPct + (m && !m.isInactive && finite(m.productionBonusPercent) ? m.productionBonusPercent : 0));
       });
     }
-
-    // Holders set the tax; a conquered region's first owner gets a share.
-    const countryIds = [...new Set([homeCountryId,
-      ...companies.flatMap(c => [regionsObj[c.region]?.country, regionsObj[c.region]?.initialCountry]).filter(Boolean)])];
-    const countries = await trpcManyValues('country.getCountryById',
-      countryIds.map(countryId => ({ countryId })));
-    const countryById = {};
-    countries.forEach((country, i) => { if (country) countryById[countryIds[i]] = country; });
 
     const home = countryById[homeCountryId] || null;
     const homeRegions = homeCoreRegions(regionsObj, homeCountryId);
@@ -221,79 +212,77 @@ const AdvisorTool = (() => {
         : taxShares.reduce((sum, s) => sum + (s.countryId === homeCountryId ? 0 : s.amount), 0);
 
       // Relative change in employee output from moving home: bonuses add,
-      // so the change in location points over the whole bonus.
-      const bonusPct = bonusPcts[i] ?? standIn.get(i) + locationPct(side);
-      const gain = homeSide
-        ? (locationPct(homeSide) - locationPct(side)) / (100 + bonusPct) * 100
-        : null;
+      // so the change in location points over the whole bonus. Null when it
+      // goes by a tax that is unknown: within the owner's own country both
+      // sides pay the same, so only a company with no employees, whose bonus
+      // is worked out here, needs it.
+      const taxKnown = homeSide?.tax != null && side.tax != null;
+      const bonusPct = bonusPcts[i] ?? (side.tax == null ? null : standIn.get(i) + locationPct(side));
+      const change = taxKnown ? locationPct(homeSide) - locationPct(side) : homeSide && status === 'not-core' ? CORE_BONUS_PCT : null;
+      const gain = change == null || bonusPct == null ? null : change / (100 + bonusPct) * 100;
 
       return {
-        company, side, homeSide, status, wages, taxPaid, taxShares, taxAbroad, gain, bonusPct,
+        company, side, homeSide, status, wages, historyMissing: !stats[i], staffMissing: staffMissing.has(i), taxPaid, taxShares, taxAbroad, gain, bonusPct,
         freeMove: (company.freeMoves || 0) >= 1,
       };
     });
 
     const order = { abroad: 0, 'not-core': 1, home: 2 };
     placements.sort((a, b) => order[a.status] - order[b.status] || (b.taxAbroad || 0) - (a.taxAbroad || 0));
-    return { placements, homeRegions, home };
+    return { placements, missing, homeRegions, home };
   }
 
-  async function analyse(username) {
-    steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
-    const resolved = await resolveUserId(username);
-    steps.setStep(1, 'done', { count: `→ ${resolved.username}` });
+  // `live`: whether this is still the player asked for. An overtaken run
+  // leaves the steps panel to the new one.
+  async function analyse(username, live) {
+    const step = steps.setStepWhile(live);
+    step(1, 'active', { sub: `Searching for "${username}"` });
+    const { user: player } = await findPlayer(username, { onProgress: (done, total, matches) => step(1, 'active', {
+      sub: `Verifying username among ${matches} match${matches === 1 ? '' : 'es'}`, count: `${done}/${total}` }) });
+    step(1, 'done', { count: `→ ${player.username}` });
 
-    // The alliance gate. The bypass=1 URL param lifts this for
-    // admin/debugging. Anyone else gets a hard block here, before any of
-    // the company loading runs.
-    await checkAlliance(resolved);
-
-    steps.setStep(2, 'active', { sub: 'Fetching company list' });
-    const result = await loadPlacements(resolved.userId, resolved.country, (phase, info) => {
+    step(2, 'active', { sub: 'Fetching company list' });
+    const result = await loadPlacements(player._id, player.country, (phase, info) => {
       if (phase === 'companies') {
-        steps.setStep(2, 'active', { sub: `Loading ${info.total} company details`, count: `${info.done}/${info.total}` });
+        step(2, 'active', { sub: `Loading ${info.total} company details`, count: `${info.done}/${info.total}` });
       } else if (phase === 'places') {
-        steps.setStep(2, 'done', {});
-        steps.setStep(3, 'active', { sub: 'Loading regions, taxes and wage history' });
+        step(2, 'done', {});
+        step(3, 'active', { sub: 'Loading regions, taxes and wage history' });
       }
     });
-    if (!result.placements.length) throw new Error(`"${resolved.username}" has no companies`);
-    steps.setStep(2, 'done', { count: `${result.placements.length} loaded` });
-    steps.setStep(3, 'done', {});
-    return { username: resolved.username, ...result };
+    if (!result.placements.length) throw new Error(`"${player.username}" has no companies`);
+    step(2, 'done', { count: `${result.placements.length} loaded${result.missing.length ? ` · ${result.missing.length} didn't load` : ''}` });
+    step(3, 'done', {});
+    return { username: player.username, ...result };
   }
 
-  function iconHtml(itemCode) {
-    const it = ITEMS[itemCode];
-    if (!it) return `<div class="icon-box"><span class="fallback">📦</span></div>`;
-    return `<div class="icon-box"><img src="images/${it.file}" alt="${it.name}" onerror="this.outerHTML='<span class=\\'fallback\\'>${it.fb}</span>'"></div>`;
-  }
-
-  const money = v => v == null ? '–' : v.toLocaleString(undefined, { maximumFractionDigits: v < 10 ? 2 : 0 });
+  const money = v => v == null ? '–' : Figures.num(v, 0, v < 10 ? 2 : 0);
   const signed = v => `${v >= 0 ? '+' : '−'}${fmt(Math.abs(v), 1)}%`;
 
   function renderSide(side, label) {
-    if (!side.region || !side.country) return `<div class="side"><div style="color:var(--muted)">Unknown location</div></div>`;
-    const taxClass = side.tax >= 12 ? 'tax-high' : side.tax >= 8 ? 'tax-mid' : 'tax-low';
+    if (!side.region) return `<div class="side"><div style="color:var(--muted)">Unknown location</div></div>`;
+    const taxClass = side.tax == null ? '' : side.tax >= 12 ? 'tax-high' : side.tax >= 8 ? 'tax-mid' : 'tax-low';
     return `
       <div class="side">
         <div class="label">${label}</div>
         <div class="country">
           <span class="region">${escapeHtml(side.region.name)}</span>
           <span class="controller">controlled by</span>
-          <span class="flag">${flag(side.country.code)}</span>
-          <span class="controller">${escapeHtml(side.country.name)}</span>
+          ${side.country ? `<span class="flag">${flag(side.country.code)}</span>
+          <span class="controller">${escapeHtml(side.country.name)}</span>` : '<span class="controller">a country that didn\'t load</span>'}
         </div>
         <div class="stats">
           <span><span class="stat-label">Core region</span> <span class="stat-value ${side.core ? 'pos' : 'tax-high'}">${side.core ? `Yes, +${CORE_BONUS_PCT}%` : 'No'}</span></span>
-          <span><span class="stat-label">Employee tax</span> <span class="stat-value ${taxClass}">${side.tax == null ? '?' : `${fmt(side.tax)}%`}</span></span>
+          <span><span class="stat-label">Employee tax</span> <span class="stat-value ${taxClass}">${side.tax == null ? 'Unknown' : `${fmt(side.tax)}%`}</span></span>
         </div>
         <div class="net" title="Core bonus minus what employee tax costs: employees lose the tax squared ÷ 60 in happiness, and each point is worth 1% output.">
           <span class="stat-label">Employee output from location</span>
-          <span class="net-val">${signed(locationPct(side))}</span>
+          <span class="net-val">${locationPct(side) == null ? 'Unknown' : signed(locationPct(side))}</span>
         </div>
       </div>`;
   }
+
+  const homeNameOf = home => home?.name || 'your country';
 
   function verdictFor(p) {
     if (p.status === 'home')     return { cls: 'optimal', text: '✓ Home' };
@@ -301,21 +290,21 @@ const AdvisorTool = (() => {
     return { cls: 'huge', text: `Abroad in ${p.side.country?.name || 'another country'}` };
   }
 
-  // `anyway`: moving costs output, so it's for funding home only.
-  function moveLine(p, homeRegions, homeName, anyway = false) {
-    const names = homeRegions.map(r => r.name);
-    const where = names.length > 1 && homeRegions[0].development === homeRegions[1].development
-      ? `any of ${homeName}'s core regions (${names.join(', ')})`
-      : names[0] || 'a core region';
+  // The best developed core region, or all that share its development.
+  // `anyway`: moving costs output, or may, so it's for funding home only.
+  function moveLine(p, homeRegions, home, anyway) {
+    const homeName = homeNameOf(home);
+    const best = homeRegions.filter(r => (r.development || 0) === (homeRegions[0].development || 0)).map(r => r.name);
+    const where = best.length > 1 ? `any of ${homeName}'s core regions (${best.join(', ')})` : best[0];
     const cost = p.freeMove
       ? '<strong>Free</strong> with your one-off v0.27 free move.'
       : `Costs ${MOVE_COST_CONCRETE} concrete.`;
-    return `<p>${anyway ? `To fund ${homeName} anyway: ` : ''}<strong>Move to ${escapeHtml(where)}.</strong> ${cost}</p>`;
+    return `<p>${anyway ? `To fund ${escapeHtml(homeName)} anyway: ` : ''}<strong>Move to ${escapeHtml(where)}.</strong> ${cost}</p>`;
   }
 
   function renderCard(p, homeRegions, home) {
     const { company, side, homeSide, status } = p;
-    const homeName = escapeHtml(home?.name || 'your country');
+    const homeName = escapeHtml(homeNameOf(home));
     const item = ITEMS[company.itemCode] || { name: company.itemCode || 'Unknown' };
     const verdict = verdictFor(p);
     const showCompanyName = company.name && company.name !== item.name;
@@ -327,10 +316,14 @@ const AdvisorTool = (() => {
     const taxTo = p.taxShares.length > 1
       ? `: about ${p.taxShares.map(shareTo).join(' and ')}`
       : ` went to ${country}`;
-    const taxLine = p.taxPaid == null
+    const taxLine = p.historyMissing
+      ? `<p class="breakdown">Couldn't load this company's wage history.</p>`
+      : p.wages == null
       ? `<p class="breakdown">No wage history for this company yet.</p>`
       : p.wages < 0.005
       ? `<p class="breakdown">No employee wages paid in the last ${TAX_WINDOW_DAYS} days, so no employee tax either.</p>`
+      : p.taxPaid == null
+      ? `<p>Over the last ${TAX_WINDOW_DAYS} days this company paid about <strong>₿${money(p.wages)}</strong> in wages. How much employee tax that was is unknown.</p>`
       : `<p>Over the last ${TAX_WINDOW_DAYS} days this company paid about <strong>₿${money(p.wages)}</strong> in wages, so roughly <strong>₿${money(p.taxPaid)}</strong> of employee tax${taxTo}.</p>`;
 
     let body;
@@ -344,7 +337,9 @@ const AdvisorTool = (() => {
       const homeShare = side.core ? `${homeName} gets only ${CONQUERED_CORE_TAX_PCT}% of it here, as the region's original owner`
         : `none of it reaches ${homeName} here`;
       let take;
-      if (status === 'not-core') {
+      if (p.gain == null) {
+        take = `<p>${escapeHtml(missingTax([p]))} What moving would do to employee output is unknown.</p>`;
+      } else if (status === 'not-core') {
         take = `<p>${homeName} controls ${escapeHtml(side.region?.name || 'this region')}, but it isn't one of ${homeName}'s core regions, so you miss the +${CORE_BONUS_PCT}% core bonus. Moving to a core region is about <strong>${signed(p.gain)}</strong> employee output.</p>`;
       } else if (p.gain >= 0.05) {
         take = `<p>Moving home is about <strong>${signed(p.gain)}</strong> employee output, and your employee tax would fund ${homeName} instead of ${country} (${homeShare}).</p>`;
@@ -359,17 +354,17 @@ const AdvisorTool = (() => {
           <div class="arrow">→</div>
           ${renderSide(homeSide, `In ${homeName}`)}
         </div>
-        ${take}${taxLine}${moveLine(p, homeRegions, homeName, status === 'abroad' && p.gain <= -0.05)}`;
+        ${take}${taxLine}${moveLine(p, homeRegions, home, status === 'abroad' && (p.gain == null || p.gain <= -0.05))}`;
     }
 
     return `
       <div class="adv-card${status === 'home' ? '' : ' expanded'}">
         <div class="card-head">
           <div class="title">
-            ${iconHtml(company.itemCode)}
+            ${iconBox(company.itemCode)}
             <span>${escapeHtml(item.name)}</span>
             ${showCompanyName ? `<span class="sub-title">· ${escapeHtml(company.name)}</span>` : ''}
-            <a href="${companyUrlFor(company._id)}" target="_blank" rel="noopener" class="link-icon" title="Open this company in War Era"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></a>
+            <a href="${GAME_BASE}/company/${company._id}" target="_blank" rel="noopener" class="link-icon" title="Open this company in War Era"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></a>
             ${freeBadge}
           </div>
           <div class="verdict ${verdict.cls}">${escapeHtml(verdict.text)}</div>
@@ -379,14 +374,35 @@ const AdvisorTool = (() => {
       </div>`;
   }
 
-  function summaryText(username, placements, home) {
+  // Where the employee tax didn't load; empty when it did everywhere.
+  function missingTax(placements) {
+    const own = placements.some(p => p.homeSide && p.homeSide.tax == null);
+    // A region the player's own country holds is told with that country.
+    const held = placements.filter(p => p.side.region && p.side.tax == null && !(own && p.status !== 'abroad')).map(p => p.side.region.name);
+    const where = [...new Set([...(own ? ['your own country'] : []), ...held])];
+    return where.length ? `Couldn't load the employee tax in ${where.join(' and ')}.` : '';
+  }
+
+  /** What didn't load, in words, and what that leaves out of loadPlacements' answer; empty when everything did. */
+  function missingText({ placements, missing }) {
+    const Card = EmployeeSummaryCard;
+    const rough = placements.filter(p => p.staffMissing && p.gain != null && p.status !== 'home').map(p => p.company.name || ITEMS[p.company.itemCode]?.name || 'a company');
+    return [
+      missing.length ? Card.missingText(missing, { what: 'The list and the figures' }) : '',
+      rough.length ? `Couldn't load who works at ${Card.listed(rough)}, so ${rough.length === 1 ? 'its gain is a rough figure' : 'their gains are rough figures'}.` : '',
+      missingTax(placements),
+    ].filter(Boolean).join(' ');
+  }
+
+  function summaryText(username, placements, home, missing) {
     const homeName = home?.name || 'their country';
     const abroad = placements.filter(p => p.status === 'abroad');
     const notCore = placements.filter(p => p.status === 'not-core');
     const away = abroad.length + notCore.length;
-    if (!away) return `All ${placements.length} of ${username}'s companies are home in ${homeName}'s core regions. ${flag(home?.code)}`;
+    const n = placements.length;
+    if (!away) return `${missing.length ? `The ${n} of ${username}'s companies that loaded ${n === 1 ? 'is' : 'are'}` : `All ${n} of ${username}'s companies are`} home in ${homeName}'s core regions. ${flag(home?.code)}`;
     const parts = [];
-    if (abroad.length) parts.push(`${abroad.length} of ${placements.length} companies are abroad`);
+    if (abroad.length) parts.push(missing.length ? `${abroad.length} of the ${n} companies that loaded ${abroad.length === 1 ? 'is' : 'are'} abroad` : `${abroad.length} of ${n} companies are abroad`);
     if (notCore.length) parts.push(`${notCore.length} ${notCore.length === 1 ? 'is' : 'are'} in ${homeName} but not a core region`);
     const foreignTax = placements.reduce((sum, p) => sum + (p.taxAbroad || 0), 0);
     if (foreignTax > 0) parts.push(`about ₿${money(foreignTax)} of employee tax went to foreign countries in the last ${TAX_WINDOW_DAYS} days`);
@@ -395,84 +411,57 @@ const AdvisorTool = (() => {
     return `${username}: ${parts.join(' · ')}.`;
   }
 
-  function render() {
-    if (!lastResult) return;
-    const { username, placements, homeRegions, home } = lastResult;
-    setStatus(summaryText(username, placements, home));
+  function render(result) {
+    const { username, placements, missing, homeRegions, home } = result;
+    const unread = missingText(result);
+    setStatus(`${summaryText(username, placements, home, missing)}${unread ? ` ${unread} Press Load to try again.` : ''}`);
     $grid.innerHTML = placements.map(p => renderCard(p, homeRegions, home)).join('');
     $howto.classList.remove('hidden');
   }
 
-  let runId = 0;
-  async function run() {
-    const username = $username.value.trim();
-    if (!username) { $username.focus(); return; }
-
-    // Make the current advisor view shareable as a URL. Preserve any
-    // extra params (like bypass=1) the user came in with so they survive
-    // the re-write — otherwise the gate can't see them after the run starts.
-    // replaceState keeps back-button history intact and (unlike a real
-    // navigation) does not fire hashchange, so this won't trigger a
-    // re-activation loop.
+  let runId = 0, asked = '';
+  async function run(username) {
+    asked = username;
+    // A shareable address, keeping its other parameters.
     const params = hashParams();
     params.set('u', username);
     writeHash('advisor', params);
 
     // A run still going for another player is overtaken: its result is dropped.
     const id = ++runId;
-    $go.disabled = true;
-    $hint.classList.add('hidden');
     setStatus('');
     $grid.innerHTML = '';
     $howto.classList.add('hidden');
     steps.reset();
     try {
-      const result = await analyse(username);
+      const result = await analyse(username, () => id === runId);
       if (id !== runId) return;
-      lastResult = result;
-      RecentPlayers.remember(lastResult.username);
+      RecentPlayers.remember(result.username);
       steps.fadeOut(400);
-      render();
+      render(result);
     } catch (e) {
       if (id !== runId) return;
       steps.hide();
       setStatus(e.message, true);
-    } finally {
-      if (id === runId) $go.disabled = false;
     }
   }
 
-  $go.addEventListener('click', run);
-  $username.addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
-  RecentPlayers.mount(document.getElementById('adv-recent'), u => { $username.value = u; run(); });
-
   $grid.addEventListener('click', e => {
-    if (e.target.closest('details, summary, button, a')) return;
-    const card = e.target.closest('.adv-card');
-    if (!card) return;
-    if (e.target.closest('.card-head')) {
-      card.classList.toggle('expanded');
-    }
+    const head = e.target.closest('.card-head');
+    if (head && !e.target.closest('a')) head.parentElement.classList.toggle('expanded');
   });
 
   return {
     loadPlacements,
+    missingText,
     /**
-     * Called by the router every time this view becomes active. Idempotent:
-     * if the username param differs from what's already in the input, the
-     * field is updated and analysis re-runs. Otherwise it's a no-op (or
-     * focuses the empty field).
-     * @param {URLSearchParams} [params]
+     * Called by the router every time this view becomes active: runs for a
+     * name not asked for yet, or again for the same one with `refresh`.
+     * @param {URLSearchParams} params
      */
     activate(params, { refresh = false } = {}) {
-      const u = (params && params.get('u'))
-             || new URLSearchParams(location.search).get('u');
-      if (u && (refresh || $username.value !== u)) {
-        $username.value = u;
-        run();
-      } else if (!$username.value) {
-        $username.focus();
-      }
+      const u = params.get('u');
+      if (refresh || asked !== u) run(u);
     }
   };
 })();

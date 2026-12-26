@@ -12,17 +12,11 @@
  *
  *  Data sources (all via the live game API your trpc() helper points at):
  *    - country.getAllCountries                → the country picker
- *    - user.getUsersByCountry (paginated) → list of citizens (_id, username, mu)
- *    - user.getUserById       (per citizen) → FULL profile: skills, dates, buffs
- *    - mu.getById             (per unique MU) → MU names
+ *    - user.getUsersByCountry (paginated)     → the ids of its citizens
+ *    - user.getUserById       (per citizen)   → name, MU, skills, dates, buffs
+ *    - mu.getById             (per unique MU) → MU names and pictures
  *
- *  Why getUserById and not getUserLite:
- *    getUserById is a superset of Lite and is the ONLY place the pill
- *    (buff/debuff) data lives. Confirmed from the official docs
- *    (api2.warera.io/docs → user.getUserById, input { userId }).
- *
- *  Field shapes below are all confirmed against REAL responses, not
- *  guessed. Citations are in the comments next to each reader.
+ *  getUserById and not getUserLite: only it has the pill (`buffs`).
  */
 const RosterTool = (() => {
   const PAGE_LIMIT = 100;
@@ -44,9 +38,8 @@ const RosterTool = (() => {
   // member lookup marks none and is asked again on the next call.
   function loadCountries() {
     countriesP ??= rs_trpc('country.getAllCountries', {}).then(list => {
-      const arr = Array.isArray(list) ? list : (list?.items || []);
       const all = {};
-      for (const c of arr) {
+      for (const c of list || []) {
         if (c?._id && c.name) all[countryKeyOf(c.name)] = { id: c._id, code: c.code, label: c.name, ally: false };
       }
       if (all[DEFAULT_COUNTRY]) countries = all;
@@ -79,27 +72,22 @@ const RosterTool = (() => {
   ];
   function onlineFilterBucket(hoursAgo) {
     if (hoursAgo == null) return 'over10';
-    for (const band of ONLINE_FILTER_BANDS) {
-      if (hoursAgo < band.maxHours) return band.key;
-    }
-    return 'over10';
+    return ONLINE_FILTER_BANDS.find(b => hoursAgo < b.maxHours).key;
   }
 
   const BAR_LOW  = 50;       // health/hunger % bands for colour
   const BAR_CRIT = 25;
 
-  /* ── DOM ──────────────────────────────────────────────────────────
-   * #roster-content and #roster-status are the existing required hooks.
-   * #roster-country-search / #roster-country-dropdown are the new
-   * country picker (replaces the old dead #roster-username/#roster-load). */
+  // --- DOM ---
   const $status   = document.getElementById('roster-status');
   const $content  = document.getElementById('roster-content');
   const $search   = document.getElementById('roster-country-search');
   const $dropdown = document.getElementById('roster-country-dropdown');
 
   /* ── State ────────────────────────────────────────────────────────── */
-  let countryKey = DEFAULT_COUNTRY;
+  let countryKey = null;     // the country shown or being loaded; none after a failed load, so it can be picked again
   let allRows    = [];        // built once per load, then filtered/sorted in place
+  let missing    = [];        // ids of the citizens whose profile couldn't be loaded
   let muInfo     = {};
   let sortKey    = 'name';
   let sortDir    = 'asc';
@@ -107,14 +95,9 @@ const RosterTool = (() => {
   let runId      = 0;
   let loadingKey = null;   // the country being loaded
 
-  /* ═══════════════════════════════════════════════════════════════════
-   *  COUNTRY PICKER
-   *  Typeahead over the game's country list. Search matches the official
-   *  display name (case-insensitive substring) — typing "bra" matches
-   *  "Brazil". Selecting a result updates the URL (same #roster?country=
-   *  pattern the old single-country version already used) and reloads
-   *  the roster for that country.
-   * ═══════════════════════════════════════════════════════════════════ */
+  // --- Country picker ---
+  // Typeahead over the game's country list, matching any part of the name.
+  // A pick updates the URL (#roster?country=) and loads that country.
   // An empty search suggests the alliance's members (every country while
   // they aren't known); a typed one lists every match, members first.
   function searchCountries(query) {
@@ -127,7 +110,6 @@ const RosterTool = (() => {
   }
 
   function renderDropdown(matches) {
-    if (!$dropdown) return;
     if (!matches.length) { $dropdown.classList.add('hidden'); $dropdown.innerHTML = ''; return; }
     $dropdown.innerHTML = matches.map(([key, c]) => `
       <div class="rs-country-opt" data-key="${escapeHtml(key)}">
@@ -139,22 +121,17 @@ const RosterTool = (() => {
   }
 
   function selectCountry(key) {
-    if (!countries[key] || key === countryKey) {
-      // Still close the dropdown even if re-picking the same country —
-      // otherwise it looks like the click did nothing.
-      if ($dropdown) { $dropdown.classList.add('hidden'); $dropdown.innerHTML = ''; }
-      if ($search) $search.value = '';
-      return;
-    }
+    // Closed for the country already on show too, or the click looks like it did nothing.
+    $dropdown.classList.add('hidden');
+    $dropdown.innerHTML = '';
+    $search.value = '';
+    if (!countries[key] || key === countryKey) return;
     countryKey = key;
-    try { writeHash('roster', new URLSearchParams({ country: countryKey }), { push: true }); } catch {}
-    if ($search) $search.value = '';
-    if ($dropdown) { $dropdown.classList.add('hidden'); $dropdown.innerHTML = ''; }
+    writeHash('roster', new URLSearchParams({ country: countryKey }), { push: true });
     run();
   }
 
   function wireCountryPicker() {
-    if (!$search) return; // HTML not updated yet on this page — degrade silently
     // The list loads on first use; the dropdown fills in once it has.
     const refresh = () => {
       renderDropdown(searchCountries($search.value));
@@ -165,18 +142,16 @@ const RosterTool = (() => {
     $search.addEventListener('input', refresh);
     $search.addEventListener('focus', refresh);
     document.addEventListener('click', (e) => {
-      if ($dropdown && !$dropdown.contains(e.target) && e.target !== $search) {
+      if (!$dropdown.contains(e.target) && e.target !== $search) {
         $dropdown.classList.add('hidden');
       }
     });
-    if ($dropdown) {
-      $dropdown.addEventListener('click', (e) => {
-        const opt = e.target.closest('.rs-country-opt');
-        if (opt) selectCountry(opt.dataset.key);
-      });
-    }
+    $dropdown.addEventListener('click', (e) => {
+      const opt = e.target.closest('.rs-country-opt');
+      if (opt) selectCountry(opt.dataset.key);
+    });
     $search.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { $dropdown?.classList.add('hidden'); $search.blur(); }
+      if (e.key === 'Escape') { $dropdown.classList.add('hidden'); $search.blur(); }
     });
   }
 
@@ -187,22 +162,11 @@ const RosterTool = (() => {
 
   const rs_trpc = (ep, input) => trpc(ep, input, { retry: true });
 
-  /* ── Status helper ────────────────────────────────────────────────── */
-  function setStatus(text, isError = false) {
-    if (!$status) return;
-    if (!text) { $status.classList.add('hidden'); return; }
-    $status.textContent = text;
-    $status.insertAdjacentHTML('beforeend', lendLink(text));
-    $status.classList.toggle('error', isError);
-    $status.classList.remove('hidden');
-  }
+  const { setStatus, reportRateLimit } = makeStatusWithWaits($status);
 
-  /* ═══════════════════════════════════════════════════════════════════
-   *  PURE LOGIC  (no DOM, no globals — unit-tested against real captures)
-   * ═══════════════════════════════════════════════════════════════════ */
+  // --- Reading a citizen (no DOM) ---
 
-  // Health / hunger live UNDER skills as { currentBarValue, total }
-  // (confirmed: getUserLite/getUserById responses). Returns
+  // Health / hunger live UNDER skills as { currentBarValue, total }. Returns
   // { pct, cur, label } or null if absent. `cur` (raw points) is kept
   // separate from `pct` because each player's `total` (cap) differs with
   // their hunger/health skill level — sorting by % would rank a small-cap
@@ -220,9 +184,7 @@ const RosterTool = (() => {
 
   // Buffs and debuffs are SEPARATE named fields inside the `buffs` object:
   //   buff   → buffs.buffCodes  (array) + buffs.buffEndAt   (ISO)
-  //            confirmed from KyleTheTank's getUserById response
   //   debuff → buffs.debuffCodes(array) + buffs.debuffEndAt (ISO)
-  //            confirmed from RevanEire's  getUserById response
   // NB: the same code (e.g. "cocain") can be a buff OR a debuff depending
   // which field it's in — so good/bad comes from the FIELD, never the code.
   // We return the raw timestamp; "is it active right now" is decided at
@@ -249,7 +211,6 @@ const RosterTool = (() => {
   }
 
   function onlineKind(hoursAgo) {
-    if (hoursAgo == null) return 'dead';
     if (hoursAgo < ONLINE_FRESH) return 'fresh';
     if (hoursAgo < ONLINE_STALE) return 'stale';
     return 'dead';
@@ -258,20 +219,16 @@ const RosterTool = (() => {
   // Turn a raw (list + full profile merged) citizen into a display row.
   // Computes everything once so filter/sort never recompute classify/parse.
   function buildRow(c) {
-    const lastIso = c?.dates?.lastConnectionAt;          // confirmed: dates.lastConnectionAt
+    const lastIso = c?.dates?.lastConnectionAt;
     const lastMs  = lastIso ? new Date(lastIso).getTime() : null;
-    // rankings.weeklyUserDamages.value confirmed against RA3BURN's real
-    // getUserById response (3,496,461 → matched the in-game "3.5M" card
-    // exactly, including the #984 rank). Daily damage isn't a thing the
-    // game tracks/shows, so weekly is the figure we're using.
+    // Weekly, because the game keeps no daily damage figure.
     const weeklyDmg = c?.rankings?.weeklyUserDamages?.value;
     return {
-      raw:          c,
       _id:          c._id,
       username:     c.username || c._id,
-      avatarUrl:    c.avatarUrl || null,                   // confirmed: RA3BURN's getUserById capture
-      mu:           c.mu || null,                          // from getUsersByCountry
-      level:        c?.leveling?.level ?? null,            // confirmed: leveling.level
+      avatarUrl:    c.avatarUrl || null,
+      mu:           c.mu || null,
+      level:        c?.leveling?.level ?? null,
       build:        skillBuild(c.skills),
       health:       statBar(c, 'health'),
       hunger:       statBar(c, 'hunger'),
@@ -319,9 +276,9 @@ const RosterTool = (() => {
   }
 
   const SORTERS = {
-    name:    (r) => (r.username || '').toLowerCase(),
+    name:    (r) => r.username.toLowerCase(),
     level:   (r) => r.level ?? -1,
-    build:   (r) => BUILD_ORDER[r.build.kind] ?? -1,
+    build:   (r) => BUILD_ORDER[r.build.kind],
     health:  (r) => r.health ? r.health.cur : -1,
     hunger:  (r) => r.hunger ? r.hunger.cur : -1,
     weekly:  (r) => r.weeklyDamage ?? -1,
@@ -332,12 +289,7 @@ const RosterTool = (() => {
   function compareRows(a, b, key, dir, ctx) {
     if (key === 'pill') return comparePill(a, b, dir, ctx.now);   // bespoke: see comparePill
     const va = SORTERS[key](a, ctx), vb = SORTERS[key](b, ctx);
-    let c;
-    if (typeof va === 'string' || typeof vb === 'string') {
-      c = String(va).localeCompare(String(vb));
-    } else {
-      c = va < vb ? -1 : va > vb ? 1 : 0;
-    }
+    const c = typeof va === 'string' ? va.localeCompare(vb) : va < vb ? -1 : va > vb ? 1 : 0;
     return dir === 'asc' ? c : -c;
   }
 
@@ -373,14 +325,12 @@ const RosterTool = (() => {
 
   /* ── Formatting helpers ───────────────────────────────────────────── */
   function fmtAgoHours(hoursAgo) {
-    if (hoursAgo == null || !isFinite(hoursAgo)) return 'never';
     if (hoursAgo < 1) return 'just now';
     if (hoursAgo < 24) return `${Math.floor(hoursAgo)}h ago`;
     return `${Math.floor(hoursAgo / 24)}d ago`;
   }
 
   function fmtRemaining(ms) {
-    if (ms <= 0) return '0m';
     const mins = Math.floor(ms / 60000);
     if (mins < 60) return `${mins}m`;
     const h = Math.floor(mins / 60), m = mins % 60;
@@ -398,9 +348,9 @@ const RosterTool = (() => {
       const input = { countryId, limit: PAGE_LIMIT };
       if (cursor) input.cursor = cursor;
       const page = await rs_trpc('user.getUsersByCountry', input);
-      const arr = page?.items ?? page?.data ?? (Array.isArray(page) ? page : []);
+      const arr = page?.items ?? [];
       items.push(...arr);
-      const next = page?.nextCursor ?? page?.cursor ?? null;
+      const next = page?.nextCursor;
       if (!next || arr.length === 0) break;
       cursor = next;
     }
@@ -409,21 +359,21 @@ const RosterTool = (() => {
 
   // Hydrate each citizen with the FULL profile (getUserById), sent as tRPC
   // batches so a few hundred citizens cost a handful of requests instead of
-  // one each. A citizen whose full profile fails keeps the listing row we
-  // already have.
+  // one each. The listing holds only ids, so a citizen whose profile fails has
+  // nothing to show: they come back in `missing` instead.
   async function fetchFullProfiles(citizens) {
     const fulls = await trpcManyValues('user.getUserById',
       citizens.map(c => ({ userId: c._id })));
-    return citizens.map((c, index) => fulls[index] ? { ...c, ...fulls[index] } : c);
+    return {
+      loaded:  citizens.flatMap((c, index) => fulls[index] ? [{ ...c, ...fulls[index] }] : []),
+      missing: citizens.filter((_, index) => !fulls[index]).map(c => c._id),
+    };
   }
 
   async function fetchMuNames(citizens) {
     const muIds = [...new Set(citizens.map(c => c.mu).filter(Boolean))];
     const info = {};
     const mus = await trpcManyValues('mu.getById', muIds.map(muId => ({ muId })));
-    // avatarUrl confirmed: same field name as users, also present on
-    // mu.getById per the MU tool's avatarOf(). Same call as before —
-    // we were already fetching this object just to read .name.
     mus.forEach((mu, index) => {
       if (mu?.name) info[muIds[index]] = { name: mu.name, avatarUrl: mu.avatarUrl || null };
     });
@@ -438,14 +388,9 @@ const RosterTool = (() => {
    *  (which is already a CSS variable, so dark/light both just work).
    * ═══════════════════════════════════════════════════════════════════ */
   const ICONS = {
-    // Real game icons — captured via Inspect Element directly off WarEra's
-    // own profile pages (not redrawn/approximated). buff = mdi-pill,
-    // debuff = mdi-pill-off (same base shape + a diagonal strike). Both use
-    // fill="currentColor" with a solid path, matching the source exactly —
-    // unlike our other hand-drawn stroke icons. Colour still comes from the
-    // surrounding .rs-buff/.rs-debuff CSS class, same as before.
+    // The game's own icons for a buff (mdi-pill) and a debuff (mdi-pill-off).
     arrowUp:  '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M4.22,11.29L11.29,4.22C13.64,1.88 17.43,1.88 19.78,4.22C22.12,6.56 22.12,10.36 19.78,12.71L12.71,19.78C10.36,22.12 6.56,22.12 4.22,19.78C1.88,17.43 1.88,13.64 4.22,11.29M5.64,12.71C4.59,13.75 4.24,15.24 4.6,16.57L10.59,10.59L14.83,14.83L18.36,11.29C19.93,9.73 19.93,7.2 18.36,5.64C16.8,4.07 14.27,4.07 12.71,5.64L5.64,12.71Z"/></svg>',
-    arrowDown:'<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M22.11 21.46L2.39 1.73L1.11 3L6.81 8.7L4.22 11.29C1.88 13.64 1.88 17.43 4.22 19.78C6.56 22.12 10.36 22.12 12.71 19.78L15.39 17.19L20.84 22.73L22.11 21.46M4.6 16.57C4.24 15.24 4.59 13.5 5.64 12.71L8.23 10.12L9.64 11.53L4.6 16.57M10.78 7.58L9.36 6.16L11.29 4.22C13.64 1.88 17.43 1.88 19.78 4.22C22.12 6.56 22.12 10.36 19.78 12.71L17.85 14.65L16.43 13.23L18.36 11.29C19.93 7.2 18.36 5.64C16.8 4.07 14.27 4.07 12.71 5.64L10.78 7.58Z"/></svg>',
+    arrowDown:'<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M22.11 21.46L2.39 1.73L1.11 3L6.81 8.7L4.22 11.29C1.88 13.64 1.88 17.43 4.22 19.78C6.56 22.12 10.36 22.12 12.71 19.78L15.3 17.19L20.84 22.73L22.11 21.46M4.6 16.57C4.24 15.24 4.59 13.75 5.64 12.71L8.23 10.12L9.64 11.53L4.6 16.57M10.78 7.58L9.36 6.16L11.29 4.22C13.64 1.88 17.43 1.88 19.78 4.22C22.12 6.56 22.12 10.36 19.78 12.71L17.85 14.65L16.43 13.23L18.36 11.29C19.93 9.73 19.93 7.2 18.36 5.64C16.8 4.07 14.27 4.07 12.71 5.64L10.78 7.58Z"/></svg>',
     sword:    '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="19" x2="19" y2="5"/><polyline points="13 5 19 5 19 11"/><line x1="19" y1="19" x2="5" y2="5"/><polyline points="11 5 5 5 5 11"/></svg>',
     coin:     '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M9.5 9.5c0-1.2 1-2 2.5-2s2.5.8 2.5 2-1 1.6-2.5 2.5-2.5 1.3-2.5 2.5 1 2 2.5 2 2.5-.8 2.5-2"/></svg>',
     overlap:  '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.5" cy="12" r="6.5"/><circle cx="14.5" cy="12" r="6.5"/></svg>',
@@ -467,18 +412,13 @@ const RosterTool = (() => {
     const labels = { combat: 'War Mode', economy: 'Economy', mixed: 'Mixed', unknown: '–' };
     const icon   = { combat: ICONS.sword, economy: ICONS.coin, mixed: ICONS.overlap, unknown: '' };
     const tooltip = build.ratio != null
-      ? `${build.ratio.toFixed(0)}% combat skills`
+      ? `${Figures.num(build.ratio, 0)}% combat skills`
       : 'Too few skill points to classify';
     return `<span class="rs-build ${build.kind}" title="${tooltip}">${icon[build.kind]}${labels[build.kind]}</span>`;
   }
 
-  // Pill cell shows any ACTIVE buff and/or debuff with time left. Labelled
-  // generically ("Pill" / "Debuff") rather than the raw code (e.g. "cocain")
-  // per request — the underlying code is still in the title tooltip in case
-  // it's ever useful, just not in the visible chip text.
-  // A player can never hold both at once (confirmed), but the buff/debuff
-  // branches stay independent rather than else-if, since that's a true
-  // fact about the GAME, not something to hardcode as a code invariant.
+  // Any ACTIVE buff or debuff with its time left. The pill's code (e.g.
+  // "cocain") is in the tooltip only. The game never runs both at once.
   function renderPill(effects, now) {
     const out = [];
     if (effectActive(effects.buff, now)) {
@@ -493,20 +433,11 @@ const RosterTool = (() => {
     return out.join(' ');
   }
 
-  // Use the same initial fallback as the MU tool.
-  function renderMuAvatar(name, avatarUrl) {
-    const initial = (name || '?').slice(0, 1).toUpperCase();
-    if (avatarUrl && /^https?:\/\//.test(avatarUrl)) {
-      return `<img class="rs-mu-avatar" src="${escapeHtml(avatarUrl)}" alt="" data-initial="${escapeHtml(initial)}" onerror="var d=document.createElement('span');d.className='rs-mu-avatar';d.textContent=this.dataset.initial;this.replaceWith(d)">`;
-    }
-    return `<span class="rs-mu-avatar">${escapeHtml(initial)}</span>`;
-  }
-
   function renderMu(row) {
     if (!row.mu) return `<span class="rs-mu rs-none">none</span>`;
     const info = muInfo[row.mu];
-    const name = info?.name || 'unit';
-    return `<span class="rs-mu">${renderMuAvatar(name, info?.avatarUrl)}<a href="${GAME_BASE}/mu/${escapeHtml(row.mu)}" target="_blank" rel="noopener">${escapeHtml(name)}</a></span>`;
+    const name = info?.name || 'unit not loaded';
+    return `<span class="rs-mu">${avatarHtml('rs-mu-avatar', name, info?.avatarUrl)}<a href="${GAME_BASE}/mu/${escapeHtml(row.mu)}" target="_blank" rel="noopener">${escapeHtml(name)}</a></span>`;
   }
 
   function renderOnline(row) {
@@ -515,31 +446,16 @@ const RosterTool = (() => {
     return `<span class="rs-online ${onlineKind(hoursAgo)}">${escapeHtml(fmtAgoHours(hoursAgo))}</span>`;
   }
 
-  // Abbreviates like the game's own UI cards do. Confirmed against two real
-  // captures: 3,496,461 -> game showed "3.5M"; 9,439,967 -> game showed
-  // "9.44M". Both round to 3 significant figures with trailing zeros
-  // trimmed (3.5 not 3.50; 9.44 not 9.440) — that's the rule this matches,
-  // rather than a fixed decimal count, since the two examples have
-  // different decimal lengths.
-  function fmtAbbrev(n) {
-    if (n == null || !isFinite(n)) return '–';
-    const sign = n < 0 ? '-' : '';
-    n = Math.abs(n);
-    const round3sf = (v) => {
-      if (v === 0) return '0';
-      const digits = Math.max(0, 2 - Math.floor(Math.log10(v)));
-      return (Math.round(v * 10 ** digits) / 10 ** digits).toString();
-    };
-    if (n >= 1e6) return sign + round3sf(n / 1e6) + 'M';
-    if (n >= 1e3) return sign + round3sf(n / 1e3) + 'K';
-    return sign + Math.round(n).toString();
+  // Abbreviates as the game's own cards do: 3 significant figures, trailing
+  // zeros trimmed (3,496,461 is 3.5M; 9,439,967 is 9.44M).
+  function abbreviated(v) {
+    const x = Number(v.toPrecision(3)), step = [[1e9, 'B'], [1e6, 'M'], [1000, 'K']].find(([size]) => x >= size);
+    return step ? `${Figures.num(x / step[0], 0, 2)}${step[1]}` : Figures.num(x, 0);
   }
 
-  // Number only, abbreviated to match the game's own display style
-  // (e.g. "3.5M", "684K", "920") — no tier/rank badge, per request.
   function renderWeekly(row) {
     if (row.weeklyDamage == null) return `<span class="rs-online dead">–</span>`;
-    return `<span title="${row.weeklyDamage.toLocaleString()}">${fmtAbbrev(row.weeklyDamage)}</span>`;
+    return `<span title="${Figures.num(row.weeklyDamage)}">${abbreviated(row.weeklyDamage)}</span>`;
   }
 
   // Column definitions drive both the header (with sort arrows) and which
@@ -599,24 +515,14 @@ const RosterTool = (() => {
       </div>`;
   }
 
-  // Show the player’s initial when the avatar is missing or fails to load.
-  function renderAvatar(row) {
-    const initial = (row.username || '?').slice(0, 1).toUpperCase();
-    const src = row.avatarUrl;
-    if (src && /^https?:\/\//.test(src)) {
-      return `<span class="rs-avatar"><img src="${escapeHtml(src)}" alt="" onerror="this.parentElement.textContent='${escapeHtml(initial)}'"></span>`;
-    }
-    return `<span class="rs-avatar">${escapeHtml(initial)}</span>`;
-  }
-
   function renderRows(rows, now) {
     if (!rows.length) {
       return `<tr><td colspan="${COLUMNS.length}" class="rs-empty">No players match these filters.</td></tr>`;
     }
     return rows.map(r => `
       <tr>
-        <td class="rs-name">${renderAvatar(r)}<a href="${GAME_BASE}/user/${escapeHtml(r._id)}" target="_blank" rel="noopener">${escapeHtml(r.username)}</a></td>
-        <td class="rs-lvl">${r.level ?? '–'}</td>
+        <td class="rs-name">${avatarHtml('rs-avatar', r.username, r.avatarUrl)}<a href="${GAME_BASE}/user/${escapeHtml(r._id)}" target="_blank" rel="noopener">${escapeHtml(r.username)}</a></td>
+        <td>${r.level ?? '–'}</td>
         <td>${renderBuild(r.build)}</td>
         <td>${renderPill(r.effects, now)}</td>
         <td>${renderBar(r.health)}</td>
@@ -625,6 +531,20 @@ const RosterTool = (() => {
         <td>${renderMu(r)}</td>
         <td>${renderOnline(r)}</td>
       </tr>`).join('');
+  }
+
+  // What couldn't be loaded, each a link to the game: with no answer there is
+  // no name to give. Citizens are left out of the table, units out of the filter.
+  function renderMissing() {
+    const units = [...new Set(allRows.map(r => r.mu).filter(Boolean))];
+    const line = (ids, total, { what, where, link, kind }) => {
+      if (!ids.length) return '';
+      const one = ids.length === 1;
+      const links = ids.slice(0, 10).map((id, i) => `<a href="${GAME_BASE}/${kind}/${escapeHtml(id)}" target="_blank" rel="noopener">${i + 1}</a>`).join(', ');
+      return `<div class="status">${ids.length} of ${total} ${what} couldn't be loaded and ${one ? "isn't" : "aren't"} in the ${where}. ${link}${one ? '' : 's'} in the game: ${links}${ids.length > 10 ? '…' : ''}</div>`;
+    };
+    return line(missing, missing.length + allRows.length, { what: 'citizens', where: 'table', link: 'Profile', kind: 'user' })
+      + line(units.filter(id => !muInfo[id]), units.length, { what: 'military units', where: 'MU filter', link: 'Unit', kind: 'mu' });
   }
 
   // Build the filter controls (rendered ONCE per load; values reflect state).
@@ -685,6 +605,7 @@ const RosterTool = (() => {
         </label>
         <button type="button" class="rs-clear" data-clear>Clear filters</button>
       </div>
+      ${renderMissing()}
       <div class="rs-summary-host"></div>
       <div class="rs-table-host"></div>`;
   }
@@ -697,71 +618,52 @@ const RosterTool = (() => {
     const shown = allRows.filter(r => matchesFilters(r, filters, now));
     shown.sort((a, b) => compareRows(a, b, sortKey, sortDir, ctx));
 
-    const summaryHost = $content.querySelector('.rs-summary-host');
-    const tableHost   = $content.querySelector('.rs-table-host');
-    if (summaryHost) summaryHost.innerHTML = renderSummary(shown, now);
-    if (tableHost) {
-      tableHost.innerHTML = `
-        <div class="rs-table-wrap">
-          <table class="rs-table">
-            <thead><tr>${renderHeader()}</tr></thead>
-            <tbody>${renderRows(shown, now)}</tbody>
-          </table>
-        </div>`;
-    }
+    $content.querySelector('.rs-summary-host').innerHTML = renderSummary(shown, now);
+    $content.querySelector('.rs-table-host').innerHTML = `
+      <div class="rs-table-wrap">
+        <table class="rs-table">
+          <thead><tr>${renderHeader()}</tr></thead>
+          <tbody>${renderRows(shown, now)}</tbody>
+        </table>
+      </div>`;
   }
 
   /* ── Event wiring (delegated; bound once per load) ────────────────── */
   function wireControls() {
-    // Filter dropdowns.
     $content.querySelectorAll('[data-filter]').forEach(el => {
       el.addEventListener('change', () => {
         filters[el.dataset.filter] = el.value;
         applyView();
       });
     });
-    // Clear button.
-    const clear = $content.querySelector('[data-clear]');
-    if (clear) clear.addEventListener('click', () => {
+    $content.querySelector('[data-clear]').addEventListener('click', () => {
       filters = freshFilters();
       $content.querySelectorAll('[data-filter]').forEach(el => { el.value = 'all'; });
       applyView();
     });
     // Sort headers (delegated on the table host, since the table re-renders).
     const tableHost = $content.querySelector('.rs-table-host');
-    if (tableHost) {
-      const onSort = (key) => {
-        if (!key) return;
-        if (key === sortKey) sortDir = sortDir === 'asc' ? 'desc' : 'asc';
-        else { sortKey = key; sortDir = (key === 'name' || key === 'mu') ? 'asc' : 'desc'; }
-        applyView();
-      };
-      tableHost.addEventListener('click', (e) => {
-        const th = e.target.closest('[data-sort]');
-        if (th) onSort(th.dataset.sort);
-      });
-      tableHost.addEventListener('keydown', (e) => {
-        if (e.key !== 'Enter' && e.key !== ' ') return;
-        const th = e.target.closest('[data-sort]');
-        if (th) { e.preventDefault(); onSort(th.dataset.sort); }
-      });
-    }
+    const onSort = (key) => {
+      if (key === sortKey) sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+      else { sortKey = key; sortDir = (key === 'name' || key === 'mu') ? 'asc' : 'desc'; }
+      applyView();
+    };
+    tableHost.addEventListener('click', (e) => {
+      const th = e.target.closest('[data-sort]');
+      if (th) onSort(th.dataset.sort);
+    });
+    tableHost.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const th = e.target.closest('[data-sort]');
+      if (th) { e.preventDefault(); onSort(th.dataset.sort); }
+    });
   }
 
   /* ═══════════════════════════════════════════════════════════════════
    *  ORCHESTRATION
    * ═══════════════════════════════════════════════════════════════════ */
-  /*
-   *  No step panel here, so rate-limit waits surface on the status line
-   *  instead. Without this the tool sits silent for as long as the API's
-   *  window has left to run, which reads as a hang rather than a wait.
-   */
-  function reportRateLimit(waitMs, itemCount) {
-    setStatus(`Rate limited by the game API — retrying ${itemCount} request${itemCount === 1 ? '' : 's'} in ${Math.ceil(waitMs / 1000)}s…`);
-  }
-
   async function run() {
-    const country = countries[countryKey] || countries[DEFAULT_COUNTRY];
+    const country = countries[countryKey];
 
     // A country still loading is overtaken: its result is dropped.
     const id = ++runId;
@@ -774,17 +676,21 @@ const RosterTool = (() => {
       const citizens = await fetchAllCitizens(country.id);
       if (id !== runId) return;
       if (!citizens.length) {
+        countryKey = null;
         $content.innerHTML = `<div class="rs-empty">No citizens returned. The data service may be down — try again in a minute.</div>`;
         return;
       }
 
       $content.innerHTML = `<div class="rs-loading"><span class="rs-spinner"></span>Loading ${citizens.length} player profiles…</div>`;
-      const hydrated = await fetchFullProfiles(citizens);
+      const profiles = await fetchFullProfiles(citizens);
       if (id !== runId) return;
+      const hydrated = profiles.loaded;
+      if (!hydrated.length) throw new Error(`None of the ${citizens.length} citizens of ${theCountry(country.label)} could be loaded. Wait a few seconds and pick the country again.`);
 
       const names = await fetchMuNames(hydrated);
       if (id !== runId) return;
       muInfo = names;
+      missing = profiles.missing;
       allRows = hydrated.map(buildRow);
 
       // Reset view state for the fresh dataset.
@@ -796,13 +702,23 @@ const RosterTool = (() => {
       applyView();
     } catch (e) {
       if (id !== runId) return;
-      $content.innerHTML = '';
-      setStatus(e.message, true);
+      showError(e.message);
     } finally {
-      if (id === runId) loadingKey = null;
-      // Only release it if it's still ours, matching makeSteps.
-      if (id === runId && getRateLimitHandler() === reportRateLimit) setRateLimitHandler(null);
+      if (id === runId) endRun();
     }
+  }
+
+  function endRun() {
+    loadingKey = null;
+    // Only release it if it's still ours, matching makeSteps.
+    if (getRateLimitHandler() === reportRateLimit) setRateLimitHandler(null);
+  }
+
+  // No country on show, and why.
+  function showError(message) {
+    countryKey = null;
+    $content.innerHTML = '';
+    setStatus(message, true);
   }
 
   /* ── Public API ───────────────────────────────────────────────────── */
@@ -810,22 +726,27 @@ const RosterTool = (() => {
   let activation = 0;
   return {
     // Loads on open. Reads #roster?country=<key>; defaults to Ireland.
-    // Another country waits for the country list to resolve its key.
+    // Another country waits for the country list to resolve its key; one that
+    // can't be resolved keeps its address and says why.
     async activate(params) {
       if (!pickerWired) { wireCountryPicker(); pickerWired = true; }
-      const get = (k) => (params && params.get && params.get(k))
-        || new URLSearchParams(location.search).get(k);
-      const c = (get('country') || DEFAULT_COUNTRY).toLowerCase();
+      const c = (params.get('country') || new URLSearchParams(location.search).get('country') || DEFAULT_COUNTRY).toLowerCase();
       const token = ++activation;
       if (!countries[c]) {
-        runId++;
-        loadingKey = null;
+        const lookup = ++runId;
+        countryKey = null;
+        endRun();
+        setStatus('');
+        setRateLimitHandler(reportRateLimit);
         $content.innerHTML = '<div class="rs-loading"><span class="rs-spinner"></span></div>';
-        try { await loadCountries(); } catch (e) { if (token === activation) setStatus(e.message, true); }
-        if (token !== activation) return;
+        let failure = null;
+        try { await loadCountries(); } catch (e) { failure = `Couldn't look up the country "${c}". ${e.message}`; }
+        if (token !== activation || runId !== lookup) return;
+        endRun();
+        if (!countries[c]) return showError(failure ?? `There's no country called "${c}" in War Era. Pick one from the list.`);
       }
-      countryKey = countries[c] ? c : DEFAULT_COUNTRY;
-      try { writeHash('roster', new URLSearchParams({ country: countryKey })); } catch {}
+      countryKey = c;
+      writeHash('roster', new URLSearchParams({ country: countryKey }));
       if (loadingKey !== countryKey) run();
     },
   };

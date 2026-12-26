@@ -4,6 +4,7 @@
 # js/wasm/ (run wasm/build.sh first). Then stamp-tags.cjs sets the ?v= and
 # worker ?w= cache tags in _site/ from the files' contents; the source keeps
 # its own. To try it locally, run `python3 -m http.server` from inside _site/.
+# keep-files.cjs comes last, on or off as set here.
 #
 # Left out:
 #   .github/              CI config and these scripts
@@ -16,13 +17,17 @@
 #                         .github/scripts/extension-release.sh has fetched it
 #                         into extension/dist/release/, the signed Firefox
 #                         extension, all under extension/
-#   *.py                  the data bots' scripts, run in Actions
+#   *.py                  the data bot's script, run in Actions
 #   README.md             the repo's docs
-#   CNAME                 a deployment from Actions ignores it: the custom
-#                         domain is a repository setting
-#   .gitignore .nojekyll  git's and the branch build's files
+#   .gitignore            git's file
 # Untracked files never ship (wasm/target/, _site/ itself).
 set -euo pipefail
+
+# Whether browsers keep the site's files until their contents change. If that
+# ever goes wrong: set it to off and push to main. Each browser drops what it
+# kept at its next visit after the deploy. Don't remove the code instead: a
+# browser holds on to its worker when sw.js is merely gone.
+keep_files=on
 
 if (( $# )); then
   echo "assemble-site: takes no arguments; it always writes _site/ at the checkout's root." >&2
@@ -38,15 +43,20 @@ model=(js/wasm/employee_model.js js/wasm/employee_model_bg.wasm)
 for f in "${model[@]}"; do
   [[ -f $f ]] || { echo "assemble-site: no $f: run wasm/build.sh first." >&2; exit 1; }
 done
+# Stops at a script tag that would open a view without a script it uses.
+node .github/scripts/check-views.cjs .
 
 # The one thing this deletes: its own previous output, at a fixed path.
 rm -rf -- _site
 mkdir -- _site
-git ls-files -z -- . ':!.github/' ':!wasm/' ':!worker/' ':!userscript/' ':!extension/' ':!*.py' ':!README.md' ':!CNAME' ':!.gitignore' ':!.nojekyll' ':!js/wasm/' |
+git ls-files -z -- . ':!.github/' ':!wasm/' ':!worker/' ':!userscript/' ':!extension/' ':!*.py' ':!README.md' ':!.gitignore' ':!js/wasm/' |
   tar -cf - --null -T - | tar -xf - -C _site
 mkdir -p -- _site/js/wasm
 cp -- "${model[@]}" _site/js/wasm/
-node .github/scripts/stamp-tags.cjs _site
+list=$(mktemp)
+trap 'rm -f -- "$list"' EXIT
+node .github/scripts/stamp-tags.cjs _site "$list"
+node .github/scripts/keep-files.cjs _site "$keep_files" "$list"
 mkdir -- _site/extension
 cp -r -- extension/site/. _site/extension/
 if [[ -d extension/dist/release ]]; then

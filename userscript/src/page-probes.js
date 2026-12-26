@@ -72,11 +72,10 @@ const PageProbes = (() => {
         if (fiber.type?.displayName !== 'Item' || !props) continue;
         const code = props.itemCode || props.item?.code;
         if (!code || TOO_SMALL.has(props.size)) return null;
-        const item = props.item?._id ? props.item : null, skills = {};
-        for (const k of Object.keys(item?.skills || {})) skills[k] = item.skills[k];
+        const item = props.item?._id ? props.item : null;
         return {
           id: item ? String(item._id) : null, code: String(code), equipped: props.isEquipped === true,
-          record: item ? plain({ _id: String(item._id), code: String(code), skills, state: item.state, maxState: item.maxState }) : null,
+          record: item ? plain({ _id: String(item._id), code: String(code), skills: item.skills || {}, state: item.state, maxState: item.maxState }) : null,
         };
       }
     } catch { /* not readable: no item */ }
@@ -84,7 +83,7 @@ const PageProbes = (() => {
   }
 
   // The bar a fill belongs to, as the game's components were given it:
-  // { skill, value, max, regen, reverse }, or null when it is not one of
+  // { skill, value, max, regen, minimum, reverse }, or null when it is not one of
   // the player's bars showing what they have now.
   function barOf(fill) {
     try {
@@ -192,7 +191,6 @@ const PageProbes = (() => {
       els.forEach((el, at) => {
         for (let fiber = fiberOf(el), up = 0; fiber && up < CLIMB; up++, fiber = fiber.return) {
           const name = named(fiber), props = fiber.memoizedProps;
-          // Elements come outermost first, so the first to reach a component is its own.
           if (name === 'Card' && known.has(fiber.key)) { if (!cards.has(fiber.key)) cards.set(String(fiber.key), at); break; }
           if (name === 'RandomItemOption') { random = random ?? at; break; }
           if (props && typeof props === 'object' && 'craftCostSteel' in props && typeof props.rarity === 'string') {
@@ -217,7 +215,6 @@ const PageProbes = (() => {
         if (el.hasAttribute(mark) || el.closest(`[${mark}]`)) return;
         for (let fiber = fiberOf(el), up = 0; fiber && up < CLIMB; up++, fiber = fiber.return) {
           const props = propsOf(fiber);
-          // Elements come outermost first, so the first to reach a card's component is the card.
           if (props?.offer && typeof props.offer === 'object' && typeof props.offer.card === 'string' && Number.isInteger(props.index)) {
             if (!cards.has(props.index)) cards.set(props.index, { index: props.index, at, offer: plain(props.offer), state: String(props.state || '') });
             break;
@@ -272,7 +269,7 @@ const PageProbes = (() => {
       return out;
     },
 
-    /** The player's bars among bar fills: [{ at, skill, value, max, regen, reverse }]. */
+    /** The player's bars among bar fills: [{ at, skill, value, max, regen, minimum, reverse }]. */
     bars(fills) {
       const bars = [];
       fills.forEach((fill, at) => {
@@ -431,10 +428,9 @@ const PageProbes = (() => {
     given(els, el, known) {
       const ids = new Set(known), out = [];
       try {
-        const raw = el.wrappedJSObject || el;
-        const key = Object.keys(raw).find(k => k.startsWith('__reactFiber$'));
-        if (!key) return ['    no component on this element'];
-        for (let fiber = raw[key], up = 0; fiber && up < SKETCH_CLIMB; up++, fiber = fiber.return) {
+        const first = fiberOf(el);
+        if (!first) return ['    no component on this element'];
+        for (let fiber = first, up = 0; fiber && up < SKETCH_CLIMB; up++, fiber = fiber.return) {
           const props = fiber.memoizedProps;
           if (!props || typeof props !== 'object' || typeof fiber.type === 'string') continue;
           const names = Object.keys(props).filter(k => k !== 'children').slice(0, NAMES).map(k => {

@@ -19,25 +19,25 @@
  *    { kind: 'summary:toolCodes', n, codes }
  *        → { type: 'summary:toolCodes', n, tools }: which of the item
  *          codes are tools, by the model's own reader
- *    { kind: 'summary', id, team, market, rerolls, kept, longer }
- *        `team`: { user, companies (EmployeeTeam.entries), homeIncomeTax,
+ *    { kind: 'summary', id, team, market, rerolls, kept, longer, alone }
+ *        `team`: { user, companies (EmployeeTeam.entries), missing (its companies'), homeIncomeTax,
  *        tools ({ rows, complete } from EmployeeTeam.readToolLog, or null) }; `market`:
  *        EmployeeTeam.market's answer.
  *        → { type: 'summary', id, summary, steps, done } each time more of
  *          it is known: first with the planner still searching, then with
  *          its steps, then as the values land; done with the last. `steps`:
  *          what to do in the order to do it, by id (StepList)
- *        → { type: 'summary:progress', id, round, comparisons } as the
+ *        → { type: 'summary:progress', id, round } as the
  *          planner searches, with `longer` once it tries other ways
  *        → { type: 'summary:kept', id, kept } when the plans to keep changed
  *        → { type: 'summary:error', id, error } when it cannot be made
  *        `rerolls`: hands rerolled today, as the page counted them; `kept`:
  *        the plans kept from earlier summaries, as the last 'summary:kept'
  *        gave them; `longer`: whether to try other ways after the quick
- *        search, for about 2 s.
+ *        search, for about 2 s; `alone`: values everyone in this one worker
+ *        (more of them take about half as much memory again).
  *    { kind: 'summary:hurry' }  someone waits for the summary: it goes on with the best
  *                               plan found so far, and tries no other ways
- *    { kind: 'summary:stop' }   gives up the summary being worked out
  *    { kind: 'summary:hand', n, company, slots, boost, scoutKept, rerolls, benchKept }
  *        → { type: 'summary:hand', n, hand }: a paid hand in `company` (by
  *          id) judged as the site's Hire tab judges one, on the team of
@@ -46,7 +46,7 @@
  *          Recruiter boost, `scoutKept` whether Reroll all has been seen
  *          to keep one, `benchKept` the new hands on the bench kept from
  *          an earlier answer's `benchKept` (EmployeeSummary.benchShelf's)
- *    { kind: 'summary:train', n, employee, offers, drawnAt, potential, potentialMax }
+ *    { kind: 'summary:train', n, employee, offers, drawnAt, potential, potentialMax, boosted }
  *        → { type: 'summary:train', n, train }: a dealt hand priced and
  *          picked from as the site's Train tab does it, on the team of the
  *          last summary once it is planned (trainOf); `employee` their id,
@@ -55,10 +55,11 @@
  *
  *  The planner inputs are the site's defaults: the ones a player saved on
  *  the site are kept in the site's own storage.
- *  The values use the worker's one card session, so card and keep jobs
- *  asked for directly (cards:begin) start it afresh.
  */
 (() => {
+  // The steps and the plan's words are shown on the game's own pages.
+  Figures.use(Figures.GAME);
+
   const site = self.onmessage;
 
   // Work is done a piece at a time, each in a turn of its own, so that a
@@ -87,7 +88,7 @@
       postMessage(message) {
         later(() => {
           if (worker.ended) return;
-          if (message.kind === 'cards:begin') { handle(message); return; }
+          if (message.kind === 'cards:begin') { if (message.snapshot !== cardSnapshot) handle(message); return; }
           worker.onmessage?.({ data: { generation: message.generation, id: message.id, index: message.index,
             result: message.kind === 'keep' ? keepCompany(message.job) : priceSubject(message.job) } });
         });
@@ -100,34 +101,151 @@
   // player's own work on their best-margin product for self-work.
   function teamOf(raw, config, market) {
     const { user } = raw;
-    const team = EconomySnapshot.teamOf({ user, homeIncomeTax: raw.homeIncomeTax, companies: raw.companies,
+    const team = EconomySnapshot.teamOf({ user, homeIncomeTax: raw.homeIncomeTax, companies: raw.companies, missing: raw.missing,
       toolLog: raw.tools ? { owned: EmployeeAssignments.toolLogOf(user._id, raw.tools.rows, raw.tools.mine), complete: raw.tools.complete } : null });
     return EconomySnapshot.withSelfWork(team, user, config, market);
   }
 
-  // New hands judged by more workers beside this one (EmployeeSummary's
-  // shareJudging), each this same script, for as long as there are any left:
-  // one after another they take a phone half a minute.
-  const HELPERS = typeof Worker === 'function' ? EmployeeAssignments.plannerWorkers() - 1 : 0;
-  // How many of them judged some, the last time.
+  // --- More of this worker ---
+  // Pricing everyone, and judging the new hands of a hand on the bench,
+  // take a phone half a minute one after another, so up to MATES more
+  // workers running this same script share them. One lasts while it has a
+  // desk (valuer), so until the summary is whole, or new hands to judge.
+  // Each does one thing at a time: a candidate where new hands are judged,
+  // else its desk's job. One that fails or falls silent holds nothing up
+  // and changes no figure: this worker does what it had, and all its desk
+  // is given after.
+  const MATES = typeof Worker === 'function' && EmployeeAssignments.plannerWorkers() > 1 ? EmployeeAssignments.plannerWorkers() : 0;
+  // Seconds without an answer after which one is given up. Counted while this worker runs, so not on a locked phone.
+  const SILENT = 90;
+  const mates = new Set();
+  // { worker, desk, judges ({ take, landed }), doing (what it was last asked, until it answers), quiet (seconds) }
+  function hire() {
+    const mate = { worker: new Worker(self.location.href), desk: null, judges: null, doing: null, quiet: 0 };
+    mate.worker.onmessage = ({ data }) => {
+      if (data?.type === 'model:version') { if (data.error) lose(mate, data.error); return; }
+      const { doing } = mate;
+      mate.doing = null;
+      mate.quiet = 0;
+      doing?.(data);
+      work(mate);
+    };
+    mate.worker.onerror = e => { e.preventDefault?.(); lose(mate, e.message); };
+    mate.worker.onmessageerror = () => lose(mate, 'an unreadable answer');
+    mate.worker.postMessage({ kind: 'model:version' });
+    mate.watch = setInterval(() => { if (mate.doing && ++mate.quiet >= SILENT) lose(mate, 'no answer'); }, 1000);
+    mates.add(mate);
+    return mate;
+  }
+  function part(mate) {
+    clearInterval(mate.watch);
+    mate.worker.terminate();
+    mates.delete(mate);
+  }
+  function lose(mate, why) {
+    if (!mates.has(mate)) return;
+    console.warn('[summary] going on without one of the workers:', why);
+    part(mate);
+    mate.desk?.alone();
+  }
+  function work(mate) {
+    if (mate.doing || !mates.has(mate)) return;
+    const { judges, desk } = mate, i = judges?.take() ?? null;
+    if (i != null) {
+      mate.doing = data => judges.landed(data.i, data.value, mate);
+      mate.worker.postMessage({ kind: 'summary:judge', i });
+    } else if (desk?.job && !held?.judging) {
+      mate.doing = data => desk.answered(data);
+      mate.worker.postMessage(desk.job);
+    } else if (!desk && !judges) part(mate);
+  }
+  // Once a hand is judged, the pieces that waited go on.
+  const resume = () => { next(); for (const mate of [...mates]) work(mate); };
+  // The summary is whole or given up: what its pricer is asked from then on is priced in this worker.
+  function release() {
+    for (const mate of [...mates]) {
+      mate.desk?.alone();
+      mate.desk = null;
+      work(mate);
+    }
+  }
+
+  // What the card pricer takes for a planner worker: while the summary is
+  // `live` a mate's desk, taken with its first job; else this worker.
+  function valuer(live) {
+    let begin = null, mate = null, here = null, again = null;
+    const desk = {
+      onmessage: null, job: null,
+      postMessage(message) {
+        if (message.kind === 'cards:begin') { begin = message; (mate?.worker ?? here)?.postMessage(message); return; }
+        desk.job = message;
+        if (!mate && !here && MATES && live()) {
+          try {
+            const found = [...mates].find(m => !m.desk) ?? hire();
+            found.worker.postMessage(begin);
+            found.desk = desk;
+            mate = found;
+          } catch (error) { console.warn('[summary] pricing on one worker:', error?.message); }
+        }
+        if (mate) work(mate); else priceHere();
+      },
+      answered(data) {
+        // Ended meanwhile: its team is gone, so nothing is tried again.
+        if (!desk.onmessage) return;
+        const { job } = desk;
+        desk.job = null;
+        if (!mate || data.result?.valid !== false) { desk.onmessage?.({ data }); return; }
+        // A job the mate couldn't do is tried here too: the mate may be short of memory, where the model can do it.
+        again = pricingHere();
+        again.onmessage = second => {
+          if (mate && second.data.result.valid !== false) lose(mate, data.result.reason);
+          desk.onmessage?.(second);
+        };
+        again.postMessage(begin);
+        again.postMessage(job);
+      },
+      // Its mate is gone.
+      alone() { mate = null; if (desk.job) priceHere(); },
+      terminate() {
+        desk.onmessage = desk.job = null;
+        here?.terminate();
+        again?.terminate();
+        const left = mate;
+        mate = null;
+        if (!left) return;
+        left.desk = null;
+        if (!left.judges) part(left);
+      },
+    };
+    function priceHere() {
+      if (!here) {
+        here = pricingHere();
+        here.onmessage = ({ data }) => desk.answered(data);
+        here.postMessage(begin);
+      }
+      here.postMessage(desk.job);
+    }
+    return desk;
+  }
+
+  // How many mates judged new hands, the last time.
   let helped = 0;
+  // EmployeeSummary's shareJudging: one mate fewer than there may be, as this worker judges too.
   function shareJudging(about, take, landed) {
-    const crew = [], judged = new Set();
+    const judged = new Set(), judges = { take, landed(i, value, mate) { judged.add(mate); helped = judged.size; landed(i, value); } };
     helped = 0;
     try {
-      for (let n = 0; n < HELPERS; n++) {
-        const helper = new Worker(self.location.href);
-        crew.push(helper);
-        const more = () => { const i = take(); if (i == null) helper.terminate(); else helper.postMessage({ kind: 'summary:judge', i }); };
-        helper.onmessage = ({ data }) => { if (data?.type === 'summary:judged') { helped = judged.add(helper).size; landed(data.i, data.value); more(); } };
-        helper.onerror = e => { e.preventDefault?.(); helper.terminate(); };
-        helper.postMessage({ kind: 'summary:judges', about });
-        more();
+      const free = [...mates].sort((a, b) => !!a.doing - !!b.doing);
+      for (let n = 1; n < MATES; n++) {
+        const mate = free.shift() ?? hire();
+        mate.judges = judges;
+        mate.worker.postMessage({ kind: 'summary:judges', about });
+        work(mate);
       }
-    } catch (error) { console.warn('[summary] judging new hands on one worker', error); }
-    return () => { for (const helper of crew) helper.terminate(); };
+    } catch (error) { console.warn('[summary] judging new hands on fewer workers:', error?.message); }
+    return () => { for (const mate of [...mates]) if (mate.judges === judges) { mate.judges = null; work(mate); } };
   }
-  // As such a helper: what the candidates are judged on.
+  // As a mate: what the candidates are judged on.
   let judging = null;
 
   let current = null;
@@ -138,7 +256,7 @@
   // `over` settles when a newer summary takes its place. `judging` counts the
   // hands being judged, and `tells` hear how far that is.
   let held = null;
-  function summarise({ id, team: rawTeam, market: rawMarket, rerolls = 0, kept: plans = null, longer = false }) {
+  function summarise({ id, team: rawTeam, market: rawMarket, rerolls = 0, kept: plans = null, longer = false, alone = false }) {
     current?.stop();
     held?.abandon();
     let live = true, plan = { running: true }, due = false, settled, hurried = !longer;
@@ -153,7 +271,8 @@
       abandon() { kept.gone = true; settled(); leave(); actions.stopJudging(); for (const look of [...waiters]) look(); } };
     const actions = EmployeeSummary.create({
       get team() { return kept.team; }, get market() { return market; }, get plan() { return plan; },
-      taken: new Map(), cardSettings: () => settings, workerFactory: pricingHere, workers: 1,
+      taken: new Map(), cardSettings: () => settings, workerFactory: () => valuer(() => live && !alone),
+      get workers() { return live && !alone && MATES || 1; },
       rank: kind => kind === 'feed' ? 0 : 1, rerolls: () => kept.rerolls,
       onPriced: () => { report(); for (const look of [...waiters]) look(); }, onKept: () => report(),
       shareJudging,
@@ -167,6 +286,7 @@
       actions.dropPricing();
       settled();
       if (current?.stop === stop) current = null;
+      release();
       // What was still being priced for a hand is asked for again.
       for (const look of [...waiters]) look();
     }
@@ -209,13 +329,13 @@
       try {
         const prepared = EmployeeAssignments.snapshotOf(team, market, settings);
         const quick = prepared.errors.length ? null : EmployeePlanner.recommend(prepared.snapshot, {
-          onProgress: partial => self.postMessage({ type: 'summary:progress', id, round: partial.search?.rounds ?? null, comparisons: partial.search?.candidates ?? null }) });
+          onProgress: partial => self.postMessage({ type: 'summary:progress', id, round: partial.search?.rounds ?? null }) });
         // The page keeps the plans, as the texts storage would hold.
         const texts = new Map(Object.entries(plans || {}).filter(([, text]) => typeof text === 'string')), before = JSON.stringify([...texts]);
         const shelf = EmployeeKeptPlan.shelf(() => ({ getItem: key => texts.get(key) ?? null, setItem: (key, text) => texts.set(key, text), removeItem: key => texts.delete(key) }), team.userId);
         const result = quick && (await EmployeeKeptPlan.carryOn({ quick, snapshot: prepared.snapshot, items: EmployeeAssignments.toolItems(team, settings), shelf,
-          setting: EmployeeKeptPlan.settingOf(settings), search: longerOver(prepared.snapshot), whole: !team.companies.some(x => x.rosterMissing), longer: !hurried,
-          onStage: () => self.postMessage({ type: 'summary:progress', id, round: null, comparisons: null, longer: true }) })).plan;
+          setting: EmployeeKeptPlan.settingOf(settings), search: longerOver(prepared.snapshot), whole: EmployeeAssignments.isWhole(team), longer: !hurried,
+          onStage: () => self.postMessage({ type: 'summary:progress', id, round: null, longer: true }) })).plan;
         if (!live) return;
         if (JSON.stringify([...texts]) !== before) self.postMessage({ type: 'summary:kept', id, kept: Object.fromEntries(texts) });
         const named = companyId => { const entry = team.companies.find(x => x.company._id === companyId); return entry ? actions.companyName(entry.company) : null; };
@@ -275,7 +395,7 @@
     tell('hands');
     kept.judging++;
     kept.tells.add(tell);
-    try { return await judged(kept, data); } finally { kept.tells.delete(tell); kept.judging--; next(); }
+    try { return await judged(kept, data); } finally { kept.tells.delete(tell); kept.judging--; resume(); }
   }
   const AGAIN = { error: 'Your employees were read again: judging this hand again.' };
   async function judged(kept, { company, slots, boost = 0, scoutKept = false, rerolls, benchKept }) {
@@ -283,6 +403,7 @@
     if (Number.isFinite(rerolls)) kept.rerolls = rerolls;
     if (benchKept && typeof benchKept === 'object' && kept.benchTold !== false) kept.bench = benchKept;
     const entry = team.companies.find(x => x.company._id === company);
+    if (team.missing.some(x => x.id === company)) return { error: "This company didn't load when your companies were read." };
     if (!entry) return { error: "This company isn't among yours as last read." };
     if (entry.rosterMissing) return { error: "This company's employees didn't load." };
     const cands = (slots || []).map(EmployeeSummary.candFormOf);
@@ -298,15 +419,15 @@
     const name = x => actions.companyName(x.company);
     const pp = market.ppValue;
     return {
-      take: v.take, n: v.n ?? null, reachable: v.reachable, bench: !!v.bench,
+      take: v.take, n: v.n ?? null, bench: !!v.bench,
       bar: v.fresh && v.reachable ? v.rank(v.run.bar) : null,
       best: v.best ? v.best.i : null,
-      next: v.prices ? { pp: EmployeeSummary.nextPrice(v.prices), money: EmployeeSummary.nextPrice(v.prices) * pp } : null,
-      over: v.run ? EmployeeSummary.overDays(v.run.empty) : '', management,
+      next: v.prices ? { money: EmployeeSummary.nextPrice(v.prices) * pp } : null,
+      over: v.run ? EmployeeSummary.overDays(v.run.empty) : '',
       cands: cands.map((c, i) => {
         const x = v.ready.find(r => r.i === i);
         if (!x || !v.fresh) return { i, missing: EmployeeSummary.candMissing(c) };
-        return { i, rank: v.rank(x.s), clears: v.reachable ? x.s >= v.run.bar : null, total: x.p.v.total, money: x.p.v.total * pp,
+        return { i, rank: v.rank(x.s), total: x.p.v.total,
           place: x.p.kind === 'here' && !x.p.once ? null : { kind: x.p.kind, company: name(x.p.entry), once: actions.onceText(x.p.once) || null, trade: x.p.trade?.name ?? null,
             ...(x.p.kind === 'bench' ? { with: x.p.emp?.name ?? null, stays: x.p.entry === entry, full: x.p.full } : {}) } };
       }),
@@ -326,10 +447,9 @@
   // how many of the careers are played. `employee`: their id; `offers`, `drawnAt`, `potential`,
   // `potentialMax` and `boosted` as the game's window has them, so a hand dealt after the
   // read is priced with the potential its draw spent. In brief: each card's
-  // value (PP over the career, money, money a day over the working days
-  // left), the card to take and why.
+  // value (PP over the career, money a day over the working days left), the
+  // card to take and why.
   async function trainOf(data, tell) {
-    const started = performance.now();
     const h = held;
     if (!h) return { error: 'Your employees have not been read yet.' };
     await usable(h, tell);
@@ -337,7 +457,7 @@
     tell('cards');
     const { actions, market } = h, pp = market.ppValue;
     const found = actions.findEmployee(data.employee);
-    if (!found) return { error: "This employee isn't among yours as last read." };
+    if (!found) return { error: h.team.missing.length ? "This employee isn't among those read: not all of your companies loaded." : "This employee isn't among yours as last read." };
     if (!EmployeeSummary.canAct(found.emp, found.entry)) {
       return { error: `${found.emp.name}'s company, ${actions.companyName(found.entry.company)}, is disabled, so they don't work, age, train or get paid there. Their hand waits: the game lets you pick a card once they're in a working company.` };
     }
@@ -351,8 +471,7 @@
     const emp = actions.findEmployee(data.employee).emp, hand = EmployeeSummary.pendingHand(emp);
     if (!hand) return { error: "This hand couldn't be read." };
     if (hand.missing) return { error: `${EmployeeSummary.plural(hand.missing, 'card')} in this hand ${hand.missing === 1 ? "isn't" : "aren't"} known to the tools yet.` };
-    const who = EmployeeSummary.heldOf(emp);
-    const rows = actions.handRows(emp, hand, { held: who });
+    const rows = actions.handRows(emp, hand, { held: EmployeeSummary.heldOf(emp) });
     const job = actions.pricingJob(emp, rows.map(x => x.c));
     const key = JSON.stringify(['hand', job]);
     // The pricer's answer, once it lands (its batch is changed in place): ahead of the summary's own values.
@@ -365,10 +484,10 @@
       look();
     });
     h.judging++;
-    try { return await played(h, { emp, hand, who, rows, batch, started }, tell); } finally { h.judging--; next(); }
+    try { return await played(h, { emp, hand, rows, batch }, tell); } finally { h.judging--; resume(); }
   }
   // Its cards priced: the careers played with each, and the card to take.
-  async function played(h, { emp, hand, who, rows, batch, started }, tell) {
+  async function played(h, { emp, hand, rows, batch }, tell) {
     const { actions, market } = h, pp = market.ppValue;
     actions.withQuotes(rows, batch);
     // The career simulation the Train tab runs on every dealt hand, where the team can be planned.
@@ -379,7 +498,7 @@
       try {
         // Each card on the plan its price counts (EmployeeSummary.handCareer).
         const inputs = actions.handCareer(rows, emp._id);
-        options = EmployeePlanner.careerOptions(inputs.snapshot, emp._id, hand.slots.map(slot => EmployeeSummary.slotCard(slot, hand.rarity, who)),
+        options = EmployeePlanner.careerOptions(inputs.snapshot, emp._id, hand.slots.map(slot => EmployeeSummary.slotCard(slot, hand.rarity)),
           { seed: EmployeeSummary.CAREER_SEED, start: 0, count: EmployeeSummary.CAREER_AUTO, energyValue: inputs.energyValue, arrangement: inputs.arrangement, plans: inputs.plans });
         const all = EmployeeSummary.CAREER_AUTO;
         let told = -Infinity;
@@ -416,16 +535,15 @@
     const card = x => {
       const f = pick.figures?.get(x), value = f ? f.value : null;
       return { slot: x.slot, card: x.c.card, title: EmployeeSummary.cardTitle(x.c), value,
-        money: value == null ? null : value * pp, perDay: value == null || !days ? null : value * pp / days, careers: !!f?.careers, newPlan: !!f?.newPlan, onPlan: !!f?.onPlan, moves: f?.onPlan ? planMoves(x) : null,
+        perDay: value == null || !days ? null : value * pp / days, careers: !!f?.careers, newPlan: !!f?.newPlan, onPlan: !!f?.onPlan, moves: f?.onPlan ? planMoves(x) : null,
         // Played in the plan's arrangement: its moves count where the pricer fell back.
         planned: !!(f?.careers && f.arrangement),
-        random: (x.outcomes?.length || 0) > 1 || (x.spread?.length || 0) > 1, leftOut: x.leftOut ? EmployeeSummary.traitName(x.leftOut) : null,
-        note: x.value == null ? x.note || null : null, idle: !!x.idle };
+        random: (x.outcomes?.length || 0) > 1 || (x.spread?.length || 0) > 1, leftOut: x.leftOut ? EmployeeSummary.traitName(x.leftOut) : null };
     };
     const to = pick.best ? EmployeeSummary.contractMove(pick.best, emp._id, actions.planTeam(), pick.figures.get(pick.best), actions.countedAt(emp._id)) : null;
     return {
-      name: emp.name, rarity: hand.rarity, days, pricing: batch.status, reason: batch.status === 'done' ? null : batch.reason || null,
-      cards: rows.map(card), best: pick.best ? pick.best.slot : null, closes: (pick.closes || []).map(x => x.slot), none: !!pick.none, unseen: !!pick.unseen,
+      name: emp.name, days, pricing: batch.status, reason: batch.status === 'done' ? null : batch.reason || null,
+      cards: rows.map(card), best: pick.best ? pick.best.slot : null, closes: (pick.closes || []).map(x => x.slot), unseen: !!pick.unseen,
       // Why the hand counts them where they work now (handRows, withQuotes): 'plan', 'closed', 'price' or null.
       kept: rows.kept || null,
       // What the values count when they go by a plan that turns companies on or off, as text.
@@ -433,7 +551,7 @@
       gamble: pick.gamble ? { worse: pick.gamble.worse, next: pick.next.slot } : null,
       unpriced: pick.best ? pick.unpriced.map(EmployeeSummary.traitName) : [],
       contract: pick.best?.c.card === 'longContract' ? { to: to ? actions.companyName(to) : null, days: EmployeeModel.CFG.cards.longContractDays } : null,
-      careers: career ? career.stats.n : 0, ms: { sim: simMs, whole: performance.now() - started },
+      careers: career ? career.stats.n : 0, ms: { sim: simMs },
     };
   }
 
@@ -441,7 +559,6 @@
   const teller = ({ kind, n }) => (stage, done = null, of = null) => self.postMessage({ type: `${kind}:progress`, n, stage, done, of });
 
   function answer(data) {
-    if (data.kind === 'summary:stop') { current?.stop(); return; }
     if (data.kind === 'summary:judges') { judging = data.about; return; }
     if (data.kind === 'summary:judge') { self.postMessage({ type: 'summary:judged', i: data.i, value: EmployeeSummary.judgeDealt(judging, data.i) }); return; }
     if (data.kind === 'summary:hurry') { if (current) held.hurry(); return; }

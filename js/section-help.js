@@ -8,7 +8,6 @@ function sectionHelp(label, content, { text = false, className = '' } = {}) {
 }
 
 function wireSectionHelp() {
-  const view = document.body;
   let active = null;
   let pinned = false;
   let dismissed = null;
@@ -24,7 +23,6 @@ function wireSectionHelp() {
   };
   const position = () => {
     if (!active) return;
-    if (!active.isConnected) { close(); return; }
     const tip = active.querySelector('.section-help-content');
     const button = active.querySelector('button');
     if (!button.getClientRects().length) { close(); return; }
@@ -63,26 +61,26 @@ function wireSectionHelp() {
     tip.hidden = false;
     position();
   };
-  view.addEventListener('pointerover', ev => {
+  document.body.addEventListener('pointerover', ev => {
     const wrapper = ev.target.closest('.section-help');
     if (wrapper) clearTimeout(closeTimer);
     if (wrapper && wrapper !== dismissed && ev.pointerType === 'mouse' && !pinned) show(wrapper);
   });
-  view.addEventListener('pointerout', ev => {
+  document.body.addEventListener('pointerout', ev => {
     if (dismissed && !dismissed.contains(ev.relatedTarget)) dismissed = null;
     if (active && !pinned && !active.contains(ev.relatedTarget) && !active.contains(document.activeElement)) closeTimer = setTimeout(close, 150);
   });
-  view.addEventListener('focusin', ev => {
+  document.body.addEventListener('focusin', ev => {
     const wrapper = ev.target.closest('.section-help');
     if (wrapper && wrapper !== dismissed) show(wrapper);
   });
-  view.addEventListener('focusout', ev => {
+  document.body.addEventListener('focusout', ev => {
     dismissed = null;
     if (active && !active.contains(ev.relatedTarget)) close();
   });
   document.addEventListener('click', ev => {
     const button = ev.target.closest('.section-help-trigger');
-    if (button && view.contains(button)) {
+    if (button) {
       dismissed = null;
       if (active === button.parentElement && pinned) close();
       else { show(button.parentElement); pinned = true; }
@@ -93,7 +91,7 @@ function wireSectionHelp() {
   });
   window.addEventListener('resize', position);
   document.addEventListener('scroll', position, true);
-  new MutationObserver(() => { if (active) position(); }).observe(view, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+  new MutationObserver(position).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
 }
 
 wireSectionHelp();

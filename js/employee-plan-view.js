@@ -25,7 +25,6 @@ const EmployeePlanView = (() => {
     [['employees', 'Compare stats']],
     [['products', 'Compare products'], ['managers', 'Managers']],
   ];
-  const nowhere = { leaving() {}, push() {}, replace() {}, back: () => false, from: () => null };
   // How an entry is named in the address: an id as it is, a step's long key as a short hash.
   const nameOf = key => {
     if (key == null || /^[\w-]+$/.test(key)) return key ?? null;
@@ -33,7 +32,7 @@ const EmployeePlanView = (() => {
     for (const ch of key) h = BigInt.asUintN(64, (h ^ BigInt(ch.codePointAt(0))) * 0x100000001b3n);
     return h.toString(36);
   };
-  function mount(root, { esc, productIcon, lineup, places = nowhere }) {
+  function mount(root, { esc, productIcon, lineup, places }) {
     const players = new Map();
     const narrow = matchMedia('(max-width: 860px)');
     let data, state;
@@ -57,7 +56,7 @@ const EmployeePlanView = (() => {
     function tabs() {
       return `<nav class="trq-nav" aria-label="Employee training">
         ${modes.map((label, i) => {
-          const items = data.groups[i] ?? [];
+          const items = data.groups[i];
           const left = directory(i) ? 0 : items.filter(r => !state.pages[i].reviewed.has(r.key)).length;
           const hint = `${left} unreviewed recommendation${left === 1 ? '' : 's'}`;
           const indicator = left ? ` data-unreviewed="${left}" title="${hint}" aria-label="${label}, ${hint}"` : '';
@@ -101,8 +100,7 @@ const EmployeePlanView = (() => {
     function detail(row, at) {
       const reviewed = page().reviewed.has(row.key);
       const planned = data.planned && state.after;
-      const roster = directory() ? 'Employees & tools' : state.mode === 0
-        ? 'Company line-up · ' + row.companies.length : planned ? 'Planned staff' : 'Current staff';
+      const roster = directory() ? 'Employees & tools' : planned ? 'Planned staff' : 'Current staff';
       return `<section class="trq-box trq-detail" tabindex="-1">
         <div class="trq-bar">${action('back', '‹ List')}<small>${at + 1} of ${rows().length}</small>
           ${action('prev', '← Previous', at ? '' : 'disabled')}
@@ -167,7 +165,7 @@ const EmployeePlanView = (() => {
           q.scrollTop = top + selected.offsetHeight - q.clientHeight;
       }
       const target = focus === 'detail' ? root.querySelector('.trq-detail')
-        : focus === 'selected' || focus === 'list' ? selected : root.querySelector(`[data-queue="${focus || active}"]`);
+        : focus === 'selected' || focus === 'list' ? selected : root.querySelector(`[data-queue="${active}"]`);
       if (field && !focus) {
         const input = root.querySelector(field.matches('[data-search]') ? '[data-search]' : '[data-order]');
         input?.focus({ preventScroll: true });
@@ -194,7 +192,7 @@ const EmployeePlanView = (() => {
       leave(() => {
         page().key = row.key;
         state.reading = true;
-        state.after = state.mode === 0;
+        state.after = false;
       }, held || shown ? null : { open });
       draw({ focus: narrow.matches ? 'detail' : document.activeElement?.closest('.trq-list') ? 'selected' : undefined });
       if (state.mode === 0 && !narrow.matches) {
@@ -219,7 +217,6 @@ const EmployeePlanView = (() => {
 
     // Opens a tab, or with `from` an entry of it linked from another page (from.label).
     function go(mode, key, from) {
-      if (!state || mode < 0) return;
       remember();
       // Beside its list the tab already open has nothing more to show.
       if (!from && mode === state.mode && !narrow.matches) { draw(); return; }
@@ -229,7 +226,7 @@ const EmployeePlanView = (() => {
         state.want = null;
         state.mode = mode;
         state.reading = !!row;
-        state.after = state.mode === 0;
+        state.after = false;
         if (row) {
           page().query = '';
           page().key = row.key;
@@ -253,7 +250,7 @@ const EmployeePlanView = (() => {
       state.reading = !!row;
       // A step the plan still being made may yet have.
       state.want = item && !row && data.waiting ? item : null;
-      state.after = was?.after ?? state.mode === 0;
+      state.after = was?.after ?? false;
       if (was?.query != null) page().query = was.query;
       if (row) {
         page().key = row.key;

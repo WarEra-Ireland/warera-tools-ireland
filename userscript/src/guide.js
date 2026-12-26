@@ -344,7 +344,7 @@ const Guide = (() => {
     const el = document.createElement('div');
     el.setAttribute(RING, name);
     el.setAttribute('aria-hidden', 'true');
-    el.style.cssText = `display:none;position:absolute;left:0;top:0;margin:0;box-sizing:border-box;z-index:5;pointer-events:none;border-radius:8px;border:2px ${line} ${GameLook.lit('green')};box-shadow:0 0 0 2px rgb(0 0 0 / .6), 0 0 14px 2px ${GameLook.lit('green')};`;
+    el.style.cssText = `display:none;position:absolute;left:0;top:0;margin:0;box-sizing:border-box;z-index:5;pointer-events:none;border-radius:8px;border:2px ${line} ${GameLook.schemes.green.lit};box-shadow:0 0 0 2px rgb(0 0 0 / .6), 0 0 14px 2px ${GameLook.schemes.green.lit};`;
     return el;
   };
   let ring = null, ringTo = null;

@@ -15,8 +15,10 @@ const FightingReplay = (() => {
 
   const fingerprint = (result) => Search.hash(Search.stable(result.frontier.map(c => c.id)));
 
-  // searches: [{ seed, depth }], one per seed, as completed.
-  function create(snapshot, result, searches) {
+  // searches: [{ seed, depth }], one per seed, as completed. `trainings`:
+  // today's, when the search counted none and its snapshot left them out;
+  // your own builds and a search from other settings may need them.
+  function create(snapshot, result, searches, trainings = snapshot.trainings) {
     const m = result.metadata;
     return {
       kind: KIND, version: VERSION, savedAt: new Date().toISOString(),
@@ -24,7 +26,7 @@ const FightingReplay = (() => {
       modelVersion: m.modelVersion, searchVersion: m.searchVersion, snapshotHash: m.snapshotHash,
       searches: searches.map(({ seed, depth }) => ({ seed, depth })),
       evaluated: m.evaluated, frontier: fingerprint(result),
-      snapshot,
+      snapshot, ...(trainings !== snapshot.trainings ? { trainings } : {}),
     };
   }
 

@@ -7,5 +7,5 @@
  *  receives until every tool has said what it wants, and the start then
  *  takes what they want of it.
  */
-if (Bridge.tap) GameData.listen(Bridge.tap, { hold: true });
+GameData.listen(Bridge.tap, { hold: true });
 await FrameLink.settled;

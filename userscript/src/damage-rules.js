@@ -39,12 +39,18 @@ const DamageRules = (() => {
   // Whole points of a bar, which the game can give as 1.9999999999999996.
   const whole = (x) => Math.max(0, Math.floor(x + 1e-9));
   const time = (v) => typeof v === 'number' ? v : Date.parse(v);
+  // The hours on the clock, when the bars refill, after `from` and up to `to`.
+  const refills = (from, to) => Math.max(0, Math.floor(to / HOUR) - Math.floor(from / HOUR));
+  // What the game's pill does, as its item gives it, or null without one.
+  const pillOf = (config) => Object.values(config.items).find(item => item?.flatStats?.buffDurationHours)?.flatStats || null;
   const median = (xs) => {
     const s = [...xs].sort((a, b) => a - b), mid = s.length >> 1;
     return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
   };
   const slotOf = (config, code) => SLOTS.includes(config.items?.[code]?.usage) ? config.items[code].usage : null;
   const tierOf = (config, code) => RARITIES.indexOf(config.items[code].rarity);
+  // Whether a weapon, or bare hands, uses ammunition: a knife doesn't.
+  const shoots = (weapon) => !!weapon?.code && weapon.code !== 'knife';
   const percentOf = (config, code) => config.items?.[code]?.flatStats?.percentAttack || 0;
 
   /**
@@ -80,9 +86,7 @@ const DamageRules = (() => {
       return [k, { ...bar, now, most: Math.max(now, bar.most) }];
     }));
     const end = time(f.buffs.debuffEndAt);
-    // The bars refill on the hour.
-    const ticks = Math.max(0, Math.floor(end / HOUR) - Math.floor(at / HOUR));
-    const refilled = (bar) => Math.min(bar.most, bar.now + ticks * bar.hourly);
+    const refilled = (bar) => Math.min(bar.most, bar.now + refills(at, end) * bar.hourly);
     return { ...f, at, bars, hp: bars.hp.now,
       // Food is eaten a whole point at a time.
       food: whole(bars.food.now),
@@ -142,8 +146,7 @@ const DamageRules = (() => {
     };
     for (;;) {
       slots.forEach((_, i) => dress(i));
-      const armed = on[0] && on[0].code !== 'knife';
-      const h = hit(config, plus(f.own, on), { ammo: armed ? percentOf(config, ammo) : 0, pill: 0, rank: f.rank });
+      const h = hit(config, plus(f.own, on), { ammo: shoots(on[0]) ? percentOf(config, ammo) : 0, pill: 0, rank: f.rank });
       // One bought for a hit there is no health for was never needed.
       if (health < h.full) { unused.forEach((x, i) => { if (x) bought[i]--; }); break; }
       unused.fill(false);
@@ -157,11 +160,10 @@ const DamageRules = (() => {
     }
     return { stretches, bought };
   }
-  const total = (stretches) => stretches.reduce((t, s) => ({ damage: t.damage + s.hits * s.average, hits: t.hits + s.hits }), { damage: 0, hits: 0 });
   // A fight to the last of the health they have, with this pill: { damage, hits, bought }.
   function fight(f, config, slots, { ammo, pill }) {
-    const { stretches, bought } = course(f, config, slots, { ammo, health: poolOf(f, config) }), { damage, hits } = total(stretches);
-    return { damage: damage * (1 + pill / 100), hits, bought };
+    const { stretches, bought } = course(f, config, slots, { ammo, health: poolOf(f, config) });
+    return { damage: stretches.reduce((sum, s) => sum + s.hits * s.average, 0) * (1 + pill / 100), hits: stretches.reduce((sum, s) => sum + s.hits, 0), bought };
   }
 
   /**
@@ -297,7 +299,7 @@ const DamageRules = (() => {
   // Whether a pill's effect began or ended between a hit and now, so that
   // the record's attack isn't the one the hit was dealt with.
   function pillChanged(f, config, hitAt, now) {
-    const pill = Object.values(config.items).find(item => item.flatStats?.buffDurationHours)?.flatStats || {};
+    const pill = pillOf(config) || {};
     const buff = time(f.buffs.buffEndAt), debuff = time(f.buffs.debuffEndAt);
     return [buff, buff - pill.buffDurationHours * HOUR, debuff, debuff - pill.debuffDurationHours * HOUR].some(t => t > hitAt && t <= now);
   }
@@ -321,13 +323,6 @@ const DamageRules = (() => {
     return x < 999.5e6 ? (x / 1e6).toFixed(x < 9.95e6 ? 1 : 0) + 'M' : (x / 1e9).toFixed(x < 9.95e9 ? 1 : 0) + 'B';
   }
 
-  /** A time to come, in minutes, as the marks give one: 45m, 5h 12m, 2d 3h. */
-  function duration(minutes) {
-    const hours = Math.floor(minutes / 60);
-    return hours >= 24 ? Math.floor(hours / 24) + 'd ' + hours % 24 + 'h'
-      : hours ? hours + 'h ' + minutes % 60 + 'm' : minutes + 'm';
-  }
-
-  return { SLOTS, GEAR_MOVES, FOOD, BEST_AMMO, HOUR, fighter, standing, hit, plus, percentOf, course, pieceOf, better, market, held, spending, builds, battleBonus, median, short, duration };
+  return { SLOTS, GEAR_MOVES, FOOD, BEST_AMMO, HOUR, fighter, standing, hit, plus, percentOf, shoots, course, pieceOf, better, market, held, spending, builds, battleBonus, median, short, time, pillOf, refills };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = DamageRules;

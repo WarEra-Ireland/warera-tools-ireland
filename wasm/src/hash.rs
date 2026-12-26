@@ -40,10 +40,6 @@ impl Hasher for FastHasher {
         self.add(n as u64)
     }
     #[inline]
-    fn write_u16(&mut self, n: u16) {
-        self.add(n as u64)
-    }
-    #[inline]
     fn write_u32(&mut self, n: u32) {
         self.add(n as u64)
     }
@@ -57,14 +53,18 @@ impl Hasher for FastHasher {
     }
     #[inline]
     fn finish(&self) -> u64 {
-        // murmur3's 64-bit finalizer (`fmix64`).
-        let mut x = self.hash;
-        x ^= x >> 33;
-        x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
-        x ^= x >> 33;
-        x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
-        x ^ x >> 33
+        murmur_finalize(self.hash)
     }
+}
+
+/// murmur3's 64-bit finalizer (`fmix64`).
+#[inline]
+pub fn murmur_finalize(mut x: u64) -> u64 {
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    x ^ x >> 33
 }
 
 pub type Fast = BuildHasherDefault<FastHasher>;

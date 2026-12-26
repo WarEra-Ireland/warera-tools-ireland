@@ -2,7 +2,8 @@
  *  FIGHTING BUILD COMPARISON & MANUAL BUILDS  (pure: no DOM, no network)
  *  A manual build is an ordinary strategy (fighting-core.js) the player
  *  enters by hand: what they run today, or a variation of a found build.
- *  manualOptions lists what the editor offers for a snapshot, profileDraft
+ *  manualOptions lists what the editor offers for a snapshot, currentLocks
+ *  the skill levels a search starts locked at, profileDraft
  *  starts one from the player's current skills and equipped gear, cleanStrategy fits a
  *  stored draft to a snapshot it wasn't made against, and withManualGear
  *  prices hand-entered rolls nobody has sold.
@@ -23,7 +24,7 @@ const FightingCompare = (() => {
   // enabled ledger streams; monthNet, a month's balance less buying the gear.
   const FIGURES = [
     { key: 'dailyDamage', higher: true },
-    { key: 'dailyIncome', higher: true, of: (r) => sumOrNull(r.ledger.filter(l => l.enabled).map(l => l.amount)) },
+    { key: 'dailyIncome', higher: true, of: (r) => sumOrNull(r.ledger.filter(l => l.enabled && !l.unread).map(l => l.amount)) },
     { key: 'dailyFightingCost', higher: false },
     { key: 'dailyBalance', higher: true },
     { key: 'equipmentPurchasePrice', higher: false },
@@ -84,7 +85,7 @@ const FightingCompare = (() => {
     const effect = snapshot.profile.pillEffect;
     const reversed = effect?.phase === 'debuff';
     const source = withManualGear(snapshot, base);
-    const evaluate = Core.createSearchEvaluator(source);
+    const evaluate = strategy => Core.evaluateStrategy(source, strategy);
     const { pillMode, sameGearBothPhases, lossAllowance = 200, includeStale } = snapshot.settings;
     const options = manualOptions(source);
     const priced = list => list.filter(x => x.price != null).map(x => x.code);
@@ -316,7 +317,7 @@ const FightingCompare = (() => {
       const narrow = (rows, index) => rows.map(choice => {
         const r = evaluate(choice.strategy), p = r.phases[index];
         return { ...choice, damage: p.dailyDamage, attacks: p.attacksPerDay,
-          cost: Object.values(p.fightingCost).some(v => v == null) ? null : Object.values(p.fightingCost).reduce((s, v) => s + v, 0) };
+          cost: sumOrNull(Object.values(p.fightingCost)) };
       }).filter((r, i, rows) => r.cost != null && !rows.some((a, j) => j !== i && a.cost != null
         && a.damage >= r.damage && a.cost <= r.cost && a.attacks >= r.attacks
         && (a.damage > r.damage || a.cost < r.cost || a.attacks > r.attacks || j < i)));
@@ -343,7 +344,16 @@ const FightingCompare = (() => {
     return { ...pick, next };
   }
 
-  return { FIGURES, MONTH_DAYS, manualOptions, profileDraft, importBuild, cleanStrategy, closestSale, withManualGear, compareBuilds, counterpart };
+  /**
+   * The skills a search leaves where the player has them: every modelled
+   * skill, locked at its level now.
+   */
+  function currentLocks(snapshot) {
+    const now = Core.effectiveSkills(snapshot, snapshot.profile.currentSkills || {});
+    return Object.fromEntries(Search.MODEL_SKILLS.filter(k => snapshot.config.skills[k]).map(k => [k, now[k].level]));
+  }
+
+  return { FIGURES, MONTH_DAYS, manualOptions, currentLocks, profileDraft, importBuild, cleanStrategy, closestSale, withManualGear, compareBuilds, counterpart };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = FightingCompare;

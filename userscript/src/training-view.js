@@ -1,38 +1,22 @@
 /*
  *  EMPLOYEE TRAINING, IN THE GAME
  *  The Dashboard's Employee Training card beside the game's company pages:
- *  the profit there is to gain and where it comes from, energy and today's
- *  trainings as meters, and Next actions with the planner's steps, each a
- *  link to the full tool. It is the site's own summary
- *  (EmployeeSummary), drawn by TrainingCard.
+ *  the site's own summary (EmployeeSummary), drawn by TrainingCard.
  *
  *  The game's page has no employee model, so this view only fetches, as
  *  the site's Employee Training does (EmployeeTeam, through the tools'
  *  server, for the player the game says is playing), and the model worker
  *  makes the summary of what was fetched (ModelWorker.summary). Nothing is
- *  fetched or worked out until the view is shown. While a newer summary is
- *  worked out, the last whole one stays on screen.
+ *  fetched or worked out until the view is shown or the game's Recruit or
+ *  Train window opens. While a newer summary is worked out, the last whole
+ *  one stays on screen.
  */
 const TrainingView = (() => {
   // A summary older than this is read again when the view is next shown.
   const STALE_MS = 10 * 60 * 1000;
   // What is done, in order, to have a summary: reading, then the worker's passes (the summary's `pending`).
-  const STAGES = ['player', 'companies', 'employees', 'plan', 'values', 'keep'];
-  const STAGE_TEXT = { player: 'Finding you', companies: 'Reading your companies', employees: 'Reading your employees',
-                       plan: 'Planning assignments', values: 'Valuing trainings', keep: 'Checking who to keep' };
-  const CSS = `
-    .tv-bar { display: flex; align-items: center; gap: 8px; min-height: 22px; padding: 0 4px; font-size: .75rem; color: var(--muted); }
-    .tv-bar button { margin-left: auto; padding: 0 8px; }
-    .tv-steps { display: flex; gap: 3px; padding: 0 4px; }
-    .tv-steps i { flex: 1; height: 6px; border-radius: 99px; background: rgb(0 0 0 / .5); overflow: hidden; }
-    .tv-steps i.done { background: ${GameLook.bar('green')}; }
-    .tv-steps i.on b { display: block; width: 45%; height: 100%; border-radius: 99px; background: ${GameLook.bar('green')}; animation: tv-slide 1s ease-in-out infinite alternate; }
-    @keyframes tv-slide { from { transform: translateX(0); } to { transform: translateX(122%); } }
-    @media (prefers-reduced-motion: reduce) { .tv-steps i.on b { animation: none; width: 100%; opacity: .5; } }
-  `;
-
-  const esc = escapeHtml;
-  const clock = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const STAGES = [['player', 'Finding you'], ['companies', 'Reading your companies'], ['employees', 'Reading your employees'],
+                  ['plan', 'Planning assignments'], ['values', 'Valuing trainings'], ['keep', 'Checking who to keep']];
 
   let el = null, visible = false, loadToken = 0, error = '';
   // The last whole summary with whose it is and when it was read, and the one being worked out.
@@ -50,30 +34,32 @@ const TrainingView = (() => {
 
   // --- Reading and working out ---
 
-  // What Employee Training reads about the player, as its own loading does, with nothing beside it.
-  async function read(username, step) {
-    const user = await EmployeeTeam.player(username, step);
-    const companies = await EmployeeTeam.companies(user, step);
+  // What Employee Training reads about the player, as its own loading does, with nothing beside it:
+  // by the id the game gave, as a search for their name may not find them.
+  async function read(userId, step) {
+    const user = await trpc('user.getUserById', { userId }, { retry: true });
+    const { companies, missing } = await EmployeeTeam.companies(user, step);
     const tools = ToolHistory.read(user._id);
     const staff = await EmployeeTeam.staff(companies, step);
     const incomeTax = await EmployeeTeam.incomeTaxes(user, staff.regions);
-    return { user, homeIncomeTax: incomeTax[user.country], companies: EmployeeTeam.entries(companies, staff, incomeTax), tools: await tools };
+    return { user, homeIncomeTax: incomeTax[user.country], companies: EmployeeTeam.entries(companies, staff, incomeTax), missing, tools: await tools };
   }
 
   async function load({ hurry = false } = {}) {
     hurried = hurry;
     const token = ++loadToken, began = performance.now(), mine = () => token === loadToken;
     const at = (stage, note = '') => { if (mine()) { busy = { stage, note }; render(); } };
-    const username = asked = Player.me().username;
+    const { _id, username } = Player.me();
+    asked = username;
     error = '';
     coming = null;
     if (whole?.username !== username) whole = null;
     at('player');
     try {
-      const step = (n, state, info) => { if (state === 'active') at(STAGES[n - 1], info?.count || ''); };
-      // The worker starts while the player is looked up: it holds the tables the rest is fetched with.
+      const step = (n, state, info) => { if (state === 'active') at(STAGES[n - 1][0], info?.count || ''); };
+      // The worker holds the tables the rest is fetched with.
       const tables = await ModelWorker.tables();
-      const [team, market] = await Promise.all([read(username, step), EmployeeTeam.market({ sample: tables.priceSample })]);
+      const [team, market] = await Promise.all([read(_id, step), EmployeeTeam.market({ sample: tables.priceSample })]);
       if (!mine()) return;
       const readAt = Date.now(), readMs = performance.now() - began;
       let planned = null;
@@ -112,19 +98,13 @@ const TrainingView = (() => {
   function render() {
     if (!el || !visible) return;
     const who = Player.gate();
-    if (who.wait) { el.innerHTML = `<p class="note">${esc(who.wait)}</p>`; return; }
-    if (!who.ok) { el.innerHTML = `<p class="note">${esc(who.message)}</p>`; return; }
+    if (!who.ok) { el.innerHTML = `<p class="note">${escapeHtml(who.wait || who.message)}</p>`; return; }
     // The player the game says is playing may be another than the one kept from an earlier page.
     if (asked !== Player.me().username || (!whole && !busy && !error)) { load(); return; }
     // The last whole summary stays until the newer one is whole; with none yet, the one being worked out shows as it grows.
     const shown = whole || coming;
-    const stage = busy ? STAGES.indexOf(busy.stage) : -1;
-    const steps = busy ? `<div class="tv-steps" role="progressbar" aria-valuemin="0" aria-valuemax="${STAGES.length}" aria-valuenow="${stage}" aria-valuetext="${esc(STAGE_TEXT[busy.stage])}">${
-      STAGES.map((_, i) => `<i class="${i < stage ? 'done' : i === stage ? 'on' : ''}">${i === stage ? '<b></b>' : ''}</i>`).join('')}</div>` : '';
-    const status = busy ? `${STAGE_TEXT[busy.stage]}${busy.note ? ` · ${esc(busy.note)}` : ''}…` : error ? `<span class="warn">${esc(error)}</span>` : `Read at ${clock(whole.at)}`;
-    el.innerHTML = `<div class="tv-bar"><span role="status">${status}</span>
-        <button type="button" class="key" data-refresh ${busy ? 'disabled' : ''} title="Read your employees again">${error && !shown ? 'Try again' : '↻'}</button></div>
-      ${steps}${shown ? TrainingCard.card(shown.summary, Guide.listHtml()) : ''}`;
+    el.innerHTML = Dock.progress({ stages: STAGES, busy, error, readAt: whole?.at, again: 'Read your employees again', empty: !shown })
+      + (shown ? TrainingCard.card(shown.summary, Guide.listHtml()) : '');
   }
 
   // The view waits for the game to load the player and the alliance to answer, and follows who they are.
@@ -136,7 +116,7 @@ const TrainingView = (() => {
   Guide.onStale(() => { if (Player.gate().ok && (whole || coming)) load({ hurry: true }); });
 
   const api = {
-    name: 'training', title: 'Employee Training', css: `${CSS}${TrainingCard.CSS}${Guide.css}`,
+    name: 'training', title: 'Employee Training', css: `${TrainingCard.CSS}${Guide.css}`,
     // The full tool, for the player the game says is playing.
     get href() { return `#training${Player.me()?.username ? `?u=${encodeURIComponent(Player.me().username)}` : ''}`; },
     mount(node) {

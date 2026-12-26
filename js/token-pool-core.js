@@ -22,7 +22,7 @@ const TokenPoolCore = (() => {
   const TAIL = /^[A-Za-z0-9]{4}$/;
   const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-  const count = n => n.toLocaleString('en');
+  const { num: count, day: dayText } = typeof module !== 'undefined' && module.exports ? require('./figures.js') : Figures;
 
   /*
    *  Whether a token may be sent to the Worker at `base`: only to the tools'
@@ -115,7 +115,7 @@ const TokenPoolCore = (() => {
     const date = new Date(`${day}T00:00:00Z`);
     if (Number.isNaN(date.getTime())) return '';
     const year = date.getUTCFullYear() === now.getUTCFullYear() ? {} : { year: 'numeric' };
-    return `since ${date.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', ...year, timeZone: 'UTC' })}`;
+    return `since ${dayText(date, { month: 'long', ...year, timeZone: 'UTC' })}`;
   }
 
   // Two letters and a colour for a named player's badge.

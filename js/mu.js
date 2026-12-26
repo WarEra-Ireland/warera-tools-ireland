@@ -4,9 +4,13 @@
  *  behind the alliance gate), or Ireland when no player is given.
  */
 const MUTool = (() => {
+  const MU_LIST = 'mu.getManyPaginated';
   const PAGE_LIMIT = 100;
+  const PAGES_PER_REQUEST = 9;
+  // Many pages at once are close to a megabyte: a slow connection needs longer
+  // for them than for any other request.
+  const PAGES_TIMEOUT_MS = 60_000;
 
-  const MU_COUNTRY_FIELDS = ['countryId', 'country', 'nationalityId', 'nationality'];
   const EXCLUDED_MU_IDS = [
     '6955c186b1fc6d0b7b00fadc', '68a0d5a24994cb499659c1a6', '69ad97c8d957cd6e8a77b15d',
   ];
@@ -33,7 +37,7 @@ const MUTool = (() => {
   const $refresh = document.getElementById('mu-refresh');
   const $showInactiveOwners = document.getElementById('mu-show-inactive-owners');
   const $types   = document.getElementById('mu-types');
-  const steps    = makeSteps(document.getElementById('mu-steps'));
+  const steps    = makeSteps(document.getElementById('mu-steps'), ["Finding the player's country", 'Fetching military units', 'Loading member profiles', 'Loading the unit league']);
   const setStatus = makeStatus(document.getElementById('mu-status'));
 
   let allMUs = [];
@@ -63,7 +67,6 @@ const MUTool = (() => {
 
   const idOf          = m => m?._id ?? null;
   const nameOf        = m => m?.name ?? '(no name)';
-  const avatarOf      = m => m?.avatarUrl ?? null;
   const dormsOf       = m => m?.activeUpgradeLevels?.dormitories ?? null;
   const hqOf          = m => m?.activeUpgradeLevels?.headquarters ?? null;
   const ownerOf       = m => m?.user ?? null;
@@ -71,13 +74,7 @@ const MUTool = (() => {
   const memberCountOf = m => membersOf(m)?.length ?? 0;
   const weeklyDmgOf   = m => m?.rankings?.muWeeklyDamages?.value ?? null;
   const wealthOf      = m => m?.rankings?.muWealth?.value ?? null;
-
-  function countryOf(mu) {
-    for (const f of MU_COUNTRY_FIELDS) {
-      if (mu?.[f] != null) return mu[f];
-    }
-    return null;
-  }
+  const countryOf     = m => m?.country ?? null;
   const memberIdOf = u => typeof u === 'string' ? u : (u?._id ?? null);
 
   const isCitizen = id => people.get(id)?.country === home.countryId;
@@ -101,12 +98,71 @@ const MUTool = (() => {
     const cap = capacityOf(mu);
     if (cap == null) return false;
     const used = memberCountOf(mu);
-    if (filterState === 'full') return used >= cap;
-    if (filterState === 'open') return used <  cap;
-    return true;
+    return filterState === 'full' ? used >= cap : used < cap;
   }
 
-  async function fetchAllMUs() {
+  // Dates that cut the list of units, newest first, into slices of at most a
+  // page. A unit keeps its creation date, so these slices only ever lose
+  // units. The newest one, from the last date on, grows, and is cut again as
+  // it is read: the longer it is, the more rounds of requests that takes, so
+  // later dates are worth adding here once in a while.
+  const SLICE_DATES = [
+    '2025-09-01', '2025-12-25', '2026-02-04', '2026-03-01', '2026-03-19', '2026-04-04', '2026-04-19', '2026-05-01',
+    '2026-05-09', '2026-05-24', '2026-06-12', '2026-07-04', '2026-07-25', '2026-08-11', '2026-09-03', '2026-09-24',
+    '2026-10-16', '2026-11-14', '2026-11-21', '2026-11-26', '2026-12-02', '2026-12-07', '2026-12-13', '2026-12-18',
+  ];
+
+  // A failure that passes: a dropped connection, the rate limit, a gateway
+  // error. HTTP 500 is also how the game refuses a cursor, and a request that
+  // ran out of time asked for too much at once: neither is worth repeating.
+  const passes = e => isTransientError(e) && !e.timeout && e.status !== 500;
+
+  /* Many pages of the list at once, for readInSlices. What failed and may
+   * pass is asked for again, twice at most: all of it in one request, after
+   * the longest wait any of it was told. */
+  async function fetchMUPages(inputs, stale) {
+    const pages = await trpcMany(MU_LIST, inputs, { retry: false, timeoutMs: PAGES_TIMEOUT_MS, maxChunk: PAGES_PER_REQUEST, onProgress: (done, total) => {
+      if (!stale()) steps.setStep(2, 'active', { sub: `${done} of ${total} pages loaded…` });
+    } });
+    for (let pass = 1; pass <= 2; pass++) {
+      const failed = pages.flatMap((page, i) => page.status === 'rejected' ? [i] : []);
+      if (!failed.length || !failed.every(i => passes(pages[i].reason))) break;
+      const waits = failed.map(i => _retryDelayMs(pages[i].reason, pass));
+      if (waits.includes(null)) break;   // told to wait too long to sit through
+      const wait = Math.max(...waits);
+      if (failed.some(i => pages[i].reason.status === 429)) _trpcRateLimited(wait, failed.length, MU_LIST);
+      await new Promise(done => setTimeout(done, wait));
+      if (stale()) break;
+      const again = await trpcMany(MU_LIST, failed.map(i => inputs[i]), { retry: false, timeoutMs: PAGES_TIMEOUT_MS });
+      failed.forEach((i, k) => { pages[i] = again[k]; });
+    }
+    return pages;
+  }
+
+  /**
+   * Every unit in the game, newest first. Read from many dates at once; page
+   * by page when the game doesn't take the cursors made for them, the pages
+   * don't fit together, or they took too long to come.
+   * @param {function():boolean} stale Whether a newer load has begun.
+   */
+  async function fetchAllMUs(stale) {
+    const units = new Map();
+    try {
+      await readInSlices({
+        fetchPages: inputs => fetchMUPages(inputs, stale), input: {},
+        edges: [Date.now(), ...SLICE_DATES.map(date => Date.parse(date)).reverse(), 0],
+        keep: items => { for (const mu of items) if (!units.has(idOf(mu))) units.set(idOf(mu), mu); },
+      });
+    } catch (e) {
+      if (stale() || passes(e)) throw e;
+      console.warn('[mu] reading the list page by page: it could not be read at once', e);
+      return fetchMUsPageByPage(stale);
+    }
+    return [...units.values()].sort((a, b) =>
+      a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a._id < b._id ? 1 : -1);
+  }
+
+  async function fetchMUsPageByPage(stale) {
     const out = [];
     const seen = new Set();
     let cursor;
@@ -114,8 +170,8 @@ const MUTool = (() => {
     while (safety++ < 200) {
       const input = { limit: PAGE_LIMIT };
       if (cursor) input.cursor = cursor;
-      const page = await trpc('mu.getManyPaginated', input, { timeoutMs: 20000 });
-      const items = page?.items ?? page?.data ?? (Array.isArray(page) ? page : []);
+      const page = await trpc(MU_LIST, input, { retry: true, timeoutMs: 20000 });
+      const items = page?.items ?? [];
       let added = 0;
       for (const item of items) {
         const id = idOf(item);
@@ -125,9 +181,10 @@ const MUTool = (() => {
           added++;
         }
       }
-      const next = page?.nextCursor ?? page?.cursor ?? null;
+      const next = page?.nextCursor;
       if (!next || items.length === 0 || added === 0) break;
       cursor = next;
+      if (stale()) break;
       steps.setStep(2, 'active', { sub: `${out.length} loaded so far…` });
     }
     return out;
@@ -170,14 +227,6 @@ const MUTool = (() => {
     return leagues.filter(l => l === failed).length;
   }
 
-  function avatarEl(mu) {
-    const src = avatarOf(mu);
-    const initial = (nameOf(mu).slice(0,1) || '?').toUpperCase();
-    if (src && /^https?:\/\//.test(src)) {
-      return `<img class="mu-avatar" src="${escapeHtml(src)}" alt="" data-initial="${escapeHtml(initial)}" onerror="var d=document.createElement('div');d.className='mu-avatar';d.textContent=this.dataset.initial;this.replaceWith(d)">`;
-    }
-    return `<div class="mu-avatar">${escapeHtml(initial)}</div>`;
-  }
   function capacityOf(mu) {
     const dorms = dormsOf(mu);
     return dorms != null ? dorms * 5 : null;
@@ -219,7 +268,7 @@ const MUTool = (() => {
   }
   function statsBlock(mu) {
     const total = memberCountOf(mu);
-    const citizens = mu._citizenMembers ?? 0;
+    const citizens = mu._citizenMembers;
     const citizenStr = total > 0 ? `${citizens} / ${total}` : '—';
     const citizenCls = (total > 0 && citizens < total) ? ' warn' : '';
 
@@ -262,7 +311,7 @@ const MUTool = (() => {
           const flagSpan = citizen
             ? `<span class="flag" title="Citizen of ${where}">${homeFlag()}</span>`
             : `<span class="flag" title="Not a citizen of ${where}">🌍</span>`;
-          const awayMark = isInactive(id) ? '<span class="away" title="Inactive: not logged in for 3+ days">💤</span>' : '';
+          const awayMark = isInactive(id) ? '<span title="Inactive: not logged in for 3+ days">💤</span>' : '';
           const commanderTag = commanders.has(id) ? '<span class="role">Commander</span>' : '';
           const skillTag = skillTagHtml(person?.skill);
           const cls = citizen ? '' : ' class="foreign"';
@@ -279,7 +328,7 @@ const MUTool = (() => {
     return `
       <div class="mu-card">
         <div class="card-head">
-          ${avatarEl(mu)}
+          ${avatarHtml('mu-avatar', nameOf(mu), mu.avatarUrl)}
           <div class="card-title">
             <h3>${escapeHtml(nameOf(mu))}${link}</h3>
             ${capacityBadge(mu)}${typeBadge(mu)}${ownerBadge(mu)}
@@ -301,8 +350,7 @@ const MUTool = (() => {
     const of = `MUs of ${theCountry(homeCountryName(home))}`;
     if (!listed.length) return `No ${of} found.`;
     if (filterState === 'open') return `None of the ${listed.length} ${of} have free slots right now.`;
-    if (filterState === 'full') return `None of the ${listed.length} ${of} are currently full.`;
-    return `No ${of} found.`;
+    return `None of the ${listed.length} ${of} are currently full.`;
   }
   function statusMessage(count, listed) {
     const of = `${homeFlag()} MUs of ${theCountry(homeCountryName(home))}`;
@@ -379,16 +427,13 @@ const MUTool = (() => {
       }
 
       steps.setStep(2, 'active', { sub: 'Starting…' });
-      const muList = await fetchAllMUs();
+      const muList = await fetchAllMUs(stale);
       if (stale()) return;
       steps.setStep(2, 'done', { sub: '', count: `${muList.length} MUs` });
 
-      let droppedCountry = 0, droppedExcluded = 0;
       const candidates = muList.filter(mu => {
-        if (EXCLUDED_MU_IDS.includes(idOf(mu))) { droppedExcluded++; return false; }
         const c = countryOf(mu);
-        if (c != null && c !== home.countryId) { droppedCountry++; return false; }
-        return true;
+        return !EXCLUDED_MU_IDS.includes(idOf(mu)) && (c == null || c === home.countryId);
       });
 
       const ids = new Set();
@@ -405,26 +450,16 @@ const MUTool = (() => {
       await loadProfiles([...ids]);
       if (stale()) return;
 
-      let droppedOwner = 0, droppedMembers = 0;
       allMUs = candidates.filter(mu => {
-        if (!isCitizen(ownerOf(mu))) { droppedOwner++; return false; }
+        if (!isCitizen(ownerOf(mu))) return false;
         const members = membersOf(mu) || [];
-        if (members.length > 0 && countCitizenMembers(mu) / members.length < 0.5) {
-          droppedMembers++;
-          return false;
-        }
-        return true;
+        return !members.length || countCitizenMembers(mu) / members.length >= 0.5;
       }).map(mu => {
         mu._citizenMembers = countCitizenMembers(mu);
         mu._ownerInactive = isInactive(ownerOf(mu));
         return mu;
       });
 
-      console.log(
-        `[filter] ${homeCountryName(home)}: ${muList.length} total → ${candidates.length} of its nationality → ${allMUs.length} kept ` +
-        `(dropped: ${droppedCountry} other nationality, ${droppedExcluded} blacklisted, ` +
-        `${droppedOwner} owner not a citizen, ${droppedMembers} citizens a minority)`
-      );
       steps.setStep(3, 'done', { sub: '', count: `${ids.size} profiles · ${allMUs.length} MUs` });
 
       steps.setStep(4, 'active', { sub: `${allMUs.length} units…` });

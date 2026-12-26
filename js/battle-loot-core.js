@@ -39,6 +39,10 @@ const BattleLootCore = (() => {
   // doesn't say).
   const TICK_MS = 120000;
 
+  // A cursor made up to read a ranking from the rank after `rank` on: the
+  // game's own cursors name the last row's rank and id.
+  const cursorAfter = (rank) => `v2.${btoa(JSON.stringify([{ t: 'num', v: rank }, { t: 'str', v: 'f'.repeat(24) }])).replace(/=+$/, '')}`;
+
   const positive = (x) => typeof x === 'number' && x > 0 ? x : null;
 
   // The loot and round rules from the game config, with the defaults where
@@ -100,18 +104,16 @@ const BattleLootCore = (() => {
   }
 
   /**
-   * Where the player stands after dealing `extra` more damage: { known,
-   * rank, holds, item, grown }. A tie leaves the earlier fighter ahead.
-   * `item` is the one at that rank now, null when it is a new one or one
-   * not read. `grown`: the damage adds items to the pool, so the item may
-   * be a better one. Below the rows read the rank is null: the player
-   * still holds an item when the pool has one for every fighter, and
-   * `known` is false when it can't be told.
+   * Where the player stands after dealing `extra` more damage: { rank,
+   * holds, item }. A tie leaves the earlier fighter ahead. `item` is the
+   * one at that rank now, null when it is a new one or one not read. Below
+   * the rows read the rank is null: the player still holds an item when
+   * the pool has one for every fighter.
    */
   function reach(pool, extra) {
     const total = (pool.mine?.damage || 0) + extra;
     const count = Math.max(pool.count, Math.floor((pool.damage + extra) / pool.perItem));
-    const out = { known: true, rank: null, holds: false, item: null, grown: count > pool.count };
+    const out = { rank: null, holds: false, item: null };
     if (!(total > 0)) return out;
     // The others are in rank order: count those with at least this damage.
     let ahead = 0, end = pool.others.length;
@@ -120,8 +122,7 @@ const BattleLootCore = (() => {
       if (pool.others[mid].damage >= total) ahead = mid + 1; else end = mid;
     }
     if (ahead === pool.others.length && !pool.loadedAll) {
-      if (pool.rivals < count) out.holds = true;
-      else if (ahead < count) out.known = false;
+      out.holds = pool.rivals < count;
       return out;
     }
     out.rank = ahead + 1;
@@ -138,7 +139,7 @@ const BattleLootCore = (() => {
    * a pool with fewer fighters than items to come. When the rows read
    * end above the last holder, passing the lowest fighter read still
    * takes an item for certain: that is given with `atMost: true`, the
-   * most it can take. With no rows at all: { known: false, over: 0 }.
+   * most it can take. With no rows at all: { known: false }.
    */
   function entry(pool) {
     const mine = pool.mine?.damage || 0;
@@ -156,7 +157,7 @@ const BattleLootCore = (() => {
     }
     if (!best) {
       const last = pool.others[pool.others.length - 1];
-      if (!last) return { known: false, over: 0 };
+      if (!last) return { known: false };
       const extra = Math.max(last.damage + 1 - mine, mine > 0 ? 0 : 1);
       return { ...reach(pool, extra), known: true, extra, grows: 0, atMost: true };
     }
@@ -164,20 +165,17 @@ const BattleLootCore = (() => {
   }
 
   /**
-   * The pool's items, best first: [{ rank, item, held, mine, extra }].
-   * `held`: the damage of the fighter at that rank now. `extra`: what the
+   * The pool's items, best first: [{ item, extra }]. `extra`: what the
    * player still needs to finish at that rank or better, null when the
    * rows read don't say. Ends where the rows read end.
    */
   function priceList(pool) {
     const mine = pool.mine?.damage || 0, out = [];
     for (let rank = 1; rank <= pool.count; rank++) {
-      const holder = pool.ranked[rank - 1], other = pool.others[rank - 1];
-      if (!holder && !pool.loadedAll) break;
+      const other = pool.others[rank - 1];
+      if (!pool.ranked[rank - 1] && !pool.loadedAll) break;
       out.push({
-        rank, item: pool.items[rank - 1] || null,
-        held: holder ? holder.damage : null,
-        mine: !!pool.mine && pool.mine.rank === rank,
+        item: pool.items[rank - 1] || null,
         extra: other ? Math.max(0, other.damage + 1 - mine) : pool.loadedAll ? (mine > 0 ? 0 : 1) : null,
       });
     }
@@ -220,7 +218,7 @@ const BattleLootCore = (() => {
     const tag = (extra, item, flags) => ({ extra, item: item || null, value: worth(item || null), yours: false, free: false, atMost: false, unknown: false, ...flags });
     const first = me?.holds ? tag(0, me.item, { yours: true })
       : way.known ? tag(way.extra, way.item, { free: !mine && way.extra <= 1 && !way.grows, atMost: !!way.atMost })
-      : { ...tag(way.over, null, { unknown: true }), value: 0 };
+      : { ...tag(0, null, { unknown: true }), value: 0 };
     const rest = priceList(pool).filter(x => x.extra != null && x.extra > first.extra).reverse();
     for (let margin = 1.25; ; margin *= 1.35) {
       const out = [first];
@@ -276,15 +274,15 @@ const BattleLootCore = (() => {
 
   /**
    * When a battle's two pools pay out, as times in ms: { leader, gap,
-   * round: { expected, earliest }, battle: { expected, earliest, decisive } }.
-   * `leader`: the side ahead on damage in the round ('attacker',
-   * 'defender', or null when level), which takes the ticks; `gap`: by how
-   * much damage. `expected`: the round ends when the leader has taken
-   * every tick it needs, so it holds only while the lead does. `earliest`:
-   * the soonest either side could end it. The battle's pool pays with this
-   * round when its winner then has the rounds to win the battle
-   * (`decisive`, for the leader); otherwise its times add the least a
-   * further round takes, for each round still needed.
+   * round: { expected }, battle: { expected, decisive } }. `leader`: the
+   * side ahead on damage in the round ('attacker', 'defender', or null
+   * when level), which takes the ticks; `gap`: by how much damage.
+   * `expected`: the round ends when the leader has taken every tick it
+   * needs, so it holds only while the lead does; when level, the soonest
+   * either side could end it. The battle's pool pays with this round when
+   * its winner then has the rounds to win the battle (`decisive`, for the
+   * leader); otherwise its time adds the least a further round takes, for
+   * each round still needed.
    */
   function payouts(battle, rules, now) {
     const round = battle?.currentRound;
@@ -295,40 +293,38 @@ const BattleLootCore = (() => {
     const fresh = freshRoundMs(rules);
     // The battle's end if `side` wins this round and then every round it still needs.
     const battleAt = (side) => winAt(round, rules, now, side) + Math.max(0, need - wins(side) - 1) * fresh;
-    const earliest = earliestEnd(round, rules, now);
-    const expected = leader ? winAt(round, rules, now, leader) : earliest;
+    const expected = leader ? winAt(round, rules, now, leader) : earliestEnd(round, rules, now);
     // After the leader wins this round, the rounds the side nearest to the battle still needs.
     const other = leader === 'attacker' ? 'defender' : 'attacker';
     const left = leader ? Math.max(0, need - Math.max(wins(leader) + 1, wins(other))) : null;
     return {
       leader, gap: Math.abs(dealt('attacker') - dealt('defender')),
-      round: { expected, earliest },
+      round: { expected },
       battle: {
         expected: leader ? expected + left * fresh : Math.min(...SIDES.map(battleAt)),
-        earliest: Math.min(...SIDES.map(battleAt)),
         decisive: leader ? left === 0 : false,
       },
     };
   }
 
   /**
-   * What a pool item brings: { value, how ('sell' | 'dismantle'), sale,
-   * scrap }. `def`: the item's { scraps, stats: [{ key }] }; `grid`: its
-   * rolls' recent sale prices ({ cells: [{ roll, price }] }) or null. Sold,
-   * it brings its roll's price; dismantled, the scraps a craft of it costs,
+   * What a pool item brings: { value, how ('sell' | 'dismantle') }.
+   * `def`: the item's { scraps, stats: [{ key }] }; `grid`: its rolls'
+   * recent sale prices ({ cells: [{ roll, price }] }) or null. Sold, it
+   * brings its roll's price; dismantled, the scraps a craft of it costs,
    * at `scrapPrice`. The better of the two counts; null with neither.
    */
   function valueOf(item, { def, grid = null, scrapPrice = null } = {}) {
-    if (!item || !def) return { value: null, how: null, sale: null, scrap: null };
+    if (!item || !def) return { value: null, how: null };
     const roll = def.stats.map(s => item.skills?.[s.key]);
     const cell = grid?.cells.find(c => c.roll.every((v, i) => v === roll[i]));
     const sale = cell ? cell.price : null;
     const scrap = scrapPrice > 0 && def.scraps > 0 ? def.scraps * scrapPrice : null;
-    if (sale == null && scrap == null) return { value: null, how: null, sale, scrap };
-    return (sale ?? -1) >= (scrap ?? -1) ? { value: sale, how: 'sell', sale, scrap } : { value: scrap, how: 'dismantle', sale, scrap };
+    if (sale == null && scrap == null) return { value: null, how: null };
+    return (sale ?? -1) >= (scrap ?? -1) ? { value: sale, how: 'sell' } : { value: scrap, how: 'dismantle' };
   }
 
-  return { DEFAULT_RULES, TICK_MS, rulesOf, damageOf, poolOf, reach, entry, standing, priceList, shelf, toNextItem, tickPointsAt, winAt, earliestEnd, freshRoundMs, payouts, valueOf };
+  return { DEFAULT_RULES, TICK_MS, cursorAfter, rulesOf, damageOf, poolOf, reach, entry, standing, priceList, shelf, toNextItem, tickPointsAt, winAt, earliestEnd, freshRoundMs, payouts, valueOf };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = BattleLootCore;

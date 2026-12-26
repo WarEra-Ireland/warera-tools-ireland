@@ -14,7 +14,7 @@ const ModelCheck = (() => {
   });
   const company = (id, more = {}) => ({
     id, name: id, product: 'grain', type: 'raw', margin: 0.1, bonus: 30, tax: 5, capacity: 3, storage: 3, full: false, disabled: false,
-    engineDailyProd: 0, engineBonus: 0, country: 'IE', coreCountry: 'IE', ...more,
+    engineDailyProd: 0, country: 'IE', coreCountry: 'IE', ...more,
   });
 
   // Three companies with people who would do better elsewhere, a tool in

@@ -15,12 +15,12 @@
  *    { kind: 'abort', id }
  *    { kind: 'worker:start', w }, { kind: 'worker:post', w, message, transfer }, { kind: 'worker:stop', w }
  *        → { kind: 'worker:message', w, data }, { kind: 'worker:error', w, message }
- *    { kind: 'ping', n }  → { kind: 'pong', n }
- *    { kind: 'ask', id, question: { kind: 'latest' } }
- *        → { kind: 'answer', id, answer: { version, page } } or { kind: 'answer', id, error }
+ *    { kind: 'ping' }  → { kind: 'pong' }
+ *    { kind: 'latest', id }
+ *        → { kind: 'latest', id, found: { version, page } } or { kind: 'latest', id, error }
  *      The site's newest version for this browser, and the page to get it
  *      from (RELEASE, written by the build): version null when the site has
- *      none for it, or the build names no address to ask.
+ *      none for it. Asked only where the build names an address for it.
  *
  *  Where the game is and where the tools' server is come from the
  *  manifest (Sites). A request anywhere else is refused.
@@ -35,7 +35,7 @@
       const ctrl = new AbortController();
       fetching.set(id, ctrl);
       try {
-        const res = await fetch(url, { method, headers, body: body ?? undefined, signal: ctrl.signal, credentials: 'omit' });
+        const res = await fetch(url, { method, headers, body, signal: ctrl.signal, credentials: 'omit' });
         const text = await res.text();
         reply({ kind: 'fetch', id, status: res.status, statusText: res.statusText, headers: [...res.headers], body: text });
       } catch (error) {
@@ -45,20 +45,18 @@
 
     // The site's newest version for this browser: latest.json names the
     // version and, by browser, the file it has of it.
-    async function latest() {
-      if (!RELEASE.latest) return { version: null, page: RELEASE.page };
+    async function newest() {
       const res = await fetch(RELEASE.latest, { cache: 'no-cache', credentials: 'omit' });
       if (!res.ok) throw new Error(`the site answered ${res.status}`);
       const found = await res.json();
       return { version: found?.[RELEASE.browser] && typeof found.version === 'string' ? found.version : null, page: RELEASE.page };
     }
 
-    async function answer({ id, question }) {
+    async function latest({ id }) {
       try {
-        if (question?.kind !== 'latest') throw new Error('no such question');
-        reply({ kind: 'answer', id, answer: await latest() });
+        reply({ kind: 'latest', id, found: await newest() });
       } catch (error) {
-        reply({ kind: 'answer', id, error: error?.message || String(error) });
+        reply({ kind: 'latest', id, error: error?.message || String(error) });
       }
     }
 
@@ -79,10 +77,10 @@
       if (kind === 'fetch') get(data);
       else if (kind === 'abort') fetching.get(data.id)?.abort();
       else if (kind === 'worker:start') start(data.w);
-      else if (kind === 'worker:post') workers.get(data.w)?.postMessage(data.message, data.transfer || []);
+      else if (kind === 'worker:post') workers.get(data.w)?.postMessage(data.message, data.transfer);
       else if (kind === 'worker:stop') { workers.get(data.w)?.terminate(); workers.delete(data.w); }
-      else if (kind === 'ping') reply({ kind: 'pong', n: data.n });
-      else if (kind === 'ask') answer(data);
+      else if (kind === 'ping') reply({ kind: 'pong' });
+      else if (kind === 'latest') latest(data);
     };
   }
 
