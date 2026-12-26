@@ -6,7 +6,8 @@
  *  with nothing else just runs them one after another. Either way the same
  *  things are asked for.
  *
- *    player(username)        the player's profile; Irish citizens only
+ *    player(username)        the player's profile; citizens of The Emerald Accord's
+ *                            member countries only
  *    companies(user)         their companies' records
  *    staff(companies)        each company's roster, estimate, region and
  *                            manager contract
@@ -32,7 +33,7 @@ const EmployeeTeam = (() => {
     step(1, 'active', { sub: `Searching for "${username}"` });
     const lite = await resolveUsername(username);
     if (!lite) throw new Error(`No War Era user found with username "${username}".`);
-    enforceIrishOnly(lite.country, lite.username);
+    await checkAlliance(lite);
     const user = await request('user.getUserById', { userId: lite._id });
     step(1, 'done', { count: user.username });
     return user;

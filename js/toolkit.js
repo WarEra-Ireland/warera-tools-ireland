@@ -1,11 +1,11 @@
-/* ═══════════════════════════════════════════════════════════════════
- *  UNIFIED IRISH TOOLKIT  (powers the #home view)
+/*
+ *  --- Toolkit (powers the #home view, the Tools tab) ---
  *
- *  A single-page shell over the Irish tools. The user loads
+ *  A single-page shell over the site's tools. The user loads
  *  their name once; switching sub-tabs runs each tool for that name with
- *  no bouncing back to a landing screen. This is now the default Irish
- *  tools view (#home); it began life as the "staging" prototype, hence
- *  the StagingTool name kept here to avoid churn.
+ *  no bouncing back to a landing screen. This is the Tools tab's view
+ *  (#home); it began life as the "staging" prototype, hence the
+ *  StagingTool name kept here to avoid churn.
  *
  *  Reuse without rewrite: each tool is a self-contained IIFE whose DOM
  *  refs are captured once. They stay valid when the nodes are reparented,
@@ -28,10 +28,17 @@
  *       Back work as anywhere else; the overview is #home?u=<name>.
  *    5. A switcher card above each tool names it and opens every tool in
  *       a panel, grouped by category.
- * ═══════════════════════════════════════════════════════════════════ */
+ *    6. A tool listed in TOOL_INFO but not in TOOLS (the Donation Draw)
+ *       opens on its own page, outside the shell.
+ */
 const ToolkitShell = (() => {
   const TOOLS              = ['advisor', 'clockin', 'training', 'products', 'wealth', 'mu', 'softcap', 'sp-advisor', 'loot', 'fighting-build', 'battle-loot', 'roster'];
-  const USERNAME_DRIVEN    = new Set(['advisor', 'clockin', 'training', 'products', 'wealth', 'softcap', 'sp-advisor', 'fighting-build', 'battle-loot']);
+  const USERNAME_DRIVEN    = new Set(['advisor', 'clockin', 'training', 'products', 'wealth', 'mu', 'softcap', 'sp-advisor', 'fighting-build', 'battle-loot']);
+  // Tools that take the name but open without one: MUs show Ireland's. They
+  // get only a name the route carries (#mu?u=<name>), never the loaded or a
+  // remembered one, so #mu alone always means Ireland.
+  const NAME_OPTIONAL      = new Set(['mu']);
+  const needsName          = tool => USERNAME_DRIVEN.has(tool) && !NAME_OPTIONAL.has(tool);
 
   const MODULES = {
     roster:         () => RosterTool,
@@ -50,20 +57,24 @@ const ToolkitShell = (() => {
 
   // Each tool's name, icon and explainer, shown in the tool list, on the
   // switcher card and on its landing card. Hosted tools have no title or
-  // description of their own.
+  // description of their own. The Donation Draw is listed but not hosted:
+  // it keeps its own username box, where blank means Ireland's draw. The
+  // shell would hide that box, carry the loaded name in and never load a
+  // blank one.
   const TOOL_INFO = {
-    roster:         { icon: '🛰️', title: 'Battle Intel Ireland', desc: `A live citizen roster for war planning: build, pills, health, hunger and who's online.` },
-    advisor:        { icon: '🏭', title: 'Migration Advisor', desc: `Find your companies outside Ireland and what moving them home is worth.` },
+    roster:         { icon: '🛰️', title: 'Battle Intel', desc: `Live roster of any country's citizens for war planning: build, pills, health, hunger and who's online.` },
+    advisor:        { icon: '🏭', title: 'Migration Advisor', desc: `Find your companies outside your country's core regions and what moving them home is worth.` },
     clockin:        { icon: '📋', title: 'Managers',         desc: `Compare manager profit, pay and activity, and see which changes could earn more each day.` },
     training:       { icon: '🎓', title: 'Employee Training', desc: `Plan your employees: which training card to keep, who to hire or replace, and where each one should work.` },
-    wealth:         { icon: '💰', title: 'Wealth Tracker',    desc: `Track any Irish player's wealth over time.` },
+    wealth:         { icon: '💰', title: 'Wealth Tracker',    desc: `Track the wealth of any citizen of ${ALLIANCE_NAME}'s member countries over time.` },
     products:       { icon: '🎯', title: 'Top products',    desc: `Compare product margins from the latest market trades. Treat these figures as a snapshot, not a recommendation to switch your workforce.` },
-    mu:             { icon: '🪖', title: 'Irish Military Units', desc: `Military Units of Irish nationality, owned by Irish citizens, with a majority-Irish roster.` },
+    mu:             { icon: '🪖', title: 'Military Units', desc: `Military Units of your country's nationality, owned by its citizens, with a majority of its citizens.` },
     softcap:        { icon: '🛡️', title: 'Gear Softcap Advisor', desc: `Find the cheapest chest, pants and boots that give the same armor and dodge.` },
     'sp-advisor':   { icon: '🧮', title: 'Skill Point Advisor', desc: `Where your next skill point should go for the most money a day, or the most damage in a war build, and a plan for the levels ahead without a reset.` },
     loot:           { icon: '📦', title: 'Loot Advisor', desc: `Sell, craft or open what you hold, or buy in to craft: what scraps and cases are worth at the latest prices, and which rolls to sell or dismantle.` },
     'fighting-build': { icon: '⚔️', title: 'Fighting Build Optimiser', desc: `Searches skill, gear, pill and company builds for the most damage your income can carry, at current market prices.` },
     'battle-loot':  { icon: '🎁', title: 'Battle Loot Finder', desc: `The battles where a loot pool item takes the least damage, what each item is worth, and when it pays out.` },
+    'donation-draw': { icon: '🎟️', title: 'Donation Draw', desc: `Review donations to your country over an exact period, apply a minimum total, and draw fairly from its current citizens without repeat winners.` },
   };
 
   const $mount    = document.getElementById('stg-mount');
@@ -78,7 +89,8 @@ const ToolkitShell = (() => {
   const $preview  = document.getElementById('stg-preview');
   const $recent   = document.getElementById('stg-recent');
 
-  const state = { active: null, username: '', mounted: false, pendingTool: null, params: new URLSearchParams() };
+  // routeName is the ?u= of the route on show ('' for none), for NAME_OPTIONAL tools.
+  const state = { active: null, username: '', routeName: '', mounted: false, pendingTool: null, params: new URLSearchParams() };
 
   /* ── View hosting (reparent existing tool views) ────────── */
   const VIEW = {}; // tool -> { el, placeholder, hosted }
@@ -196,6 +208,7 @@ const ToolkitShell = (() => {
         const u = new URLSearchParams(query).get('u');
         if (u && route === state.active && USERNAME_DRIVEN.has(route)) {
           state.username = u;
+          if (NAME_OPTIONAL.has(route)) state.routeName = u;
           RecentPlayers.remember(u);
         }
       }
@@ -308,7 +321,9 @@ const ToolkitShell = (() => {
     const mod = MODULES[tool] && MODULES[tool]();
     if (!mod || typeof mod.activate !== 'function') return;
     const params = new URLSearchParams(state.params);
-    if (USERNAME_DRIVEN.has(tool) && state.username) params.set('u', state.username);
+    const name = NAME_OPTIONAL.has(tool) ? state.routeName : state.username;
+    if (USERNAME_DRIVEN.has(tool) && name) params.set('u', name);
+    else params.delete('u');
     const activate = () => {
       try { mod.activate(params, { refresh }); }
       catch (e) { console.error(`[home] activate ${tool} failed`, e); }
@@ -334,6 +349,7 @@ const ToolkitShell = (() => {
     { key: 'production', icon: '🏭', name: 'Production', tools: ['advisor', 'clockin', 'training'] },
     { key: 'profits',    icon: '💰', name: 'Profits',    tools: ['products', 'sp-advisor', 'loot', 'wealth'] },
     { key: 'combat',     icon: '⚔️', name: 'Combat',     tools: ['mu', 'softcap', 'fighting-build', 'battle-loot', 'roster'] },
+    { key: 'country',    icon: '🏛️', name: 'Country',    tools: ['donation-draw'] },
   ];
   $nav.innerHTML = CATEGORIES.map(c => `<div class="stg-nav-group" data-cat="${c.key}">
     <div class="stg-nav-cat">${c.icon} ${c.name}</div>
@@ -404,6 +420,7 @@ const ToolkitShell = (() => {
     if (refresh) clearToolCache(tool === 'wealth' ? ['search', 'user', 'wealthHistory'] : null);
     state.pendingTool = null;
     if (tool) {
+      state.routeName = u;
       // The open tool keeps its other settings (tab, sort) for the new name,
       // and so does a link to a tool that waited for a name (a shared build).
       const linked = location.hash.slice(1).split('?')[0] === tool;
@@ -422,7 +439,7 @@ const ToolkitShell = (() => {
     if (!btn) return;
     const tool = btn.dataset.stgTab;
     setNavOpen(false);
-    if (USERNAME_DRIVEN.has(tool) && !state.username) {
+    if (needsName(tool) && !state.username) {
       state.pendingTool = tool;
       $username.focus();
       return;
@@ -440,7 +457,7 @@ const ToolkitShell = (() => {
   $preview.addEventListener('click', e => {
     const card = e.target.closest('[data-prev]');
     if (!card) return;
-    if (state.username || !USERNAME_DRIVEN.has(card.dataset.prev)) openTool(card.dataset.prev);
+    if (state.username || !needsName(card.dataset.prev)) openTool(card.dataset.prev);
     else { state.pendingTool = card.dataset.prev; $username.focus(); }
   });
 
@@ -477,13 +494,14 @@ const ToolkitShell = (() => {
       renderPreview();
 
       const tool = (params && TOOLS.includes(params.get('tool'))) ? params.get('tool') : null;
-      const u = (params && params.get('u')) || state.username || RecentPlayers.active() || '';
+      state.routeName = (params && params.get('u')) || '';
+      const u = state.routeName || state.username || RecentPlayers.active() || '';
 
       state.params = new URLSearchParams(params);
       state.params.delete('u');
       state.params.delete('tool');
 
-      if (u || (tool && !USERNAME_DRIVEN.has(tool))) {
+      if (u || (tool && !needsName(tool))) {
         // Deep-link / returning name: don't pre-save it. If it resolves,
         // the tool's hash rewrite commits it; if not, it stays out.
         $username.value = u;

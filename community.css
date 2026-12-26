@@ -1,8 +1,8 @@
-/* ═══════════════════════════════════════════════════════════════════
- *  TOP-LEVEL TABS + COMMUNITY (EXTERNAL) TOOL CARDS
+/*
+ *  --- Top-level tabs and community (external) tool cards ---
  *  Loaded after styles.css. Reuses the existing palette and the
- *  .home / .tool-cards / .tool-card layout from the Irish landing page.
- * ═══════════════════════════════════════════════════════════════════ */
+ *  .home / .tool-cards / .tool-card layout from the Tools tab's landing.
+ */
 
 /* Tab bar — sits at the bottom edge of the header, active tab's accent
    underline replaces the header's own bottom border. */

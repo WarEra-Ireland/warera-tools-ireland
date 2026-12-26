@@ -50,17 +50,35 @@ const Player = (() => {
     return new Set(idsIn(live ? live[1](GameData.get(live[0])) : kept?.equipment));
   }
 
+  // The alliance's answer for each player and country, by `id country`:
+  // { wait } while it is asked, then { ok } or { message }. checkAlliance
+  // asks for the alliance's members once a page, however many players or
+  // checks, and the answer is kept for the page.
+  const verdicts = new Map(), gateListeners = new Set();
+
   /**
-   * Who may use a tool: { wait } until the game has loaded the player,
-   * then { ok } or { message }. A view passes this before it reads or
-   * asks for anything.
+   * Who may use a tool: { wait } until the game has loaded the player and
+   * the alliance has answered for their country, then { ok } or
+   * { message }. `wait` and `message` are the text to show. A view passes
+   * this before it reads or asks for anything; onGate says when the
+   * answer comes.
    */
   function gate() {
     const player = me();
-    if (!player) return { wait: true };
-    try { enforceIrishOnly(player.country, player.username); } catch (e) { return { message: e.message }; }
-    return { ok: true };
+    if (!player) return { wait: 'Waiting for the game to load your profile. Reload the page if this stays.' };
+    const key = `${player._id} ${player.country ?? ''}`;
+    if (!verdicts.has(key)) {
+      verdicts.set(key, { wait: `Checking that your country is in ${ALLIANCE_NAME}…` });
+      checkAlliance(player).then(() => ({ ok: true }), e => ({ message: e.message })).then(verdict => {
+        verdicts.set(key, verdict);
+        for (const fn of [...gateListeners]) { try { fn(); } catch (e) { console.error('[irish-tools]', e); } }
+      });
+    }
+    return verdicts.get(key);
   }
 
-  return { me, effects, fromBefore, equipped, gate };
+  /** Calls fn() when the alliance answers for a player; returns the way to stop. */
+  function onGate(fn) { gateListeners.add(fn); return () => gateListeners.delete(fn); }
+
+  return { me, effects, fromBefore, equipped, gate, onGate };
 })();

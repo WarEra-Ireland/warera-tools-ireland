@@ -1,44 +1,48 @@
-/* ═══════════════════════════════════════════════════════════════════
- *  IRELAND DONATION DRAW  (#donation-draw)
+/*
+ *  --- Donation Draw (#donation-draw?u=<name>) ---
  *
- *  Loads money donations to Ireland for a precise half-open period,
+ *  Loads money donations to one country for a precise half-open period,
  *  resolves current citizenship, and draws uniformly from unique eligible
- *  donors. Public transactions and per-filter winner history are cached in
- *  versioned localStorage; every load still starts with a freshness request.
- * ═══════════════════════════════════════════════════════════════════ */
-const IrelandDonationDrawTool = (() => {
+ *  donors. The country is the named player's (behind the alliance gate), or
+ *  Ireland when the box is blank. Public transactions and per-filter winner
+ *  history are cached per country in versioned localStorage; every load
+ *  still starts with a freshness request.
+ */
+const DonationDrawTool = (() => {
   const DAY_MS = 86_400_000;
   const MAX_LOOKBACK_MS = 31 * DAY_MS;
   const DEFAULT_LOOKBACK_MS = 7 * DAY_MS;
   const PROFILE_STALE_MS = 60_000;
   const PAGE_LIMIT = 100;
   const MAX_PAGES = 500;
-  const CACHE_KEY = 'ireland-donation-draw:transactions:v1';
-  const DRAW_PREFIX = 'ireland-donation-draw:draw:v1:';
   const CACHE_VERSION = 1;
   const DRAW_VERSION = 1;
 
-  const $form = document.getElementById('idd-period-form');
-  const $start = document.getElementById('idd-start');
-  const $end = document.getElementById('idd-end');
-  const $minimum = document.getElementById('idd-minimum');
-  const $timezone = document.getElementById('idd-timezone');
-  const $refresh = document.getElementById('idd-refresh');
-  const $copy = document.getElementById('idd-copy');
-  const $reset = document.getElementById('idd-reset');
-  const $roll = document.getElementById('idd-roll');
-  const $status = document.getElementById('idd-status');
-  const $warning = document.getElementById('idd-warning');
-  const $results = document.getElementById('idd-results');
-  const $summary = document.getElementById('idd-summary');
-  const $winner = document.getElementById('idd-winner');
-  const $historyPanel = document.getElementById('idd-history-panel');
-  const $history = document.getElementById('idd-history');
-  const $search = document.getElementById('idd-search');
-  const $showIneligible = document.getElementById('idd-show-ineligible');
-  const $tableBody = document.getElementById('idd-table-body');
-  const $table = document.querySelector('.idd-table');
-  const steps = makeSteps(document.getElementById('idd-steps'));
+  const $form = document.getElementById('dd-period-form');
+  const $username = document.getElementById('dd-username');
+  const $go = document.getElementById('dd-go');
+  const $title = document.getElementById('dd-title');
+  const $sub = document.getElementById('dd-sub');
+  const $start = document.getElementById('dd-start');
+  const $end = document.getElementById('dd-end');
+  const $minimum = document.getElementById('dd-minimum');
+  const $timezone = document.getElementById('dd-timezone');
+  const $refresh = document.getElementById('dd-refresh');
+  const $copy = document.getElementById('dd-copy');
+  const $reset = document.getElementById('dd-reset');
+  const $roll = document.getElementById('dd-roll');
+  const $status = document.getElementById('dd-status');
+  const $warning = document.getElementById('dd-warning');
+  const $results = document.getElementById('dd-results');
+  const $summary = document.getElementById('dd-summary');
+  const $winner = document.getElementById('dd-winner');
+  const $historyPanel = document.getElementById('dd-history-panel');
+  const $history = document.getElementById('dd-history');
+  const $search = document.getElementById('dd-search');
+  const $showIneligible = document.getElementById('dd-show-ineligible');
+  const $tableBody = document.getElementById('dd-table-body');
+  const $table = document.querySelector('.dd-table');
+  const steps = makeSteps(document.getElementById('dd-steps'));
   const setStatus = makeStatus($status);
 
   const initialEndMs = Math.floor(Date.now() / 1000) * 1000;
@@ -47,6 +51,8 @@ const IrelandDonationDrawTool = (() => {
     initialEndMs,
     1,
   );
+
+  let home = IRELAND_HOME;   // { countryId, country } of the draw on show; null when none
 
   let listenersBound = false;
   let loadPromise = null;
@@ -65,13 +71,17 @@ const IrelandDonationDrawTool = (() => {
   let sortDirection = 'desc';
   const expanded = new Set();
   // Names are stable display data and can be reused during this page session.
-  // Citizenship is deliberately never stored here; every load refreshes the
-  // authoritative Irish roster before eligibility is calculated.
+  // Citizenship is deliberately never stored here; every load refreshes each
+  // donor's own profile before eligibility is calculated.
   const usernameById = new Map();
 
-  function makeConfig(startMs, endMs, minimum) {
+  // username is what was asked for ('' = Ireland). countryId is filled in
+  // once the player resolves, and keys the caches.
+  function makeConfig(startMs, endMs, minimum, username = '') {
     const min = Number(Number(minimum).toFixed(8));
     return {
+      username,
+      countryId: null,
       startMs,
       endMs,
       minimum: min,
@@ -104,25 +114,68 @@ const IrelandDonationDrawTool = (() => {
     const startMs = rawStart == null ? fallback.startMs : Date.parse(rawStart);
     const endMs = rawEnd == null ? fallback.endMs : Date.parse(rawEnd);
     const minimum = rawMin == null ? fallback.minimum : Number(rawMin);
+    const username = (params.get('u') || '').trim();
     const error = validateConfig(startMs, endMs, minimum);
-    return error ? { error } : { config: makeConfig(startMs, endMs, minimum) };
+    return error ? { error } : { config: makeConfig(startMs, endMs, minimum, username) };
   }
 
-  function configKey(config) {
+  function periodKey(config) {
     return `${config.startIso}|${config.endIso}|${config.minimumText}`;
   }
 
+  // One load per player and period. Case-insensitive, since the username is
+  // rewritten to its canonical spelling once it resolves.
+  function configKey(config) {
+    return `${config.username.toLowerCase()}|${periodKey(config)}`;
+  }
+
+  // Ireland keeps the keys it had before the draw opened up, so its cached
+  // donations and winner history carry on. Other countries get their own.
+  function storagePrefix(countryId) {
+    return countryId === IRELAND_COUNTRY_ID ? 'ireland-donation-draw' : `donation-draw:${countryId}`;
+  }
+
+  function cacheKey(countryId) {
+    return `${storagePrefix(countryId)}:transactions:v1`;
+  }
+
   function drawStorageKey(config) {
-    return DRAW_PREFIX + encodeURIComponent(configKey(config));
+    return `${storagePrefix(config.countryId)}:draw:v1:` + encodeURIComponent(periodKey(config));
   }
 
   function writeConfigHash(config) {
-    const params = new URLSearchParams({
-      start: config.startIso,
-      end: config.endIso,
-      min: config.minimumText,
-    });
+    const params = new URLSearchParams();
+    if (config.username) params.set('u', config.username);
+    params.set('start', config.startIso);
+    params.set('end', config.endIso);
+    params.set('min', config.minimumText);
     writeHash('donation-draw', params);
+  }
+
+  // The header names the country on show. Static HTML says Ireland, the
+  // blank-box default, so a page that never loads still reads right. With no
+  // country (the named player failed to load) it names none.
+  function renderHeading() {
+    if (!home) {
+      $title.innerHTML = '<span>🎟️</span> Donation Draw';
+      $sub.textContent = 'Aggregate money donated to a country, check each donor is still a citizen, and select unique donors with equal odds.';
+      return;
+    }
+    const name = theCountry(homeCountryName(home));
+    $title.innerHTML = `<span>🎟️</span> Donation Draw for ${escapeHtml(name)} ${flag(home.country?.code)}`;
+    $sub.textContent = `Aggregate money donated to ${name}, check each donor is still a citizen, and select unique donors with equal odds.`;
+  }
+
+  /** Whose draw: the player's country (behind the alliance gate), or Ireland for a blank box. */
+  async function resolveHome(username) {
+    if (username) steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
+    const who = await resolveHomeCountry(username, {
+      task: 'draw for',
+      onProgress: (done, total) => steps.setStep(1, 'active', { sub: `Checking matches for "${username}"`, count: `${done}/${total}` }),
+    });
+    const name = homeCountryName(who.home);
+    steps.setStep(1, 'done', { sub: '', count: who.username ? `→ ${who.username} · ${name}` : `No player · ${name}` });
+    return who;
   }
 
   function toLocalInput(ms) {
@@ -178,9 +231,9 @@ const IrelandDonationDrawTool = (() => {
       typeof tx.itemCode === 'string' && typeof tx.hasQuantity === 'boolean';
   }
 
-  function readTransactionCache() {
+  function readTransactionCache(countryId) {
     try {
-      const raw = localStorage.getItem(CACHE_KEY);
+      const raw = localStorage.getItem(cacheKey(countryId));
       if (!raw) return { transactions: [], coveredStart: null, warnings: [] };
       const parsed = JSON.parse(raw);
       if (parsed?.version !== CACHE_VERSION || !Array.isArray(parsed.transactions) ||
@@ -200,12 +253,12 @@ const IrelandDonationDrawTool = (() => {
     }
   }
 
-  function writeTransactionCache(items, coveredStart, warningList) {
+  function writeTransactionCache(countryId, items, coveredStart, warningList) {
     const boundary = Date.now() - MAX_LOOKBACK_MS;
     const retained = items.filter(tx => Date.parse(tx.createdAt) >= boundary);
     const safeCoverage = coveredStart == null ? null : Math.max(coveredStart, boundary);
     try {
-      localStorage.setItem(CACHE_KEY, JSON.stringify({
+      localStorage.setItem(cacheKey(countryId), JSON.stringify({
         version: CACHE_VERSION,
         coveredStart: safeCoverage,
         transactions: retained,
@@ -244,7 +297,7 @@ const IrelandDonationDrawTool = (() => {
 
     while (pages < MAX_PAGES) {
       const input = {
-        countryId: IRELAND_COUNTRY_ID,
+        countryId: config.countryId,
         transactionType: 'donation',
         limit: PAGE_LIMIT,
       };
@@ -268,7 +321,7 @@ const IrelandDonationDrawTool = (() => {
       for (const raw of rawItems) {
         const tx = normalizeTransaction(raw);
         if (!tx) {
-          if (raw?.transactionType === 'donation' && raw?.sellerCountryId === IRELAND_COUNTRY_ID) {
+          if (raw?.transactionType === 'donation' && raw?.sellerCountryId === config.countryId) {
             malformedRelevant++;
           }
           continue;
@@ -280,7 +333,7 @@ const IrelandDonationDrawTool = (() => {
         merged.set(tx.id, tx);
       }
 
-      steps.setStep(2, 'active', {
+      steps.setStep(3, 'active', {
         sub: `${pages} page${pages === 1 ? '' : 's'} checked`,
         count: `${added} new`,
       });
@@ -313,23 +366,23 @@ const IrelandDonationDrawTool = (() => {
       syncWarnings.push(`${malformedRelevant} donation record${malformedRelevant === 1 ? '' : 's'} had no usable ID or timestamp and could not be audited. The draw is disabled.`);
     }
 
-    const saved = writeTransactionCache([...merged.values()], coveredStart, syncWarnings);
+    const saved = writeTransactionCache(config.countryId, [...merged.values()], coveredStart, syncWarnings);
     return { transactions: saved, complete, pages, added, warnings: syncWarnings };
   }
 
   // Donation records use misleading trade-side field names. The live game UI
   // confirms that buyerId is the donating USER and sellerCountryId is the
   // recipient COUNTRY for transactionType=donation. Do not reverse this flow.
-  function isIrelandDonation(tx) {
+  function isHomeDonation(tx, countryId) {
     return tx.transactionType === 'donation' &&
-      tx.sellerCountryId === IRELAND_COUNTRY_ID &&
+      tx.sellerCountryId === countryId &&
       Boolean(tx.buyerId) &&
       Number(tx.money) > 0;
   }
 
-  function isNonMoneyDonationShape(tx) {
+  function isNonMoneyDonationShape(tx, countryId) {
     return tx.transactionType === 'donation' &&
-      tx.sellerCountryId === IRELAND_COUNTRY_ID &&
+      tx.sellerCountryId === countryId &&
       (!(Number(tx.money) > 0) || Boolean(tx.itemCode) || tx.hasQuantity);
   }
 
@@ -339,11 +392,11 @@ const IrelandDonationDrawTool = (() => {
     for (const tx of items) {
       const timestamp = Date.parse(tx.createdAt);
       if (timestamp < config.startMs || timestamp >= config.endMs) continue;
-      if (isNonMoneyDonationShape(tx)) {
+      if (isNonMoneyDonationShape(tx, config.countryId)) {
         nonMoneyCount++;
         continue;
       }
-      if (!isIrelandDonation(tx)) continue;
+      if (!isHomeDonation(tx, config.countryId)) continue;
       let donor = byUser.get(tx.buyerId);
       if (!donor) {
         donor = {
@@ -355,7 +408,7 @@ const IrelandDonationDrawTool = (() => {
           latestAt: timestamp,
           transactions: [],
           resolved: false,
-          isIrish: false,
+          isCitizen: false,
         };
         byUser.set(tx.buyerId, donor);
       }
@@ -389,9 +442,9 @@ const IrelandDonationDrawTool = (() => {
     return profiles;
   }
 
-  async function resolveProfiles(donorList) {
+  async function resolveProfiles(donorList, homeId) {
     // getUsersByCountry omits users whose profile has isActive=false, even
-    // when their current country is still Ireland. Absence from that listing
+    // when their current country is still the draw's. Absence from that listing
     // is therefore not evidence of non-citizenship. The donor's own current
     // profile is the authority, fetched in HTTP batches to protect the Worker
     // request budget.
@@ -406,7 +459,7 @@ const IrelandDonationDrawTool = (() => {
       donor.username = username;
       if (username) usernameById.set(donor.id, username);
       donor.resolved = Boolean(username && countryId);
-      donor.isIrish = donor.resolved && countryId === IRELAND_COUNTRY_ID;
+      donor.isCitizen = donor.resolved && countryId === homeId;
       if (!donor.resolved) unresolved++;
     }
 
@@ -461,7 +514,7 @@ const IrelandDonationDrawTool = (() => {
   function ineligibilityReasons(donor, config = currentConfig) {
     const reasons = [];
     if (donor.total < config.minimum) reasons.push('Below minimum');
-    if (donor.resolved && !donor.isIrish) reasons.push('Not currently Irish');
+    if (donor.resolved && !donor.isCitizen) reasons.push(`Not currently a citizen of ${theCountry(homeCountryName(home))}`);
     if (winnerIds().has(donor.id)) reasons.push('Already selected');
     if (!donor.resolved) reasons.push('Unresolved profile');
     return reasons;
@@ -472,7 +525,7 @@ const IrelandDonationDrawTool = (() => {
   }
 
   function qualifiesBeforeWinnerHistory(donor) {
-    return donor.resolved && donor.isIrish && donor.total >= currentConfig.minimum;
+    return donor.resolved && donor.isCitizen && donor.total >= currentConfig.minimum;
   }
 
   function money(value) {
@@ -526,7 +579,7 @@ const IrelandDonationDrawTool = (() => {
       ['Eligible donors', eligible.toLocaleString()],
       ['Excluded / unresolved', `${excluded.toLocaleString()} / ${unresolved.toLocaleString()}`],
     ].map(([label, value]) =>
-      `<div class="idd-summary-card"><div class="k">${escapeHtml(label)}</div><div class="v">${escapeHtml(value)}</div></div>`
+      `<div class="dd-summary-card"><div class="k">${escapeHtml(label)}</div><div class="v">${escapeHtml(value)}</div></div>`
     ).join('');
   }
 
@@ -544,7 +597,7 @@ const IrelandDonationDrawTool = (() => {
   }
 
   function renderSortHeaders() {
-    for (const button of $table.querySelectorAll('[data-idd-sort]')) {
+    for (const button of $table.querySelectorAll('[data-dd-sort]')) {
       const active = button.dataset.iddSort === sortKey;
       button.querySelector('span').textContent = active ? (sortDirection === 'asc' ? '▲' : '▼') : '';
       button.closest('th').setAttribute('aria-sort', active
@@ -557,7 +610,7 @@ const IrelandDonationDrawTool = (() => {
     const visible = sortedVisibleDonors();
     if (!visible.length) {
       let message = donors.length ? 'No donors match the current table filters.' : 'No money donations were found in the selected period.';
-      $tableBody.innerHTML = `<tr class="idd-empty-row"><td colspan="6">${escapeHtml(message)}</td></tr>`;
+      $tableBody.innerHTML = `<tr class="dd-empty-row"><td colspan="6">${escapeHtml(message)}</td></tr>`;
       return;
     }
     $tableBody.innerHTML = visible.map(donor => {
@@ -572,14 +625,14 @@ const IrelandDonationDrawTool = (() => {
       const txRows = donor.transactions.map(tx =>
         `<li><strong>${escapeHtml(money(tx.amount))}</strong><span>${escapeHtml(localDate(tx.timestamp))}</span></li>`
       ).join('');
-      return `<tr class="idd-donor-row${donor.resolved ? '' : ' idd-unresolved'}" data-donor-id="${escapeHtml(donor.id)}" tabindex="0" aria-expanded="${open}">` +
-        `<td><div class="idd-user"><span class="idd-expand">${open ? '▾' : '▸'}</span>${user}</div></td>` +
-        `<td class="idd-amount">${escapeHtml(money(donor.total))}</td>` +
+      return `<tr class="dd-donor-row${donor.resolved ? '' : ' dd-unresolved'}" data-donor-id="${escapeHtml(donor.id)}" tabindex="0" aria-expanded="${open}">` +
+        `<td><div class="dd-user"><span class="dd-expand">${open ? '▾' : '▸'}</span>${user}</div></td>` +
+        `<td class="dd-amount">${escapeHtml(money(donor.total))}</td>` +
         `<td>${donor.count.toLocaleString()}</td>` +
-        `<td class="idd-date">${escapeHtml(localDate(donor.firstAt))}</td>` +
-        `<td class="idd-date">${escapeHtml(localDate(donor.latestAt))}</td>` +
-        `<td><span class="idd-status-pill ${statusClass}">${escapeHtml(status)}</span></td></tr>` +
-        `<tr class="idd-transactions-row${open ? '' : ' hidden'}"><td colspan="6"><ul class="idd-transactions">${txRows}</ul></td></tr>`;
+        `<td class="dd-date">${escapeHtml(localDate(donor.firstAt))}</td>` +
+        `<td class="dd-date">${escapeHtml(localDate(donor.latestAt))}</td>` +
+        `<td><span class="dd-status-pill ${statusClass}">${escapeHtml(status)}</span></td></tr>` +
+        `<tr class="dd-transactions-row${open ? '' : ' hidden'}"><td colspan="6"><ul class="dd-transactions">${txRows}</ul></td></tr>`;
     }).join('');
   }
 
@@ -603,7 +656,7 @@ const IrelandDonationDrawTool = (() => {
     } else if (!donors.some(donor => donor.total >= currentConfig.minimum)) {
       setStatus(`Donations exist, but no donor meets the ${money(currentConfig.minimum)} minimum.`);
     } else if (!baseEligible) {
-      setStatus('Donations exist, but no current Irish donor qualifies.');
+      setStatus(`Donations exist, but no current citizen of ${theCountry(homeCountryName(home))} qualifies.`);
     } else if (!eligible) {
       setStatus('All eligible donors have already been selected. Reset this draw to make them eligible again.');
     } else {
@@ -641,6 +694,10 @@ const IrelandDonationDrawTool = (() => {
     setControls(config);
     writeConfigHash(config);
     expanded.clear();
+    // Nothing from the previous country survives into this one, even if the
+    // player fails the gate: Copy and Reset act on what's in memory.
+    donors = [];
+    winners = [];
     $winner.classList.add('hidden');
     $winner.innerHTML = '';
     $results.classList.add('hidden');
@@ -652,46 +709,58 @@ const IrelandDonationDrawTool = (() => {
     steps.reset();
 
     try {
-      steps.setStep(1, 'active');
-      const cache = readTransactionCache();
-      steps.setStep(1, 'done', { count: `${cache.transactions.length} cached` });
+      const who = await resolveHome(config.username);
+      if (requestedConfigKey !== configKey(config)) return;
+      home = who.home;
+      config.username = who.username;
+      config.countryId = who.home.countryId;
+      if ($username.value.trim()) $username.value = who.username;
+      if (who.username) RecentPlayers.remember(who.username);
+      writeConfigHash(config);
+      renderHeading();
 
       steps.setStep(2, 'active');
+      const cache = readTransactionCache(config.countryId);
+      steps.setStep(2, 'done', { count: `${cache.transactions.length} cached` });
+
+      steps.setStep(3, 'active');
       const sync = await syncTransactions(config, cache);
       if (requestedConfigKey !== configKey(config)) return;
       transactions = sync.transactions;
       dataComplete = sync.complete;
       warnings.push(...sync.warnings);
-      steps.setStep(2, sync.complete ? 'done' : 'error', {
+      steps.setStep(3, sync.complete ? 'done' : 'error', {
         sub: sync.complete ? '' : 'Required history is incomplete',
         count: `${sync.pages} page${sync.pages === 1 ? '' : 's'}`,
       });
 
-      steps.setStep(3, 'active');
+      steps.setStep(4, 'active');
       const aggregated = aggregateDonations(transactions, config);
       donors = aggregated.donors;
       if (aggregated.nonMoneyCount) {
         warnings.push(`${aggregated.nonMoneyCount} non-money or non-positive donation-shaped record${aggregated.nonMoneyCount === 1 ? '' : 's'} appeared in this period and ${aggregated.nonMoneyCount === 1 ? 'was' : 'were'} excluded without a value.`);
       }
-      const profiles = await resolveProfiles(donors);
+      const profiles = await resolveProfiles(donors, config.countryId);
       if (requestedConfigKey !== configKey(config)) return;
       profileCheckedAt = Date.now();
       eligibilityComplete = profiles.complete;
       warnings.push(...profiles.warnings);
-      steps.setStep(3, profiles.complete ? 'done' : 'error', {
+      steps.setStep(4, profiles.complete ? 'done' : 'error', {
         sub: profiles.complete ? '' : 'At least one donor is unresolved',
         count: `${donors.length - profiles.unresolved}/${donors.length}`,
       });
 
-      steps.setStep(4, 'active');
-      winners = readWinners(config, warnings);
-      steps.setStep(4, 'done', { count: `${donors.length} donors` });
-
       steps.setStep(5, 'active');
+      winners = readWinners(config, warnings);
+      steps.setStep(5, 'done', { count: `${donors.length} donors` });
+
+      steps.setStep(6, 'active');
       renderAll();
-      steps.setStep(5, 'done', { count: `${donors.filter(isEligible).length} eligible` });
+      steps.setStep(6, 'done', { count: `${donors.filter(isEligible).length} eligible` });
       if (dataComplete && eligibilityComplete) steps.fadeOut();
     } catch (error) {
+      // A player who didn't resolve or failed the gate has no draw on show.
+      if (!config.countryId) { home = null; renderHeading(); }
       steps.markActiveAsError(error.message || 'Load failed');
       setStatus(isTransientError(error)
         ? error.message
@@ -699,6 +768,8 @@ const IrelandDonationDrawTool = (() => {
       dataComplete = false;
       eligibilityComplete = false;
       $roll.disabled = true;
+      $copy.disabled = true;
+      $reset.disabled = true;
     } finally {
       setBusy(false);
     }
@@ -720,6 +791,7 @@ const IrelandDonationDrawTool = (() => {
 
   function setBusy(busy) {
     $form.querySelector('button[type="submit"]').disabled = busy;
+    $go.disabled = busy;
     $refresh.disabled = busy;
     if (busy) $roll.disabled = true;
   }
@@ -737,7 +809,7 @@ const IrelandDonationDrawTool = (() => {
     setBusy(true);
     setStatus('Revalidating current citizenship before the draw…');
     try {
-      const profiles = await resolveProfiles(donors);
+      const profiles = await resolveProfiles(donors, currentConfig.countryId);
       profileCheckedAt = Date.now();
       eligibilityComplete = profiles.complete;
       warnings.push(...profiles.warnings);
@@ -772,9 +844,9 @@ const IrelandDonationDrawTool = (() => {
     winners.push(record);
     writeWinners(currentConfig, warnings);
     renderAll();
-    $winner.innerHTML = `<div class="idd-winner-label">Winner #${winners.length}</div>` +
-      `<div class="idd-winner-name"><a href="${GAME_BASE}/user/${encodeURIComponent(selected.id)}" target="_blank" rel="noopener">${escapeHtml(record.username)}</a></div>` +
-      `<div class="idd-winner-meta">${escapeHtml(money(selected.total))} donated across ${selected.count.toLocaleString()} transaction${selected.count === 1 ? '' : 's'}</div>`;
+    $winner.innerHTML = `<div class="dd-winner-label">Winner #${winners.length}</div>` +
+      `<div class="dd-winner-name"><a href="${GAME_BASE}/user/${encodeURIComponent(selected.id)}" target="_blank" rel="noopener">${escapeHtml(record.username)}</a></div>` +
+      `<div class="dd-winner-meta">${escapeHtml(money(selected.total))} donated across ${selected.count.toLocaleString()} transaction${selected.count === 1 ? '' : 's'}</div>`;
     $winner.classList.remove('hidden');
     $winner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
@@ -800,7 +872,7 @@ const IrelandDonationDrawTool = (() => {
     const unresolved = donors.filter(donor => !donor.resolved);
     const lastDrawAt = winners.length ? localDate(Date.parse(winners[winners.length - 1].selectedAt)) : 'Not rolled yet';
     const lines = [
-      'Ireland Donation Draw',
+      `${homeCountryName(home)} Donation Draw`,
       `Selected Period (${zone}): ${periodText(currentConfig)}`,
       `Donation Threshold: ${money(currentConfig.minimum)} aggregate`,
       `Draw timestamp: ${lastDrawAt}`,
@@ -845,7 +917,7 @@ const IrelandDonationDrawTool = (() => {
   }
 
   function handleApply(event) {
-    event.preventDefault();
+    event?.preventDefault();
     const startMs = new Date($start.value).getTime();
     const endMs = new Date($end.value).getTime();
     const minimum = Number($minimum.value);
@@ -856,7 +928,7 @@ const IrelandDonationDrawTool = (() => {
       $roll.disabled = true;
       return;
     }
-    requestLoad(makeConfig(startMs, endMs, minimum));
+    requestLoad(makeConfig(startMs, endMs, minimum, $username.value.trim()));
   }
 
   function toggleDonorRow(row) {
@@ -870,6 +942,9 @@ const IrelandDonationDrawTool = (() => {
     if (listenersBound) return;
     listenersBound = true;
     $form.addEventListener('submit', handleApply);
+    $go.addEventListener('click', () => handleApply());
+    $username.addEventListener('keydown', event => { if (event.key === 'Enter') handleApply(event); });
+    RecentPlayers.mount(document.getElementById('dd-recent'), name => { $username.value = name; handleApply(); });
     $refresh.addEventListener('click', () => currentConfig && requestLoad(currentConfig));
     $roll.addEventListener('click', handleRoll);
     $reset.addEventListener('click', handleReset);
@@ -877,7 +952,7 @@ const IrelandDonationDrawTool = (() => {
     $search.addEventListener('input', renderTable);
     $showIneligible.addEventListener('change', renderTable);
     $table.addEventListener('click', event => {
-      const sortButton = event.target.closest('[data-idd-sort]');
+      const sortButton = event.target.closest('[data-dd-sort]');
       if (sortButton) {
         const nextKey = sortButton.dataset.iddSort;
         if (sortKey === nextKey) sortDirection = sortDirection === 'asc' ? 'desc' : 'asc';
@@ -889,10 +964,10 @@ const IrelandDonationDrawTool = (() => {
         return;
       }
       if (event.target.closest('a')) return;
-      toggleDonorRow(event.target.closest('.idd-donor-row'));
+      toggleDonorRow(event.target.closest('.dd-donor-row'));
     });
     $table.addEventListener('keydown', event => {
-      if ((event.key === 'Enter' || event.key === ' ') && event.target.matches('.idd-donor-row')) {
+      if ((event.key === 'Enter' || event.key === ' ') && event.target.matches('.dd-donor-row')) {
         event.preventDefault();
         toggleDonorRow(event.target);
       }
@@ -904,6 +979,7 @@ const IrelandDonationDrawTool = (() => {
       bindListeners();
       $timezone.textContent = timezoneLabel();
       const parsed = configFromParams(params);
+      $username.value = (params.get('u') || '').trim();
       if (parsed.error) {
         requestedConfigKey = null;
         pendingLoad = null;

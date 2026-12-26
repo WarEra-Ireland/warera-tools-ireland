@@ -50,7 +50,8 @@
  *  same search. Companies whose roster didn't load keep the plain margin
  *  comparison, which holds output fixed and says so.
  *
- *  Access: Irish citizens only (enforceIrishOnly). bypass=1 lifts it.
+ *  Access: citizens of The Emerald Accord's member countries (checkAlliance). bypass=1
+ *  lifts it.
  */
 const ProductPickerTool = (() => {
   const companyUrlFor = id => `${GAME_BASE}/company/${id}`;
@@ -846,7 +847,7 @@ const ProductPickerTool = (() => {
       steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
       const user = await resolveUsername(username);
       if (!user) throw new Error(`No War Era user found with username "${username}".`);
-      enforceIrishOnly(user.country, user.username);
+      await checkAlliance(user);
       steps.setStep(1, 'done', { count: `→ ${user.username}` });
       model = await loadModel(user, steps.setStep, { includeSpecialisations: true });
       // Spare tools, as Employee Training sees them (cached per account).

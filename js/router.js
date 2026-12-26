@@ -1,9 +1,10 @@
-/* ═══════════════════════════════════════════════════════════════════
- *  VIEW ROUTER
+/*
+ *  --- View router ---
  *  Hash-based routing so views are deep-linkable.
- *    #home                Irish tools landing (default)
+ *    #home                Tools tab: the toolkit's landing
  *    #community           Community (external) tools landing
- *    #mu                  Irish Military Units
+ *    #mu                  Military Units of Ireland (no player given)
+ *    #mu?u=Name           Military Units of Name's country
  *    #mu?filter=open      MU tool with the "Has slots" filter applied
  *    #advisor             Migration Advisor (empty)
  *    #advisor?u=Name      Migration Advisor auto-running for "Name"
@@ -18,22 +19,22 @@
  *  is portable as one fragment and survives static hosting that doesn't
  *  rewrite query strings.
  *
- *  Tabs: the two landing views (home, community) show the tab bar and
- *  hide the back-link. Every tool view hides the tabs and shows the
- *  back-link, which returns to #home. All internal tools belong to the
- *  Irish tab, so "back to home" is always the right destination.
+ *  Tabs: the landing views (dashboard, home, community, gov) show the tab
+ *  bar and hide the back-link. A tool view hides the tabs and shows the
+ *  back-link: Battle Orders returns to #gov, the Donation Draw to the
+ *  Tools tab (#home) and any other view to #dashboard. The toolkit's
+ *  tools show inside #home and use its switcher instead.
  *
  *  Idempotency: activate(params) runs every time a view becomes active,
  *  not just on first mount. Tools handle being called repeatedly: MU
- *  doesn't re-fetch its data, the advisor only re-runs if the username
- *  changed. This is what makes hash edits like #advisor to #advisor?u=Name
+ *  and the advisor only re-run if the username changed. This is what makes hash edits like #advisor to #advisor?u=Name
  *  pick up the new param without a full reload.
  *
- *  Navigation: two tabs sit in the header. Within the Irish tab, users
- *  click into tools via the cards; the .back-link and the brand title
- *  both return to #home. The Community tab is a directory of external
+ *  Navigation: the tabs sit in the header. Within the Tools tab, users
+ *  click into tools via the cards; the brand title returns to the
+ *  Dashboard. The Community tab is a directory of external
  *  links that open in a new tab — it registers no tool.
- * ═══════════════════════════════════════════════════════════════════ */
+ */
 (() => {
   const VALID = new Set([
     'home', 'community', 'gov', 'mu', 'donation-draw',
@@ -57,7 +58,7 @@
     training: EmployeeTrainingTool,
     'fighting-build': FightingBuildTool,
     wealth: WealthMonitorTool,
-    'donation-draw': IrelandDonationDrawTool,
+    'donation-draw': DonationDrawTool,
     'battle-orders': BattleOrdersGate,
     dashboard: DashboardTool,
     roster: RosterTool,
@@ -104,8 +105,8 @@
   }
 
   function setView(name, { params = new URLSearchParams() } = {}) {
-    // The Irish tools each keep their own route but show inside the #home
-    // shell, which is told which one to open.
+    // The toolkit's tools each keep their own route but show inside the
+    // #home shell, which is told which one to open.
     if (ToolkitShell.supports(name)) {
       params = new URLSearchParams(params);
       params.set('tool', name);
@@ -119,7 +120,7 @@
     const isLanding = LANDING.has(name);
     $backLink.hidden = isLanding;
     $backLink.setAttribute('href',
-      (name === 'battle-orders' || name === 'donation-draw') ? '#gov' : '#dashboard');
+      name === 'battle-orders' ? '#gov' : name === 'donation-draw' ? '#home' : '#dashboard');
     if ($tabs) {
       $tabs.hidden = !isLanding;
       $tabs.querySelectorAll('.tab').forEach(t =>
@@ -174,7 +175,7 @@
   // Tools that changed their address: old links move to the new one.
   const RENAMED = { scrap: 'loot', 'buddy-finder': 'clockin' };
 
-  // #home?tool=<tool> was each Irish tool's URL before they had their own;
+  // #home?tool=<tool> was each toolkit tool's URL before they had their own;
   // old links move to the tool's own route.
   function upgradeLegacy(r) {
     if (RENAMED[r.view]) {

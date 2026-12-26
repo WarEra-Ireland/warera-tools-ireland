@@ -226,7 +226,7 @@ const LootView = (() => {
   function render() {
     if (!el || !visible) return;
     const who = gate();
-    if (who.wait) { el.innerHTML = '<p class="note">Waiting for the game to load your profile. Reload the page if this stays.</p>'; return; }
+    if (who.wait) { el.innerHTML = `<p class="note">${escapeHtml(who.wait)}</p>`; return; }
     if (!who.ok) { el.innerHTML = `<p class="note">${escapeHtml(who.message)}</p>`; return; }
     if (!market && !loading && !error) { load(); return; }
     if (!market) {
@@ -304,6 +304,7 @@ const LootView = (() => {
   // Another's inventory is asked for by its owner: only the player's own has none.
   GameData.want('inventory.getById', input => !!input && typeof input === 'object' && !Object.keys(input).length);
   GameData.onChange(render);
+  Player.onGate(render);
 
   return {
     name: 'loot', title: 'Loot Advisor', href: '#loot', css: CSS,

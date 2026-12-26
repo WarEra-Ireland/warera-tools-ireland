@@ -74,8 +74,6 @@ const ITEMS = {
   wood:       { name: 'Wood',             file: 'wood.png',       fb: '🪵' },
 };
 
-// Canonical Ireland country ID. Shared by the MU tool's citizenship
-// filter and the Irish-only gate on personal tools (clockin, advisor).
 // The unit league's 16 divisions, by `division` index (game config order).
 const LEAGUE_DIVISIONS = [
   'Bronze III', 'Bronze II', 'Bronze I', 'Silver III', 'Silver II', 'Silver I',
@@ -83,7 +81,14 @@ const LEAGUE_DIVISIONS = [
   'Diamond III', 'Diamond II', 'Diamond I', 'Master',
 ];
 
+// Ireland's country ID: the country a blank username box means, and Battle
+// Orders' country.
 const IRELAND_COUNTRY_ID = '6813b6d446e731854c7ac7fe';
+
+// The Emerald Accord. The personal tools are open to citizens of its member
+// countries, read live (allianceMembers), so joins and departures need no code.
+const ALLIANCE_ID = '6a935ce802f2f04bc1213e54';
+const ALLIANCE_NAME = 'The Emerald Accord';
 
 // --- Build label from skill points ---
 // What a player spent their skill points on, shared by
@@ -312,14 +317,17 @@ function formatDate(v) {
  *  before the fragment and has to stay there, so writes rebuild the whole
  *  URL rather than appending location.search after the hash.
  *  replaceState doesn't fire hashchange, so a tool can call writeHash from
- *  inside activate() without looping.
+ *  inside activate() without looping. A bypass=1 in the hash is kept, so the
+ *  alliance gate still sees it after a tool rewrites its route.
  */
 function hashParams() {
   return new URLSearchParams(location.hash.split('?')[1] || '');
 }
 
 function writeHash(view, params) {
-  const qs = params ? params.toString() : '';
+  params = new URLSearchParams(params || '');
+  if (hashParams().get('bypass') === '1') params.set('bypass', '1');
+  const qs = params.toString();
   const hash = qs ? `#${view}?${qs}` : `#${view}`;
   if (location.hash !== hash) {
     history.replaceState(null, '', location.pathname + location.search + hash);
@@ -327,7 +335,7 @@ function writeHash(view, params) {
 }
 
 /**
- * Read the bypass flag from the URL. Lifts Irish-only restrictions
+ * Read the bypass flag from the URL. Lifts the alliance gate
  * for admin/debugging. Works whether the param sits inside the hash
  * (e.g. #clockin?u=foo&bypass=1) or before it (?bypass=1#clockin).
  */
@@ -337,17 +345,109 @@ function hasBypassFlag() {
 }
 
 /**
- * Enforces the Irish-citizens-only restriction. Throws a friendly
- * error if the user is non-Irish and the bypass flag isn't set.
- * Pass null/undefined country (e.g. unresolved user) to let it
- * through — the failure mode of the resolution path is its own
- * error and we don't want to double up.
+ * Member country IDs of an alliance record (alliance.getById). A suspended
+ * member counts as outside the alliance.
+ *
+ * @param {?Object} alliance The alliance record.
+ * @returns {Set<string>} Country IDs of the members in good standing.
  */
-function enforceIrishOnly(country, username) {
-  if (hasBypassFlag()) return;
-  if (country == null) return;
-  if (country === IRELAND_COUNTRY_ID) return;
-  throw new Error(`This tool is for Irish citizens only. "${username}" is not an Irish citizen.`);
+function allianceMemberIds(alliance) {
+  return new Set((alliance?.memberCountries || [])
+    .filter(m => m?.country && !m.suspended)
+    .map(m => m.country));
+}
+
+let _allianceMembers = null;
+
+/**
+ * The alliance's member country IDs, fetched on first use and shared by
+ * every tool on the page, so a page load asks once. A failed fetch is
+ * forgotten, so the next call asks again.
+ *
+ * @returns {Promise<Set<string>>}
+ */
+function allianceMembers() {
+  if (!_allianceMembers) {
+    _allianceMembers = trpc('alliance.getById', { allianceId: ALLIANCE_ID }, { retry: true })
+      .then(allianceMemberIds)
+      .catch(err => { _allianceMembers = null; throw err; });
+  }
+  return _allianceMembers;
+}
+
+/**
+ * The alliance gate on personal tools. Lets a citizen of a member country
+ * through and returns their home country; throws a friendly error for anyone
+ * else. ?bypass=1 lifts the check and returns the player's own country,
+ * whatever it is. A player with no country, or a failed member lookup, is
+ * let through (with a console warning for the lookup), since the gate can't
+ * tell either way.
+ *
+ * @param {Object} user A user record with `country` (or `countryId`) and `username`.
+ * @returns {Promise<{countryId: ?string, country: ?Object}>} The home country's
+ *   ID and its country.getCountryById record (name, code, taxes), or nulls
+ *   when unknown. The record is null when its own lookup failed.
+ */
+async function checkAlliance(user) {
+  const countryId = user?.country ?? user?.countryId ?? null;
+  if (countryId == null) return { countryId: null, country: null };
+  const [members, country] = await Promise.all([
+    hasBypassFlag() ? null : allianceMembers().catch(err => {
+      console.warn('[alliance] member lookup failed; letting the player through', err);
+      return null;
+    }),
+    trpc('country.getCountryById', { countryId }, { retry: true }).catch(() => null),
+  ]);
+  if (members && !members.has(countryId)) {
+    const where = country?.name ? `a citizen of ${theCountry(country.name)}` : 'not a citizen of a member country';
+    throw new Error(`This tool is for citizens of ${ALLIANCE_NAME}'s member countries. "${user.username}" is ${where}.`);
+  }
+  return { countryId, country };
+}
+
+/** The home country's name for text, from checkAlliance's result: "your country" when unknown. */
+const homeCountryName = home => home?.country?.name || 'your country';
+
+// The country a blank username box means in Military Units and the Donation
+// Draw, in checkAlliance's shape: known without a lookup.
+const IRELAND_HOME = Object.freeze({
+  countryId: IRELAND_COUNTRY_ID,
+  country: Object.freeze({ _id: IRELAND_COUNTRY_ID, name: 'Ireland', code: 'ie' }),
+});
+
+/**
+ * The country of a tool that runs with or without a player: Ireland for a
+ * blank name, else the named player's, behind the alliance gate. Those tools
+ * name the country, so its record is asked for again when the gate's own
+ * lookup failed, and a country that still has no name is an error.
+ *
+ * @param {string} username As typed; '' for none.
+ * @param {{task: string, onProgress?: Function}} opts `task` ends the error
+ *   for a player with no citizenship ("there's no country to <task>");
+ *   `onProgress` goes to lookupUsername.
+ * @returns {Promise<{home: {countryId: string, country: Object}, username: string}>}
+ *   The country, and the player's name as the game spells it ('' for none).
+ */
+async function resolveHomeCountry(username, { task, onProgress = null }) {
+  if (!username) return { home: IRELAND_HOME, username: '' };
+  const lookup = await lookupUsername(username, { onProgress });
+  const user = lookup.user;
+  if (!user) throw usernameLookupError(username, lookup);
+  const home = await checkAlliance(user);
+  if (!home.countryId) throw new Error(`"${user.username}" has no citizenship, so there's no country to ${task}.`);
+  home.country ??= await trpc('country.getCountryById', { countryId: home.countryId }, { retry: true });
+  if (!home.country?.name) throw new Error(`Couldn't load the country of "${user.username}". Wait a few seconds and try again.`);
+  return { home, username: user.username };
+}
+
+/**
+ * A country's name as it reads mid-sentence: "the United States", but
+ * "Ireland". Use the bare name where it works as an adjective ("Ireland
+ * unit", "United States roster").
+ */
+function theCountry(name) {
+  return /^(United |Netherlands|Philippines|Czech Republic|Dominican Republic|Central African Republic|Democratic Republic|Republic of|Bahamas|Gambia|Maldives|Marshall Islands|Solomon Islands|Comoros|Seychelles)/.test(name || '')
+    ? `the ${name}` : name;
 }
 
 /*

@@ -20,6 +20,10 @@ concurrency:
 jobs:
   log:
     runs-on: ubuntu-latest
+    # A run takes seconds (a few dozen batched requests for every alliance
+    # citizen). The cap stops a hung run from holding the main-writer group
+    # until GitHub's own six-hour limit.
+    timeout-minutes: 15
     outputs:
       # The commit it pushed, empty if there was no new data.
       pushed: ${{ steps.commit.outputs.pushed }}

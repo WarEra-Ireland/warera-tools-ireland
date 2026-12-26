@@ -9,7 +9,8 @@
  *  a day the Fighting Build's combat model with the gear the player has
  *  equipped.
  *
- *  Access: Irish citizens only (enforceIrishOnly), lifted by bypass=1.
+ *  Access: citizens of The Emerald Accord's member countries (checkAlliance), lifted by
+ *  bypass=1.
  */
 const SkillPointAdvisorTool = (() => {
   const SP = SkillPointAdvisorCore;
@@ -42,7 +43,7 @@ const SkillPointAdvisorTool = (() => {
   async function load(username, mode) {
     steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
     const player = await resolveUsername(username);
-    enforceIrishOnly(player.country, player.username);
+    await checkAlliance(player);
     steps.setStep(1, 'done', { count: `→ ${player.username}` });
     steps.setStep(2, 'active', { sub: 'Companies, employees, managers and product prices, valued by the employee model' });
     await EmployeeModel.ready;

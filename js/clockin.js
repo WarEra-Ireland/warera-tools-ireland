@@ -57,7 +57,7 @@ const ClockInTool = (() => {
     steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
     const resolved = await resolveUserId(username);
     steps.setStep(1, 'done', { count: resolved.username });
-    enforceIrishOnly(resolved.country, resolved.username);
+    await checkAlliance(resolved);
 
     const rows = await loadRows(resolved.userId, (n, status, detail) => steps.setStep(n, status, detail));
     steps.setStep(4, 'active', { sub: 'Pricing manager output and checking offers' });

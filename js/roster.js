@@ -1,13 +1,14 @@
-/* ═══════════════════════════════════════════════════════════════════
- *  ROSTER (#roster)
+/*
+ *  --- Roster (#roster) ---
  *
  *  Country citizens list with build, pill (buff/debuff) status, health,
  *  hunger, MU and last-online time. Sortable columns + filters.
- *  Useful for war planning. Linked from the Irish tools (#home) page as
- *  "Battle Intel Ireland".
+ *  Useful for war planning. Listed in the Tools tab (#home) as
+ *  "Battle Intel".
  *
  *  Loads automatically on open. Country comes from the route (default
- *  Ireland); the picker lists every country in country.getAllCountries.
+ *  Ireland); the picker lists every country in country.getAllCountries,
+ *  the alliance's members first.
  *
  *  Data sources (all via the live game API your trpc() helper points at):
  *    - country.getAllCountries                → the country picker
@@ -22,7 +23,7 @@
  *
  *  Field shapes below are all confirmed against REAL responses, not
  *  guessed. Citations are in the comments next to each reader.
- * ═══════════════════════════════════════════════════════════════════ */
+ */
 const RosterTool = (() => {
   const PAGE_LIMIT = 100;
 
@@ -30,43 +31,34 @@ const RosterTool = (() => {
   // Keyed by the game's name in lowercase letters only (#roster?country=
   // trinidadandtobago). Ireland is built in so the default roster loads
   // without the list; the rest arrive with country.getAllCountries.
+  // `ally` marks the alliance's members, which the picker suggests first.
+  // Every other country stays listed: the roster is war intel too.
   const DEFAULT_COUNTRY = 'ireland';
-  let countries = { [DEFAULT_COUNTRY]: { id: IRELAND_COUNTRY_ID, code: 'ie', label: 'Ireland' } };
+  let countries = { [DEFAULT_COUNTRY]: { id: IRELAND_COUNTRY_ID, code: 'ie', label: 'Ireland', ally: false } };
   let countriesP = null;
 
   const countryKeyOf = name => name.normalize('NFD').toLowerCase().replace(/[^a-z]/g, '');
 
   // Resolves to the full map; a failed load is retried on the next call.
+  // The alliance's members are marked each time they are known. A failed
+  // member lookup marks none and is asked again on the next call.
   function loadCountries() {
     countriesP ??= rs_trpc('country.getAllCountries', {}).then(list => {
       const arr = Array.isArray(list) ? list : (list?.items || []);
       const all = {};
       for (const c of arr) {
-        if (c?._id && c.name) all[countryKeyOf(c.name)] = { id: c._id, code: c.code, label: c.name };
+        if (c?._id && c.name) all[countryKeyOf(c.name)] = { id: c._id, code: c.code, label: c.name, ally: false };
       }
       if (all[DEFAULT_COUNTRY]) countries = all;
       return countries;
     }, e => { countriesP = null; throw e; });
-    return countriesP;
-  }
-
-  // Converts a 2-letter country code (e.g. "ie") into its flag emoji
-  // (🇮🇪) — mechanical Unicode conversion (each letter maps to a
-  // "regional indicator symbol"), not a per-country lookup table, so it
-  // can't drift out of sync with the code list. The game's codes include
-  // "uk" and "xk" (Kosovo, no strict ISO-3166 entry); both render.
-  // Fallback only fires for malformed/missing input.
-  function flagEmoji(code) {
-    if (!code || code.length !== 2) return '🏳️';
-    const cc = code.toUpperCase();
-    const base = 0x1F1E6; // regional indicator 'A'
-    const chars = [...cc].map(c => {
-      const off = c.charCodeAt(0) - 65; // 'A' = 0
-      if (off < 0 || off > 25) return null;
-      return String.fromCodePoint(base + off);
+    return Promise.all([
+      countriesP,
+      allianceMembers().catch(e => { console.warn('[roster] alliance lookup failed', e); return null; }),
+    ]).then(([map, allies]) => {
+      if (allies) for (const c of Object.values(map)) c.ally = allies.has(c.id);
+      return map;
     });
-    if (chars.includes(null)) return '🏳️';
-    return chars.join('');
   }
 
   // Sort ordering for the Build column (higher = more combat-leaning).
@@ -122,13 +114,15 @@ const RosterTool = (() => {
    *  pattern the old single-country version already used) and reloads
    *  the roster for that country.
    * ═══════════════════════════════════════════════════════════════════ */
+  // An empty search suggests the alliance's members (every country while
+  // they aren't known); a typed one lists every match, members first.
   function searchCountries(query) {
     const q = query.trim().toLowerCase();
-    if (!q) return [];
+    const anyAlly = Object.values(countries).some(c => c.ally);
     return Object.entries(countries)
-      .filter(([, c]) => c.label.toLowerCase().includes(q))
-      .sort((a, b) => a[1].label.localeCompare(b[1].label))
-      .slice(0, 8); // cap the dropdown so it never grows unwieldy
+      .filter(([, c]) => q ? c.label.toLowerCase().includes(q) : (c.ally || !anyAlly))
+      .sort((a, b) => (b[1].ally - a[1].ally) || a[1].label.localeCompare(b[1].label))
+      .slice(0, q ? 8 : undefined); // a typed search is capped so the dropdown never grows unwieldy
   }
 
   function renderDropdown(matches) {
@@ -136,8 +130,9 @@ const RosterTool = (() => {
     if (!matches.length) { $dropdown.classList.add('hidden'); $dropdown.innerHTML = ''; return; }
     $dropdown.innerHTML = matches.map(([key, c]) => `
       <div class="rs-country-opt" data-key="${escapeHtml(key)}">
-        <span class="rs-country-flag">${flagEmoji(c.code)}</span>
+        <span class="rs-country-flag">${flag(c.code)}</span>
         <span>${escapeHtml(c.label)}</span>
+        ${c.ally ? '<span class="rs-country-ally" title="A member of the alliance">Ally</span>' : ''}
       </div>`).join('');
     $dropdown.classList.remove('hidden');
   }
@@ -167,7 +162,7 @@ const RosterTool = (() => {
         e => setStatus(e.message, true));
     };
     $search.addEventListener('input', refresh);
-    $search.addEventListener('focus', () => { if ($search.value.trim()) refresh(); else loadCountries().catch(() => {}); });
+    $search.addEventListener('focus', refresh);
     document.addEventListener('click', (e) => {
       if ($dropdown && !$dropdown.contains(e.target) && e.target !== $search) {
         $dropdown.classList.add('hidden');

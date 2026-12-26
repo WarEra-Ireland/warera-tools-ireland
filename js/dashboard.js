@@ -20,7 +20,8 @@
  *  the numbers agree with it. Cards fill independently and each owns its
  *  error state, so one failure never blanks the page.
  *
- *  Access: Irish citizens only (enforceIrishOnly), lifted by ?bypass=1.
+ *  Access: citizens of The Emerald Accord's member countries (checkAlliance), lifted
+ *  by ?bypass=1.
  */
 const DashboardTool = (() => {
   const itemName = (code) => ITEMS[code]?.name || code || '—';
@@ -546,12 +547,16 @@ const DashboardTool = (() => {
   }
 
   /* ── Card: Military Unit ─────────────────────────────────────────── */
-  async function fillMU(full, v) {
+  // The unit is judged against the player's own country. gate is what
+  // checkAlliance returned for the player: its record names the country.
+  async function fillMU(full, v, gate) {
     try {
+      v.setHref('mu', `#mu?u=${encodeURIComponent(full.username)}`);
+      const home = full.country && gate?.countryId === full.country ? gate.country : null;
       if (!full.mu) {
-        v.setHref('mu', `#mu?u=${encodeURIComponent(full.username)}`);
+        const which = home?.name ? `a military unit of ${escapeHtml(theCountry(home.name))}` : 'a military unit';
         v.setBody('mu', `${pill('Not in a unit', 'loss')}
-          <div class="dash-sub">Join an Irish military unit to fight together and earn rewards.</div>`);
+          <div class="dash-sub">Join ${which} to fight together and earn rewards.</div>`);
         return;
       }
       const mu = await db_trpc('mu.getById', { muId: full.mu }).catch(() => null);
@@ -564,8 +569,9 @@ const DashboardTool = (() => {
         return;
       }
       const country = MUTool.countryOf(mu);
-      const base = !country ? pill('Base unknown', 'muted')
-        : country === IRELAND_COUNTRY_ID ? pill('🇮🇪 Irish unit', 'ok') : pill('Not Irish-based', 'warn');
+      const homeLabel = home?.name ? `${flag(home.code)} ${home.name} unit` : 'Your country\'s unit';
+      const base = !country || !full.country ? pill('Base unknown', 'muted')
+        : country === full.country ? pill(homeLabel, 'ok') : pill('Another country\'s unit', 'warn');
       const type = { stateArmy: 'State Army', privateMercenary: 'Private Mercenary', paramilitary: 'Paramilitary' };
       v.setNote('mu', type[MUTool.typeOf(mu)]);
       const capacity = MUTool.capacityOf(mu);
@@ -849,7 +855,8 @@ const DashboardTool = (() => {
       const lite = await resolveUsername(raw);
       if (!live()) return;
       if (!lite) throw new Error(`No War Era user found with username “${raw}”. Check the spelling and try again.`);
-      enforceIrishOnly(lite.country ?? lite.countryId, lite.username);
+      const home = await checkAlliance(lite);
+      if (!live()) return;
 
       const full = await db_trpc('user.getUserById', { userId: lite._id });
       if (!live()) return;
@@ -862,7 +869,7 @@ const DashboardTool = (() => {
       const v = cardWriter(live);
       fillClockin(full, v);
       fillWealth(full, v);
-      fillMU(full, v);
+      fillMU(full, v, home);
       fillMigration(full, v);
       fillProducts(full, v);
       fillTraining(full, v, refresh);

@@ -13,7 +13,7 @@
  *  from its own seed, and merges them; or one here in slices where a worker can't
  *  start (a page opened from file://).
  *
- *  Access: restricted to Irish citizens (enforceIrishOnly from shared.js).
+ *  Access: citizens of The Emerald Accord's member countries (the shared checkAlliance).
  */
 const FightingBuildTool = (() => {
   const $username = document.getElementById('fb-username');
@@ -370,8 +370,8 @@ const FightingBuildTool = (() => {
           ${helpHtml('The battle', `Applied alike to every build. The unit type starts
           at your unit's, and rank damage at your profile's military rank (${fmt(market.profile.rankDamagePct, 1)}%); change
           either to plan for another. Picking your unit's type again, or clearing rank damage, goes back to yours.<br><br>
-          <b>Battle-damage bonus</b> is everything your side gets in a battle, rank aside: patriotic 20%, country order 10%,
-          unit order 10%, unit HQ up to 20%, alliance 10% and so on. It depends on your unit's type:<br>
+          <b>Battle-damage bonus</b> is everything your side gets in a battle, rank aside: patriotic 20% for your own
+          country or up to 20% for an ally, country and unit orders up to 15% each, unit HQ up to 20% and so on. It depends on your unit's type:<br>
           • <b>Paramilitary</b>: as listed.<br>
           • <b>State Army</b>: its country's orders count double, +5% patriotic and alliance bonus, no unit orders.<br>
           • <b>Private Mercenary</b>: HQ and unit orders count double, +5% under contract; no country bonuses (orders,
@@ -3331,7 +3331,8 @@ const FightingBuildTool = (() => {
       const player = shared?.player ?? await resolveUsername(raw);
       if (mine !== loadToken) return;
       if (!player) { steps.markActiveAsError('No user found'); throw new Error(`No War Era user found with username "${raw}".`); }
-      enforceIrishOnly(player.country ?? player.countryId, player.username);
+      await checkAlliance(player);
+      if (mine !== loadToken) return;
       steps.setStep(1, 'done', { count: `→ ${player.username}` });
       try { window.history.replaceState(null, '', `#fighting-build?u=${encodeURIComponent(player.username)}`); } catch {}
 

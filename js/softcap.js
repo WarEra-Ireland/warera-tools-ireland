@@ -52,7 +52,7 @@
  *  survives as the fallback for when the market data doesn't load, and uses a heuristic
  *  based around the equipment rarity levels.
  *
- *  Access: restricted to Irish citizens (enforceIrishOnly from shared.js).
+ *  Access: citizens of The Emerald Accord's member countries (the shared checkAlliance).
  *  The bypass=1 URL param lifts the restriction.
  */
 const GearSoftcapTool = (() => {
@@ -487,8 +487,8 @@ const GearSoftcapTool = (() => {
     const resolved = await resolveUser(username);
     steps.setStep(1, 'done', { count: `→ ${resolved.username}` });
 
-    // Irish-citizens-only gate, before any further loading. bypass=1 lifts it.
-    enforceIrishOnly(resolved.country, resolved.username);
+    // The alliance gate, before any further loading. bypass=1 lifts it.
+    await checkAlliance(resolved);
 
     steps.setStep(2, 'active', { sub: 'Reading soft caps and equipment tiers' });
     if (!config) config = parseConfig(await sc_trpc('gameConfig.getGameConfig', {}));
@@ -715,13 +715,10 @@ const GearSoftcapTool = (() => {
     const username = $username.value.trim();
     if (!username) { $username.focus(); return; }
 
-    // Make the view shareable as a URL. Existing params (notably bypass=1)
-    // are preserved, otherwise the Irish-only gate stops seeing the flag
-    // once the run rewrites the hash. replaceState doesn't fire hashchange,
-    // so this can't loop back into activate().
-    const params = hashParams();
-    params.set('u', username);
-    writeHash('softcap', params);
+    // Make the view shareable as a URL (writeHash keeps bypass=1).
+    // replaceState doesn't fire hashchange, so this can't loop back into
+    // activate().
+    writeHash('softcap', new URLSearchParams({ u: username }));
 
     $go.disabled = true;
     setStatus('');

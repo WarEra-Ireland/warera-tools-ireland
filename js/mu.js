@@ -1,11 +1,11 @@
-/* ═══════════════════════════════════════════════════════════════════
- *  IRISH MILITARY UNITS
- * ═══════════════════════════════════════════════════════════════════ */
+/* --- Military Units ---
+ *  The units of one country: of its nationality, owned by its citizens,
+ *  with a majority of its citizens. The country is the player's (#mu?u=<name>,
+ *  behind the alliance gate), or Ireland when no player is given.
+ */
 const MUTool = (() => {
-  const IRELAND_COUNTRY_ID = '6813b6d446e731854c7ac7fe';
   const PAGE_LIMIT = 100;
 
-  const REQUIRE_IRISH_COUNTRY = true;
   const MU_COUNTRY_FIELDS = ['countryId', 'country', 'nationalityId', 'nationality'];
   const EXCLUDED_MU_IDS = [
     '6955c186b1fc6d0b7b00fadc', '68a0d5a24994cb499659c1a6', '69ad97c8d957cd6e8a77b15d',
@@ -37,11 +37,14 @@ const MUTool = (() => {
   const setStatus = makeStatus(document.getElementById('mu-status'));
 
   let allMUs = [];
-  // id -> { name, irish, inactive, skill } from each player's own profile.
+  // id -> { name, country, inactive, skill } from each player's own profile.
   // The game's citizen list (user.getUsersByCountry) leaves out players who
-  // haven't logged in for 3+ days, so it can't tell who is Irish.
+  // haven't logged in for 3+ days, so it can't tell who is a citizen.
   const people = new Map();
-  let loadStarted = false;
+  let home = IRELAND_HOME;  // { countryId, country } of the units on show
+  let loadedFor = null;     // the player the list is for ('' = none, Ireland)
+  let loadSeq = 0;          // a newer load makes an older one's results stale
+  let loadFailed = false;   // the last load ended in an error: the next activation tries again
   let leagueNote = '';
   let filterState = 'all';
   let showInactiveOwners = readShowInactiveOwners();
@@ -77,13 +80,15 @@ const MUTool = (() => {
   }
   const memberIdOf = u => typeof u === 'string' ? u : (u?._id ?? null);
 
-  const isIrish = id => people.get(id)?.irish === true;
+  const isCitizen = id => people.get(id)?.country === home.countryId;
   const isInactive = id => people.get(id)?.inactive === true;
 
-  function countIrishMembers(mu) {
+  function countCitizenMembers(mu) {
     const members = membersOf(mu) || [];
-    return members.filter(u => isIrish(memberIdOf(u))).length;
+    return members.filter(u => isCitizen(memberIdOf(u))).length;
   }
+
+  const homeFlag = () => flag(home.country?.code);
 
   const ownerShown = mu => showInactiveOwners || !mu._ownerInactive;
   const typeShown = mu => !hiddenTypes.has(typeOf(mu));
@@ -123,7 +128,7 @@ const MUTool = (() => {
       const next = page?.nextCursor ?? page?.cursor ?? null;
       if (!next || items.length === 0 || added === 0) break;
       cursor = next;
-      steps.setStep(1, 'active', { sub: `${out.length} loaded so far…` });
+      steps.setStep(2, 'active', { sub: `${out.length} loaded so far…` });
     }
     return out;
   }
@@ -134,14 +139,14 @@ const MUTool = (() => {
     const profiles = await trpcManyValues('user.getUserById',
       ids.map(userId => ({ userId })),
       { timeoutMs: 20000, onProgress: (done, total) => {
-        steps.setStep(2, 'active', { sub: `${done} of ${total} loaded…` });
+        steps.setStep(3, 'active', { sub: `${done} of ${total} loaded…` });
       } });
     let missing = 0;
     profiles.forEach((u, index) => {
       if (!u) { missing++; return; }
       people.set(ids[index], {
         name: u.username ?? null,
-        irish: u.country === IRELAND_COUNTRY_ID,
+        country: u.country ?? null,
         // The game sets isActive false after 3 days without logging in.
         inactive: u.isActive === false,
         skill: classifyUser(u),
@@ -186,15 +191,17 @@ const MUTool = (() => {
   }
   function typeBadge(mu) {
     const type = typeOf(mu);
+    const countryName = theCountry(homeCountryName(home));
     if (type === 'stateArmy') {
-      const irish = mu?.sponsorCountry === IRELAND_COUNTRY_ID;
-      const tip = irish
-        ? 'Sponsored by Ireland: +5% damage for Ireland and its allies, −5% against other countries. Citizens only; Ireland pays its HQ oil.'
+      const ours = mu?.sponsorCountry === home.countryId;
+      const tip = ours
+        ? `Sponsored by ${countryName}: +5% damage for ${countryName} and its allies, −5% against other countries. Citizens only; ${countryName} pays its HQ oil.`
         : 'Sponsored by another country: +5% damage for that country and its allies, −5% against other countries.';
-      return `<span class="badge state" title="${escapeHtml(tip)}">${irish ? '🇮🇪 ' : ''}State Army</span>`;
+      return `<span class="badge state" title="${escapeHtml(tip)}">${ours ? `${homeFlag()} ` : ''}State Army</span>`;
     }
     if (type === 'privateMercenary') {
-      return `<span class="badge merc" title="Stronger unit bonuses but no country bonuses. It can take contracts against any country, Ireland included, and its damage doesn't count for Ireland.">⚔ Private Mercenary</span>`;
+      const tip = `Stronger unit bonuses but no country bonuses. It can take contracts against any country, ${countryName} included, and its damage doesn't count for ${countryName}.`;
+      return `<span class="badge merc" title="${escapeHtml(tip)}">⚔ Private Mercenary</span>`;
     }
     return '';
   }
@@ -212,13 +219,13 @@ const MUTool = (() => {
   }
   function statsBlock(mu) {
     const total = memberCountOf(mu);
-    const irish = mu._irishMembers ?? 0;
-    const irishStr = total > 0 ? `${irish} / ${total}` : '—';
-    const irishCls = (total > 0 && irish < total) ? ' warn' : '';
+    const citizens = mu._citizenMembers ?? 0;
+    const citizenStr = total > 0 ? `${citizens} / ${total}` : '—';
+    const citizenCls = (total > 0 && citizens < total) ? ' warn' : '';
 
     const candidates = [
       ['Members',    capacityOf(mu) != null ? `${total} / ${capacityOf(mu)}` : total],
-      ['Irish',      irishStr, irishCls],
+      ['Citizens',   citizenStr, citizenCls],
       ['Dorms',      dormsOf(mu) ?? '—'],
       ['HQ',         hqOf(mu) ?? '—'],
       leagueStat(mu),
@@ -250,12 +257,15 @@ const MUTool = (() => {
           const id = memberIdOf(u);
           const person = people.get(id);
           const name = person?.name ?? id ?? '';
-          const irish = isIrish(id);
-          const flagSpan = irish ? '<span class="flag" title="Irish">🇮🇪</span>' : '<span class="flag" title="Non-Irish">🌍</span>';
+          const citizen = isCitizen(id);
+          const where = escapeHtml(theCountry(homeCountryName(home)));
+          const flagSpan = citizen
+            ? `<span class="flag" title="Citizen of ${where}">${homeFlag()}</span>`
+            : `<span class="flag" title="Not a citizen of ${where}">🌍</span>`;
           const awayMark = isInactive(id) ? '<span class="away" title="Inactive: not logged in for 3+ days">💤</span>' : '';
           const commanderTag = commanders.has(id) ? '<span class="role">Commander</span>' : '';
           const skillTag = skillTagHtml(person?.skill);
-          const cls = irish ? '' : ' class="foreign"';
+          const cls = citizen ? '' : ' class="foreign"';
           return `<li${cls}>${flagSpan}<span>${escapeHtml(String(name))}</span>${awayMark}${skillTag}${commanderTag}</li>`;
         }).join('')}</ul>
       </div>
@@ -288,15 +298,17 @@ const MUTool = (() => {
          + (byType ? ` · ${byType} hidden by type` : '');
   }
   function emptyMessage(listed) {
-    if (!listed.length) return 'No Irish MUs found.';
-    if (filterState === 'open') return `None of the ${listed.length} Irish MUs have free slots right now.`;
-    if (filterState === 'full') return `None of the ${listed.length} Irish MUs are currently full.`;
-    return 'No Irish MUs found.';
+    const of = `MUs of ${theCountry(homeCountryName(home))}`;
+    if (!listed.length) return `No ${of} found.`;
+    if (filterState === 'open') return `None of the ${listed.length} ${of} have free slots right now.`;
+    if (filterState === 'full') return `None of the ${listed.length} ${of} are currently full.`;
+    return `No ${of} found.`;
   }
   function statusMessage(count, listed) {
-    if (filterState === 'open') return `${count} of ${listed.length} MUs have free slots`;
-    if (filterState === 'full') return `${count} of ${listed.length} MUs are full`;
-    return `${count} Irish MUs`;
+    const of = `${homeFlag()} MUs of ${theCountry(homeCountryName(home))}`;
+    if (filterState === 'open') return `${count} of ${listed.length} ${of} have free slots`;
+    if (filterState === 'full') return `${count} of ${listed.length} ${of} are full`;
+    return `${count} ${of}`;
   }
 
   function render() {
@@ -327,23 +339,55 @@ const MUTool = (() => {
     if (allMUs.length) render();
   }
 
-  async function load() {
+  /**
+   * Which country to list: the player's (behind the alliance gate), or
+   * Ireland with no player. Returns the country and the player's name as
+   * the game spells it ('' with no player).
+   */
+  async function resolveHome(username) {
+    if (username) steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
+    const who = await resolveHomeCountry(username, { task: 'list units for' });
+    const name = `${flag(who.home.country.code)} ${homeCountryName(who.home)}`;
+    steps.setStep(1, 'done', { sub: '', count: who.username ? `${who.username} · ${name}` : `No player · ${name}` });
+    return who;
+  }
+
+  /**
+   * Load the units of a player's country; no player means Ireland's.
+   * @param {string} username As typed, or '' for none.
+   */
+  async function load(username) {
+    const seq = ++loadSeq;
+    const stale = () => seq !== loadSeq;
+    loadedFor = username;
+    loadFailed = false;
     $refresh.disabled = true;
     $grid.innerHTML = '';
+    allMUs = [];
     setStatus('');
     steps.reset();
     try {
-      steps.setStep(1, 'active', { sub: 'Starting…' });
+      const who = await resolveHome(username);
+      if (stale()) return;
+      home = who.home;
+      loadedFor = who.username;
+      if (who.username) {
+        // The route carries the name as the game spells it; filter= stays.
+        const params = hashParams();
+        params.set('u', who.username);
+        if (location.hash.slice(1).split('?')[0] === 'mu') writeHash('mu', params);
+      }
+
+      steps.setStep(2, 'active', { sub: 'Starting…' });
       const muList = await fetchAllMUs();
-      steps.setStep(1, 'done', { sub: '', count: `${muList.length} MUs` });
+      if (stale()) return;
+      steps.setStep(2, 'done', { sub: '', count: `${muList.length} MUs` });
 
       let droppedCountry = 0, droppedExcluded = 0;
       const candidates = muList.filter(mu => {
         if (EXCLUDED_MU_IDS.includes(idOf(mu))) { droppedExcluded++; return false; }
-        if (REQUIRE_IRISH_COUNTRY) {
-          const c = countryOf(mu);
-          if (c != null && c !== IRELAND_COUNTRY_ID) { droppedCountry++; return false; }
-        }
+        const c = countryOf(mu);
+        if (c != null && c !== home.countryId) { droppedCountry++; return false; }
         return true;
       });
 
@@ -357,43 +401,50 @@ const MUTool = (() => {
         });
       }
       people.clear();
-      steps.setStep(2, 'active', { sub: `0 of ${ids.size} loaded…` });
+      steps.setStep(3, 'active', { sub: `0 of ${ids.size} loaded…` });
       await loadProfiles([...ids]);
+      if (stale()) return;
 
       let droppedOwner = 0, droppedMembers = 0;
       allMUs = candidates.filter(mu => {
-        if (!isIrish(ownerOf(mu))) { droppedOwner++; return false; }
+        if (!isCitizen(ownerOf(mu))) { droppedOwner++; return false; }
         const members = membersOf(mu) || [];
-        if (members.length > 0 && countIrishMembers(mu) / members.length < 0.5) {
+        if (members.length > 0 && countCitizenMembers(mu) / members.length < 0.5) {
           droppedMembers++;
           return false;
         }
         return true;
       }).map(mu => {
-        mu._irishMembers = countIrishMembers(mu);
+        mu._citizenMembers = countCitizenMembers(mu);
         mu._ownerInactive = isInactive(ownerOf(mu));
         return mu;
       });
 
       console.log(
-        `[filter] ${muList.length} total → ${candidates.length} in Ireland → ${allMUs.length} kept ` +
-        `(dropped: ${droppedCountry} foreign country, ${droppedExcluded} blacklisted, ` +
-        `${droppedOwner} non-Irish owner, ${droppedMembers} non-Irish membership)`
+        `[filter] ${homeCountryName(home)}: ${muList.length} total → ${candidates.length} of its nationality → ${allMUs.length} kept ` +
+        `(dropped: ${droppedCountry} other nationality, ${droppedExcluded} blacklisted, ` +
+        `${droppedOwner} owner not a citizen, ${droppedMembers} citizens a minority)`
       );
-      steps.setStep(2, 'done', { sub: '', count: `${ids.size} profiles · ${allMUs.length} Irish MUs` });
+      steps.setStep(3, 'done', { sub: '', count: `${ids.size} profiles · ${allMUs.length} MUs` });
 
-      steps.setStep(3, 'active', { sub: `${allMUs.length} units…` });
+      steps.setStep(4, 'active', { sub: `${allMUs.length} units…` });
       const leagueGaps = await loadLeagues(allMUs);
+      if (stale()) return;
       leagueNote = leagueGaps ? ` · league standing missing for ${leagueGaps} (Refresh to retry)` : '';
-      steps.setStep(3, 'done', { sub: '', count: `${allMUs.filter(mu => mu._league).length} in this week's league` });
+      steps.setStep(4, 'done', { sub: '', count: `${allMUs.filter(mu => mu._league).length} in this week's league` });
 
       render();
       steps.fadeOut();
     } catch (e) {
+      if (stale()) return;
+      allMUs = [];
+      loadFailed = true;
       steps.markActiveAsError(e.message);
-      setStatus(`Error: ${e.message}`, true);
+      setStatus(isTransientError(e)
+        ? `The data server is having a moment (${e.message}). Wait a few seconds and try again.`
+        : `Error: ${e.message}`, true);
     } finally {
-      $refresh.disabled = false;
+      if (!stale()) $refresh.disabled = false;
     }
   }
 
@@ -401,7 +452,7 @@ const MUTool = (() => {
     const btn = e.target.closest('.seg-btn');
     if (btn) setFilter(btn.dataset.muFilter);
   });
-  $refresh.addEventListener('click', () => { clearToolCache(['mu', 'muLeague', 'user']); load(); });
+  $refresh.addEventListener('click', () => { clearToolCache(['mu', 'muLeague', 'user']); load(loadedFor ?? ''); });
   $showInactiveOwners.checked = showInactiveOwners;
   for (const box of $types.querySelectorAll('input[data-mu-type]')) {
     box.checked = !hiddenTypes.has(box.dataset.muType);
@@ -424,18 +475,18 @@ const MUTool = (() => {
   return {
     capacityOf, countryOf, typeOf, weeklyDmgOf,
     /**
-     * Called by the router every time this view becomes active. Idempotent:
-     * the data load is kicked off exactly once. Later activations only
-     * re-apply URL params (currently just ?filter=).
+     * Called every time this view becomes active. Loads only when the
+     * player (?u=, none = Ireland) differs from the one on show, the last
+     * load failed, or on refresh. ?filter= is applied every time.
      * @param {URLSearchParams} [params]
+     * @param {{refresh?: boolean}} [opts]
      */
-    activate(params) {
+    activate(params, { refresh = false } = {}) {
       const filterParam = params?.get('filter');
       if (filterParam) setFilter(filterParam);
-      if (!loadStarted) {
-        loadStarted = true;
-        load();
-      }
+      const u = (params?.get('u') || '').trim();
+      if (!refresh && !loadFailed && loadedFor !== null && u.toLowerCase() === loadedFor.toLowerCase()) return;
+      load(u);
     }
   };
 })();

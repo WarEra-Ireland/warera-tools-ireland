@@ -21,7 +21,8 @@
  *  (the map open), sort= (round or battle: the pool whose damage orders
  *  the list) and one b= per battle whose row is open, by its id.
  *
- *  Access: Irish citizens only (enforceIrishOnly), lifted by bypass=1.
+ *  Access: citizens of The Emerald Accord's member countries (checkAlliance), lifted by
+ *  bypass=1.
  */
 const BattleLootTool = (() => {
   const BL = BattleLootCore, SC = LootCore;
@@ -165,13 +166,13 @@ const BattleLootTool = (() => {
     return out;
   }
 
-  // The named player, held to Irish citizens before anything else is
+  // The named player, held to the alliance gate before anything else is
   // read. A refresh for the same name keeps the player already found.
   async function loadPlayer(name) {
     if (player && player.name.toLowerCase() === name.toLowerCase()) return player;
     const found = await lookupUsername(name);
     if (!found.user) throw usernameLookupError(name, found);
-    enforceIrishOnly(found.user.country ?? found.user.countryId, found.user.username);
+    await checkAlliance(found.user);
     return { name, user: found.user };
   }
 

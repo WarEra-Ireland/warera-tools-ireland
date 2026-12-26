@@ -1,7 +1,7 @@
-/* ═══════════════════════════════════════════════════════════════════
- *  WEALTH MONITOR  (#wealth, and a tab in the #home shell)
+/*
+ *  --- Wealth Monitor (#wealth, and a tab in the #home shell) ---
  *
- *  Look up an Irish player → show their current wealth (its own box) and
+ *  Look up a player → show their current wealth (its own box) and
  *  a wealth-over-time chart (total or 5-way breakdown), bucketed by
  *  day/week/month. Inside the home shell it's driven by the shared
  *  username field via activate({u}); standalone (#wealth) it uses its own
@@ -13,12 +13,14 @@
  *      wealth_log.py. The API has no per-user wealth history, so the
  *      chart only covers the period since a player was added; gaps
  *      (incl. removed-then-re-added) render as real-width blanks.
- *    - Coverage: every Irish citizen is tracked automatically by the
- *      logger (no opt-in) — each gets a per-user file under data/wealth/.
+ *    - Coverage: every citizen of The Emerald Accord's member countries
+ *      is tracked automatically by the logger (no opt-in) — each gets a
+ *      per-user file under data/wealth/ from the first run that includes
+ *      them. No file yet means no history yet, not an error.
  *
- *  Access: Irish-citizens-only via enforceIrishOnly (shared.js),
+ *  Access: citizens of The Emerald Accord's member countries, via checkAlliance,
  *  honouring ?bypass=1.
- * ═══════════════════════════════════════════════════════════════════ */
+ */
 const WealthMonitorTool = (() => {
   const COMPONENTS = [
     { key: 'companies',  label: 'Companies', color: '#60a5fa' },
@@ -103,8 +105,8 @@ const WealthMonitorTool = (() => {
         throw new Error(`No War Era user found with username "${raw}". Check the spelling and try again.`);
       }
 
-      // Irish-citizens-only. ?bypass=1 (query or hash) lifts it.
-      enforceIrishOnly(user.country ?? user.countryId, user.username);
+      // The alliance gate. ?bypass=1 (query or hash) lifts it.
+      await checkAlliance(user);
       steps.setStep(1, 'done', { count: `→ ${user.username}` });
 
       // Shareable URL + remember the verified name as a quick-pick chip.
@@ -263,11 +265,20 @@ const WealthMonitorTool = (() => {
   // The left margin is fitted to the widest y-axis label at render time.
   const M = { top: 16, right: 6, bottom: 30 };
 
+  // Shown until the player's first daily snapshot: a member country's
+  // citizens are tracked from the first logger run that includes them.
+  const NO_HISTORY = `<div class="wm-chart-empty">No history yet for this player. Every citizen of ${ALLIANCE_NAME}'s member countries is snapshotted once a day, and the chart starts from the first snapshot that includes them — check back tomorrow.</div>`;
+
   function renderChart() {
+    if (!historySnaps.length) {
+      $chartBox.innerHTML = NO_HISTORY;
+      $legend.innerHTML = '';
+      return;
+    }
     const { labels, series, dataCount } = buildSeries();
 
     if (dataCount === 0) {
-      $chartBox.innerHTML = `<div class="wm-chart-empty">No history yet for this player. A daily snapshot is collected, so the chart fills in over the next few days — check back tomorrow.</div>`;
+      $chartBox.innerHTML = NO_HISTORY;
       $legend.innerHTML = '';
       return;
     }

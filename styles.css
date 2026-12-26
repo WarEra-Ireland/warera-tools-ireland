@@ -1262,10 +1262,10 @@ input[type="password"]:focus { border-color: var(--focus); }
 .wm-inline-status.hidden { display: none; }
 .wm-inline-status strong { color: inherit; font-weight: 600; }
 
-/* ═══════════════════════════════════════════════════════════════════
- *  STAGING: Unified Irish Toolkit (prototype)
+/*
+ *  --- Toolkit: the Tools tab (#home), first built as the "staging" prototype ---
  *  Reuses existing vars + the .lock-pill / .btn-primary patterns.
- * ═══════════════════════════════════════════════════════════════════ */
+ */
 .stg { max-width: 1400px; margin: 0 auto; }
 .stg-head { margin-bottom: 12px; }
 .stg-head h2 {
@@ -1297,9 +1297,11 @@ input[type="password"]:focus { border-color: var(--focus); }
 [data-cat="production"] { --stg-cat: #4ade80; }
 [data-cat="profits"]    { --stg-cat: #fbbf24; }
 [data-cat="combat"]     { --stg-cat: #fb923c; }
+[data-cat="country"]    { --stg-cat: #38bdf8; }
 html[data-theme="light"] [data-cat="production"] { --stg-cat: #166534; }
 html[data-theme="light"] [data-cat="profits"]    { --stg-cat: #92400e; }
 html[data-theme="light"] [data-cat="combat"]     { --stg-cat: #c2410c; }
+html[data-theme="light"] [data-cat="country"]    { --stg-cat: #0369a1; }
 
 .stg-side {
   position: sticky; top: 0; z-index: 20;
@@ -2022,10 +2024,10 @@ table.dp-table th.dp-sortable .dp-sort-arrow { margin-left: 3px; opacity: .7; }
 .dash-note a { color: var(--link); text-decoration: none; }
 .dash-note a:hover { text-decoration: underline; }
 
-/* ═══════════════════════════════════════════════════════════════════
- *  ROSTER (#roster) — unlisted Irish citizens list
+/*
+ *  --- Roster (#roster): Battle Intel, any country's citizens list ---
  *  All colours via theme variables so light/dark mode just works.
- * ═══════════════════════════════════════════════════════════════════ */
+ */
 
 .rs-loading { color: var(--muted); font-size: 13px; padding: 24px 0; text-align: center; }
 .rs-loading .rs-spinner {
@@ -2174,7 +2176,7 @@ table.rs-table {
 .rs-country-dropdown {
   position: absolute; top: calc(100% + 4px); left: 0; right: 0;
   background: var(--panel); border: 1px solid var(--border);
-  border-radius: 8px; overflow: hidden; z-index: 10;
+  border-radius: 8px; overflow-y: auto; max-height: 320px; z-index: 10;
   box-shadow: 0 8px 24px rgba(0,0,0,.3);
 }
 .rs-country-opt {
@@ -2183,6 +2185,7 @@ table.rs-table {
 }
 .rs-country-opt:hover { background: var(--panel-2); }
 .rs-country-flag { font-size: 15px; }
+.rs-country-ally { margin-left: auto; font-size: 11px; color: var(--muted); }
 
 /* --- Skill Point Advisor (spa-) --- */
 .spa-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 12px; }
@@ -2652,11 +2655,11 @@ table.rs-table {
   .bl-readout .bl-name { flex-basis: 100%; }
 }
 
-/* ═══════════════════════════════════════════════════════════════════
- *  IRELAND DONATION DRAW
- *  Public government tool; all classes are scoped with idd-.
- * ═══════════════════════════════════════════════════════════════════ */
-.idd-period-panel {
+/* --- Donation Draw ---
+ * Draws from donations to the player's country (Ireland when no player is
+ * given); all classes are scoped with dd-. */
+.dd-idbar { margin-bottom: 16px; }
+.dd-period-panel {
   display: grid;
   grid-template-columns: minmax(190px, 1fr) minmax(190px, 1fr) minmax(190px, .8fr) auto;
   gap: 12px;
@@ -2667,135 +2670,135 @@ table.rs-table {
   border: 1px solid var(--border);
   border-radius: 8px;
 }
-.idd-period-panel label { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-.idd-period-panel label > span:first-child,
-.idd-timezone { color: var(--muted); font-size: 12px; }
-.idd-period-panel input {
+.dd-period-panel label { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.dd-period-panel label > span:first-child,
+.dd-timezone { color: var(--muted); font-size: 12px; }
+.dd-period-panel input {
   width: 100%; min-width: 0;
   background: var(--bg); color: var(--text);
   border: 1px solid var(--border); border-radius: 6px;
   padding: 8px 10px; font: inherit; font-size: 13px;
 }
-.idd-period-panel input:focus { border-color: var(--focus); }
-.idd-money-input { display: flex; align-items: center; position: relative; }
-.idd-money-input b { position: absolute; left: 10px; color: var(--muted); font-weight: 500; }
-.idd-money-input input { padding-left: 27px; }
-.idd-timezone { grid-column: 1 / -1; }
-.idd-warning {
+.dd-period-panel input:focus { border-color: var(--focus); }
+.dd-money-input { display: flex; align-items: center; position: relative; }
+.dd-money-input b { position: absolute; left: 10px; color: var(--muted); font-weight: 500; }
+.dd-money-input input { padding-left: 27px; }
+.dd-timezone { grid-column: 1 / -1; }
+.dd-warning {
   padding: 12px 16px; margin-bottom: 16px;
   color: var(--warn); background: var(--panel);
   border: 1px solid var(--warn); border-radius: 8px;
   font-size: 13px; white-space: pre-line;
 }
-.idd-warning.hidden, .idd-results.hidden, .idd-winner.hidden,
-.idd-history-panel.hidden { display: none; }
-.idd-summary {
+.dd-warning.hidden, .dd-results.hidden, .dd-winner.hidden,
+.dd-history-panel.hidden { display: none; }
+.dd-summary {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px; margin-bottom: 16px;
 }
-.idd-summary-card {
+.dd-summary-card {
   padding: 13px 15px; background: var(--panel);
   border: 1px solid var(--border); border-radius: 8px;
 }
-.idd-summary-card .k {
+.dd-summary-card .k {
   color: var(--muted); font-size: 12px;
   text-transform: uppercase; letter-spacing: .05em;
 }
-.idd-summary-card .v {
+.dd-summary-card .v {
   margin-top: 3px; color: var(--text); font-size: 19px;
   font-weight: 700; font-variant-numeric: tabular-nums;
 }
-.idd-draw-panel {
+.dd-draw-panel {
   display: flex; gap: 20px; align-items: center; justify-content: space-between;
   padding: 16px 18px; margin-bottom: 14px;
   background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
 }
-.idd-draw-panel h3, .idd-history-panel h3 { margin: 0; font-size: 15px; }
-.idd-draw-panel p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
-.idd-roll { min-width: 120px; }
-.idd-winner {
+.dd-draw-panel h3, .dd-history-panel h3 { margin: 0; font-size: 15px; }
+.dd-draw-panel p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+.dd-roll { min-width: 120px; }
+.dd-winner {
   padding: 20px; margin-bottom: 14px; text-align: center;
   background: var(--panel); border: 2px solid var(--accent); border-radius: 10px;
 }
-.idd-winner .idd-winner-label {
+.dd-winner .dd-winner-label {
   color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
 }
-.idd-winner .idd-winner-name { margin-top: 5px; font-size: 24px; font-weight: 700; }
-.idd-winner .idd-winner-name a { color: var(--accent); }
-.idd-winner .idd-winner-meta { margin-top: 3px; color: var(--muted); font-size: 12px; }
-.idd-history-panel {
+.dd-winner .dd-winner-name { margin-top: 5px; font-size: 24px; font-weight: 700; }
+.dd-winner .dd-winner-name a { color: var(--accent); }
+.dd-winner .dd-winner-meta { margin-top: 3px; color: var(--muted); font-size: 12px; }
+.dd-history-panel {
   padding: 15px 18px; margin-bottom: 16px;
   background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
 }
-.idd-history-panel ol { margin: 10px 0 0; padding-left: 24px; }
-.idd-history-panel li { padding: 3px 0 3px 5px; color: var(--muted); }
-.idd-history-panel a { color: var(--text); font-weight: 600; }
-.idd-table-toolbar {
+.dd-history-panel ol { margin: 10px 0 0; padding-left: 24px; }
+.dd-history-panel li { padding: 3px 0 3px 5px; color: var(--muted); }
+.dd-history-panel a { color: var(--text); font-weight: 600; }
+.dd-table-toolbar {
   display: flex; gap: 16px; align-items: center; justify-content: space-between;
   margin: 18px 0 10px;
 }
-.idd-toggle, .mu-toggle {
+.dd-toggle, .mu-toggle {
   display: inline-flex; align-items: center; gap: 7px;
   color: var(--muted); font-size: 12px; cursor: pointer; user-select: none;
 }
-.idd-toggle input, .mu-toggle input { margin: 0; }
+.dd-toggle input, .mu-toggle input { margin: 0; }
 .mu-types { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .mu-types-label { color: var(--muted); font-size: 12px; }
 .mu-types .mu-toggle { white-space: nowrap; }
-.idd-table-wrap {
+.dd-table-wrap {
   overflow-x: auto; background: var(--panel);
   border: 1px solid var(--border); border-radius: 8px;
 }
-.idd-table { width: 100%; min-width: 850px; border-collapse: collapse; }
-.idd-table th, .idd-table td {
+.dd-table { width: 100%; min-width: 850px; border-collapse: collapse; }
+.dd-table th, .dd-table td {
   padding: 10px 12px; border-bottom: 1px solid var(--border);
   text-align: left; vertical-align: middle; font-size: 12px;
 }
-.idd-table th { color: var(--muted); font-weight: 600; white-space: nowrap; }
-.idd-table th button {
+.dd-table th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+.dd-table th button {
   display: inline-flex; gap: 5px; align-items: center;
   padding: 0; border: 0; background: transparent; color: inherit;
   font: inherit; font-weight: inherit;
 }
-.idd-table th button:hover:not(:disabled) { background: transparent; border-color: transparent; color: var(--text); }
-.idd-table th button span { color: var(--accent); }
-.idd-table tbody tr:last-child td { border-bottom: 0; }
-.idd-donor-row { cursor: pointer; }
-.idd-donor-row:hover td { background: var(--panel-2); }
-.idd-donor-row.idd-unresolved td:first-child { border-left: 3px solid var(--danger); }
-.idd-user { display: flex; align-items: center; gap: 7px; font-weight: 600; }
-.idd-expand { color: var(--muted); width: 12px; text-align: center; }
-.idd-amount, .idd-date { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.idd-amount { font-weight: 600; }
-.idd-status-pill {
+.dd-table th button:hover:not(:disabled) { background: transparent; border-color: transparent; color: var(--text); }
+.dd-table th button span { color: var(--accent); }
+.dd-table tbody tr:last-child td { border-bottom: 0; }
+.dd-donor-row { cursor: pointer; }
+.dd-donor-row:hover td { background: var(--panel-2); }
+.dd-donor-row.dd-unresolved td:first-child { border-left: 3px solid var(--danger); }
+.dd-user { display: flex; align-items: center; gap: 7px; font-weight: 600; }
+.dd-expand { color: var(--muted); width: 12px; text-align: center; }
+.dd-amount, .dd-date { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dd-amount { font-weight: 600; }
+.dd-status-pill {
   display: inline-block; padding: 2px 8px; border-radius: 999px;
   color: var(--muted); background: var(--panel-2); font-size: 12px; font-weight: 600;
 }
-.idd-status-pill.eligible { color: var(--accent); }
-.idd-status-pill.unresolved { color: var(--danger); }
-.idd-transactions-row td { padding: 0; background: var(--bg); }
-.idd-transactions-row.hidden { display: none; }
-.idd-transactions {
+.dd-status-pill.eligible { color: var(--accent); }
+.dd-status-pill.unresolved { color: var(--danger); }
+.dd-transactions-row td { padding: 0; background: var(--bg); }
+.dd-transactions-row.hidden { display: none; }
+.dd-transactions {
   list-style: none; margin: 0; padding: 9px 14px 9px 38px;
   color: var(--muted); font-size: 12px;
 }
-.idd-transactions li { display: flex; gap: 14px; padding: 3px 0; }
-.idd-transactions strong { color: var(--text); min-width: 75px; }
-.idd-empty-row td { padding: 28px 16px; color: var(--muted); text-align: center; }
+.dd-transactions li { display: flex; gap: 14px; padding: 3px 0; }
+.dd-transactions strong { color: var(--text); min-width: 75px; }
+.dd-empty-row td { padding: 28px 16px; color: var(--muted); text-align: center; }
 
 @media (max-width: 720px) {
-  .idd-period-panel { grid-template-columns: 1fr 1fr; }
-  .idd-period-panel button { width: 100%; }
-  .idd-summary { grid-template-columns: 1fr 1fr; }
+  .dd-period-panel { grid-template-columns: 1fr 1fr; }
+  .dd-period-panel button { width: 100%; }
+  .dd-summary { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 600px) {
-  .idd-period-panel { grid-template-columns: 1fr; }
-  .idd-draw-panel, .idd-table-toolbar { align-items: stretch; flex-direction: column; }
-  .idd-roll, .idd-table-toolbar input[type="text"] { width: 100%; }
-  .idd-summary-card .v { font-size: 17px; }
+  .dd-period-panel { grid-template-columns: 1fr; }
+  .dd-draw-panel, .dd-table-toolbar { align-items: stretch; flex-direction: column; }
+  .dd-roll, .dd-table-toolbar input[type="text"] { width: 100%; }
+  .dd-summary-card .v { font-size: 17px; }
 }
 @media (max-width: 380px) {
-  .idd-summary { grid-template-columns: 1fr; }
+  .dd-summary { grid-template-columns: 1fr; }
 }
 
 /* ── Gear Softcap Advisor (sc-) ──────────────────────────────────────

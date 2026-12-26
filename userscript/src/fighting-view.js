@@ -162,7 +162,7 @@ const FightingView = (() => {
       // The worker starts while the player is looked up: it holds how many trades a product's price is read from.
       const [tables, player] = await Promise.all([ModelWorker.tables(), resolveUsername(username)]);
       if (!player) throw new Error(`No War Era player is called "${username}".`);
-      enforceIrishOnly(player.country ?? player.countryId, player.username);
+      await checkAlliance(player);
       const raw = await FightingInputs.load(player, { sample: tables.priceSample,
         step: (n, state, info) => { if (state === 'active') at(STAGES[n - 1], ''); else if (info?.count) at(STAGES[n - 1], info.count); } });
       if (!mine()) return;
@@ -264,7 +264,7 @@ const FightingView = (() => {
   function render() {
     if (!el || !visible) return;
     const who = Player.gate();
-    if (who.wait) { el.innerHTML = '<p class="note">Waiting for the game to load your profile. Reload the page if this stays.</p>'; return; }
+    if (who.wait) { el.innerHTML = `<p class="note">${esc(who.wait)}</p>`; return; }
     if (!who.ok) { el.innerHTML = `<p class="note">${esc(who.message)}</p>`; return; }
     if (asked !== Player.me().username || (!whole && !busy && !error)) { load(); return; }
     // The last whole brief stays until the newer search has ended; with none yet, the one being searched shows as it grows.
@@ -278,8 +278,9 @@ const FightingView = (() => {
       ${steps}${shown ? mineSection(shown.brief) + pickSection(shown.brief) : ''}`;
   }
 
-  // The view waits for the game to load the player, and follows who they are.
+  // The view waits for the game to load the player and the alliance to answer, and follows who they are.
   GameData.onChange(names => { if (names.includes('user.getMe')) render(); });
+  Player.onGate(render);
 
   return {
     name: 'fighting', title: 'Fighting Build', css: CSS,

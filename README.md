@@ -69,8 +69,9 @@ js/
   fighting-snapshot.js Fighting build input snapshot: the optimiser's only fetcher
   fighting-build.js    Fighting Build Optimiser page (#fighting-build)
   wealth.js       Wealth tracker
-  donation-draw.js Ireland Donation Draw
-  mu.js           Irish Military Units
+  donation-draw.js Donation Draw for the player's country
+  mu.js           Military Units of the player's country
+  roster.js       Battle Intel: any country's citizen roster
   battle-orders.js Battle Orders (encrypted, MoD password)
   router.js       Loaded last. Hash routing + view switching.
 images/           Item icons used by the advisor and clock-in tools
@@ -89,9 +90,10 @@ Every view is a `<section class="view" data-view="NAME">` inside `index.html`. O
 Routing is hash-based and deep-linkable. Parameters sit inside the hash after a literal `?`, so the whole route travels as one fragment and survives static hosting that doesn't rewrite query strings.
 
 ```
-#home                 Irish tools landing (default)
+#home                 Tools tab: the toolkit's landing
 #community            External community tools directory
-#mu                   Irish Military Units
+#mu                   Military Units of Ireland (no player given)
+#mu?u=<username>      Military Units of that player's country
 #mu?filter=open       MU tool with the "Has slots" filter applied
 #advisor              Migration Advisor, empty
 #advisor?u=toie       Migration Advisor pre-loaded for a user
@@ -102,7 +104,7 @@ Routing is hash-based and deep-linkable. Parameters sit inside the hash after a 
 
 Two things to know about the router:
 
-1. `activate(params)` runs **every time** a view becomes active, not just the first time. Tools must be idempotent. For example, MU kicks off its data load exactly once, and the advisor only re-runs if the `?u=` value changed. This is what lets a hash edit from `#advisor` to `#advisor?u=toie` pick up the new parameter without a full reload.
+1. `activate(params)` runs **every time** a view becomes active, not just the first time. Tools must be idempotent. For example, MU loads again only when the player (`?u=`) changes, and the advisor only re-runs if the `?u=` value changed. This is what lets a hash edit from `#advisor` to `#advisor?u=toie` pick up the new parameter without a full reload.
 2. To register a new view you add it to the `VALID` set and the `tools` map in `router.js`. Landing pages (`home`, `community`) go in the `LANDING` set so they show the tab bar instead of the back link.
 
 ### The tool pattern
@@ -131,7 +133,9 @@ Tools never touch each other. They share state only through the URL and through 
 ```js
 API_BASE         = 'https://warera-proxy.0x5ca1ab1e.workers.dev/trpc'
 GAME_BASE        = 'https://app.warera.io'
-IRELAND_COUNTRY_ID = '6813b6d446e731854c7ac7fe'
+IRELAND_COUNTRY_ID = '6813b6d446e731854c7ac7fe'  // a blank username box (MUs, Donation Draw); Battle Orders
+ALLIANCE_ID      = '6a935ce802f2f04bc1213e54'    // The Emerald Accord
+ALLIANCE_NAME    = 'The Emerald Accord'
 ```
 
 **`trpc(endpoint, inputOrInputs, { batch, retry, timeoutMs, fresh })`** is the only way to call the game API. It builds the proxied URL, unwraps the tRPC response shape, and optionally retries transient errors. With `batch: true`, pass an array of inputs for the same endpoint; the result uses `Promise.allSettled`'s shape. `fresh: true` bypasses the resolved-value cache. Always use `trpc` rather than calling `fetch` against the live API directly.
@@ -150,7 +154,7 @@ Mixed-endpoint batching isn't supported; a `Promise.all` over several different 
 
 This depends on the Worker's `Access-Control-Expose-Headers` — the rate-limit headers reach the browser but stay invisible to `fetch()` unless they're listed there. Drop that and the tools still retry, just blind, on a fixed fallback wait.
 
-**Caching.** The dashboard and Irish tools share an in-memory cache in the current tab. The router keeps it active when you switch between them. Leaving both clears it. Load requests a fresh read even for the same player. Refresh controls can also bypass individual cached values with `fresh: true`. Recording a training choice invalidates the affected company's data and the player's profile. The live checks for the result always request fresh data.
+**Caching.** The dashboard and the Tools tab share an in-memory cache in the current tab. The router keeps it active when you switch between them. Leaving both clears it. Load requests a fresh read even for the same player. Refresh controls can also bypass individual cached values with `fresh: true`. Recording a training choice invalidates the affected company's data and the player's profile. The live checks for the result always request fresh data.
 
 | Data | Reuse for |
 | --- | --- |
@@ -165,7 +169,11 @@ Personal transactions and the live game clock skip the cache. These lifetimes ap
 
 Identical concurrent calls share one promise. Successful batch items share keys with scalar calls, so `trpcMany` only requests missing or expired inputs. Failed items are retried on the next lookup. The cache holds up to `TRPC_CACHE_MAX_ENTRIES` items.
 
-**`enforceIrishOnly(country, username)`** throws unless the user is an Irish citizen or the `bypass=1` URL flag is set. Personal tools call this right after resolving a username, before any expensive loading. A `null` country passes through (the resolution path reports its own error).
+**`checkAlliance(user)`** is the alliance gate. It resolves to `{ countryId, country }`, the player's home country (`country` is the `country.getCountryById` record), and throws unless that country is a member of The Emerald Accord (`ALLIANCE_ID`). A suspended member counts as outside. `allianceMembers()` reads the members live with `alliance.getById`, once per page load, so a country that joins or leaves needs no code change. `?bypass=1` skips the membership check and still returns the player's own country. A player with no country passes as `{ countryId: null, country: null }` without a request, and if the alliance lookup fails the player is let through with a console warning. Tools call it right after resolving a username, before any expensive loading, and scope their data to the country it returns, never to the whole alliance.
+
+**`resolveHomeCountry(username, { task })`** is the gate for the tools that also run with no username (Military Units, the Donation Draw): a blank name gives Ireland (`IRELAND_HOME`, no request), any other is looked up and passed through `checkAlliance`, and a country whose name can't be loaded is an error rather than an unnamed list.
+
+**`homeCountryName(home)`** names that country ("your country" when it is unknown), and **`theCountry(name)`** puts it mid-sentence: "players from the United States", "citizens of Ireland".
 
 **`makeSteps(rootEl)`** returns `{ setStep, reset, markActiveAsError, fadeOut, hide }` for driving the multi-step loading panel (the spinner-and-checkmark list you see while a tool works). The matching markup is the `.steps` block inside each view.
 
@@ -192,11 +200,11 @@ If you write a tool that resolves usernames, copy this behaviour. Falling back t
 
 Each tool is described below: what it does, the selection or computation rules that matter, and the gotchas worth knowing before you touch it. The two encrypted tools are covered under Access control above.
 
-### Irish Military Units (`mu.js`)
+### Military Units (`mu.js`)
 
-Lists every MU owned by an Irish citizen, located in Ireland, with a majority-Irish roster.
+Lists the MUs of the player's country: of its nationality, owned by one of its citizens, with a majority of its citizens. A player's name (`#mu?u=`, or the Tools tab's loaded name) goes through the alliance gate and shows that player's country; with no name it shows Ireland's.
 
-Three checks decide whether an MU appears: the owner is currently an Irish citizen (founders who migrated away are dropped); the MU's own country, if it exposes one, is Ireland (MUs with no country field skip this check rather than being dropped, so missing data doesn't wipe the list); and at least half the members are Irish. There's also a hardcoded `EXCLUDED_MU_IDS` blacklist for manual removals.
+Three checks decide whether an MU appears: the owner is currently a citizen (founders who migrated away are dropped); the MU's own country, if it exposes one, is the home country (MUs with no country field skip this check rather than being dropped, so missing data doesn't wipe the list); and at least half the members are citizens. There's also a hardcoded `EXCLUDED_MU_IDS` blacklist for manual removals.
 
 Each member gets an eco / war / mixed tag based on how they've spent skill points. The classifier reads each skill's `level` (points spent), not `value` (the derived stat), because allocation is what reveals playstyle. `ECO_SKILLS` and `WAR_SKILLS` are the buckets; `PURITY_THRESHOLD` (0.6) sets how skewed an allocation must be to count as pure, and `MIN_POINTS_TO_CLASSIFY` (5) suppresses tags for players who've barely started.
 
@@ -204,11 +212,11 @@ Capacity is `dormitories * 5`. MUs with no dormitory data have unknown capacity 
 
 ### Company Migration Advisor (`advisor.js`)
 
-Rebuilt for v0.27. For each of a user's companies, says whether it sits in an Irish core region, and if not, what moving home is worth.
+Rebuilt for v0.27. For each of a user's companies, says whether it sits in a core region of the player's own country, and if not, what moving home is worth.
 
-v0.27 left only two location effects: a +5% employee output bonus in a core region, and the controlling country's income tax, which is charged on employee wages and costs employees tax² ÷ 60 happiness, to the hundredth (4.82 at 17%; the game's `taxPenaltyDivisor`, since v0.28.3, before which it was 1 per percent). Each happiness point is worth 1% output. "Core" is read as `region.country === region.initialCountry`. The game doesn't document that rule, so treat it as inferred. Each company is **home** (Irish core region), **not core** (Irish-controlled but not core, i.e. Northern Ireland) or **abroad**.
+v0.27 left only two location effects: a +5% employee output bonus in a core region, and the controlling country's income tax, which is charged on employee wages and costs employees tax² ÷ 60 happiness, to the hundredth (4.82 at 17%; the game's `taxPenaltyDivisor`, since v0.28.3, before which it was 1 per percent). Each happiness point is worth 1% output. "Core" is read as `region.country === region.initialCountry`. The game doesn't document that rule, so treat it as inferred. Each company is **home** (a core region of the home country), **not core** (held by the home country but not core, e.g. Northern Ireland for Ireland) or **abroad**.
 
-Abroad cards compare "employee output from location" (core bonus minus the tax's happiness cost) here and in Ireland, and say so plainly when staying abroad is better. They estimate the wage tax sent abroad as the last 7 days of `work.getStatsByCompany` `wage` × the country's `taxes.income`. A move costs 5 concrete, or nothing while `company.freeMoves ≥ 1` (a one-off v0.27 grant). Don't use `company.getProductionBonus`: it still returns only the dead deposit bonus.
+Abroad cards compare "employee output from location" (core bonus minus the tax's happiness cost) here and in the home country, and say so plainly when staying abroad is better. They estimate the wage tax sent abroad as the last 7 days of `work.getStatsByCompany` `wage` × the country's `taxes.income`. A move costs 5 concrete, or nothing while `company.freeMoves ≥ 1` (a one-off v0.27 grant). Don't use `company.getProductionBonus`: it still returns only the dead deposit bonus.
 
 `AdvisorTool.loadPlacements(userId)` is also what the dashboard's Migration card calls.
 
@@ -220,7 +228,7 @@ The Companies tab lists each active company and its current manager using `manag
 
 The inactive filter uses the game's status. Sorting uses last login, with unknown timestamps last. Payroll is the sum of current hourly wages across all listed contracts multiplied by 3, 6 or 24 hours, assuming contracts and rates stay unchanged. It excludes inactive managers and flags unknown wages.
 
-This replaces the removed player-worker roster and wage timeline. Hourly payments do not indicate attendance, and the API exposes no manager check-in history. The existing `#clockin?u=toie` route, Irish citizenship restriction and bypass parameter remain supported.
+This replaces the removed player-worker roster and wage timeline. Hourly payments do not indicate attendance, and the API exposes no manager check-in history. The existing `#clockin?u=toie` route, alliance gate and bypass parameter remain supported.
 
 ### Loot Advisor (`loot-core.js`, `loot.js`)
 
@@ -239,7 +247,7 @@ A switch turns the page from loot held to buying in. Every way to buy in is rank
 
 ### Battle Loot Finder (`battle-loot-core.js`, `battle-loot.js`)
 
-Lists the battles open to everyone with the damage it takes to hold an item of each loot pool, the soonest to pay out first. It runs for a named player (`#battle-loot?u=toie`), is held to Irish citizens like the other personal tools (`enforceIrishOnly`, lifted by `bypass=1`), and counts the damage that player already dealt.
+Lists the battles open to everyone with the damage it takes to hold an item of each loot pool, the soonest to pay out first. It runs for a named player (`#battle-loot?u=toie`), is held to the alliance like the other personal tools (`checkAlliance`, lifted by `bypass=1`), and counts the damage that player already dealt.
 
 A round's pool gains one gear item per 200,000 damage dealt in the round, both sides together (`loot.damagePerLootItem`), and the battle's pool one per 500,000 damage over the whole battle (`loot.battleLootDamagePerLootItem`). The merged damage ranking holds the items, the most valuable at rank 1: `battleRanking.getRanking` (`dataType: 'damage'`, `type: 'user'`, `side: 'merged'`) returns each rank's `lootItem`. The round's items are paid at round end, the battle's at battle end. A pool with more items than fighters gives every fighter one.
 
@@ -267,15 +275,15 @@ The skill dropdown recalculates the bands as if the player had that skill level.
 
 One limitation, stated in the tool's how-to: `totalAfterSoftCap` is the only value the API exposes and the only one the game client consumes, but combat is resolved server-side. If the server rolled against an unrounded value, the bottom of a band would be marginally worse than the top.
 
-### Ireland Donation Draw (`donation-draw.js`)
+### Donation Draw (`donation-draw.js`)
 
-Aggregates money donated to Ireland over an exact, shareable date-time period and selects uniformly from unique donors who are current Irish citizens and meet the operator's aggregate minimum. Periods are half-open (`start <= createdAt < end`), limited to a 31-day lookback, and default to the previous seven days with a ₿1 minimum. Donation totals and counts never weight the draw: each eligible user has one entry.
+Aggregates money donated to the player's country over an exact, shareable date-time period and selects uniformly from unique donors who are its current citizens and meet the operator's aggregate minimum. It has its own username box, so it opens on its own page from the Tools tab rather than inside it: a typed name goes through the alliance gate and draws for that player's country, and a blank box draws for Ireland. Periods are half-open (`start <= createdAt < end`), limited to a 31-day lookback, and default to the previous seven days with a ₿1 minimum. Donation totals and counts never weight the draw: each eligible user has one entry.
 
-Donation transaction field names are counterintuitive and were verified against the game UI. For `transactionType: 'donation'`, `buyerId` is the user who donated and `sellerCountryId === IRELAND_COUNTRY_ID` means Ireland received it. Do not reverse this mapping based on the trade-oriented buyer/seller names. Non-money, non-positive, item-only, userless, other-country, and other transaction records are excluded; unexpected donation-shaped records are surfaced as warnings.
+Donation transaction field names are counterintuitive and were verified against the game UI. For `transactionType: 'donation'`, `buyerId` is the user who donated and `sellerCountryId` is the country that received it. Do not reverse this mapping based on the trade-oriented buyer/seller names. Non-money, non-positive, item-only, userless, other-country, and other transaction records are excluded; unexpected donation-shaped records are surfaced as warnings.
 
-The tool incrementally caches only the required public transaction fields in versioned `localStorage`, deduplicated by transaction ID and evicted after 31 days. It still fetches the newest API page every time it opens or refreshes. Current citizenship is reloaded separately and revalidated before the first roll or after it becomes stale; unresolved profiles and incomplete pagination disable selection rather than silently shrinking the pool.
+The tool incrementally caches only the required public transaction fields in versioned `localStorage`, one cache per country, deduplicated by transaction ID and evicted after 31 days. It still fetches the newest API page every time it opens or refreshes. Current citizenship is reloaded separately and revalidated before the first roll or after it becomes stale; unresolved profiles and incomplete pagination disable selection rather than silently shrinking the pool.
 
-Winner history is also versioned in `localStorage` and keyed by the exact normalized start, end, and minimum. Winners cannot repeat for that filter set until the operator explicitly resets the draw. Search, sorting, row expansion, and the ineligible-donor toggle affect only the audit table, never the random pool. Selection uses `crypto.getRandomValues()` with rejection sampling rather than `Math.random()`.
+Winner history is also versioned in `localStorage` and keyed by the country and the exact normalized start, end, and minimum. Ireland keeps its original `ireland-donation-draw:*` keys, so its history carried over; other countries use `donation-draw:<countryId>:*`. Winners cannot repeat for that filter set until the operator explicitly resets the draw. Search, sorting, row expansion, and the ineligible-donor toggle affect only the audit table, never the random pool. Selection uses `crypto.getRandomValues()` with rejection sampling rather than `Math.random()`.
 
 ### Battle Orders (`battle-orders.js`)
 
@@ -299,7 +307,7 @@ The footer under a finished search lists what it covered and its model, search a
 
 ### Wealth tracker (`wealth.js`)
 
-Charts any Irish citizen's wealth over time. A scheduled GitHub Action (`wealth_log.py`) snapshots every citizen's public wealth once a day into `data/wealth/<userId>.json`; the page fetches only the one file for the player being viewed, so it scales to hundreds of citizens. The wealth breakdown (companies, items, money, equipment, weapons) is the same public figure shown on an in-game profile.
+Charts the wealth over time of any citizen of The Emerald Accord's member countries. A scheduled GitHub Action (`wealth_log.py`) reads the members with `alliance.getById` (suspended members left out), lists every one's citizens and snapshots each one's public wealth once a day into `data/wealth/<userId>.json`, fetching the profiles in tRPC batches of 50. The page fetches only the one file for the player being viewed, so it scales to the alliance's citizens. A player with no file yet (a country that just joined, say) sees their live total and a note that the chart starts from their first snapshot. A player who leaves keeps their file. The wealth breakdown (companies, items, money, equipment, weapons) is the same public figure shown on an in-game profile.
 
 ### Employee Training (`employee-training.js`, `employee-core.js`)
 
@@ -326,6 +334,7 @@ search.searchAnything
 user.getUserLite, user.getById (+ fallbacks), user.getUsersByCountry
 company.getCompanies, company.getById
 transaction.getPaginatedTransactions
+alliance.getById
 mu.getManyPaginated
 region.getRegionsObject
 country.getCountryById, country.getAllCountries
@@ -337,7 +346,7 @@ itemTrading.getPrices
 
 There are two separate mechanisms. Don't confuse them.
 
-**Irish-only gate.** Personal tools (Advisor and Managers) call `enforceIrishOnly` to block non-Irish users. Append `?bypass=1` to the hash for admin or debugging. The MU tool doesn't gate; it filters MUs down to Irish ones instead.
+**Alliance gate.** Every tool that takes a username calls `checkAlliance` (see shared.js above) and turns away players outside The Emerald Accord, as do the browser extension's in-game tools. Nothing proves the typed name is the visitor's own. That is accepted, because an outsider can only look up alliance members' data. Append `?bypass=1` to the hash for admin or debugging; `writeHash` keeps it when a tool rewrites its route. Military Units and the Donation Draw also run with no username, for Ireland.
 
 **Password-encrypted tools.** Battle Orders (`#battle-orders`, MoD) ships its entire tool (CSS, HTML, JS) as an AES-encrypted blob in the source. The page is useless without the password, so the sensitive logic never reaches an unauthorised browser in readable form. (Caveat: the plaintext payload source, `bo-payload.js`, is also committed, so this only holds if the repo is private; see `.gitignore`.)
 
@@ -373,7 +382,7 @@ The process is build-standalone, then merge, and design must survive the merge.
 1. Add a `<section class="view" data-view="yourtool">` to `index.html`.
 2. Add a card for it on the home view so people can find it.
 3. Fold its CSS into `styles.css`, renaming classes to a unique prefix and swapping any hardcoded colours for the theme variables.
-4. Add `js/yourtool.js` following the IIFE-plus-`activate` pattern. Use `trpc`, `makeSteps`, `makeStatus`, `escapeHtml`, and `enforceIrishOnly` from `shared.js` rather than reinventing them.
+4. Add `js/yourtool.js` following the IIFE-plus-`activate` pattern. Use `trpc`, `makeSteps`, `makeStatus`, `escapeHtml`, and `checkAlliance` from `shared.js` rather than reinventing them.
 5. Register it in `router.js` (add the name to `VALID` and map it in `tools`), and add its `<script>` tag in `index.html` before `router.js`, with a `?v=` tag like the others (any value: the deploy stamps it from the file's contents).
 
 **3. Preserve the look.** A merged tool should be indistinguishable in style from the existing ones. Same loading panel, same status line, same card and disclosure patterns, same spacing. If it looks like a different site, the merge isn't finished.

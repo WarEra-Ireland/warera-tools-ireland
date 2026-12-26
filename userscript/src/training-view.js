@@ -240,7 +240,7 @@ const TrainingView = (() => {
   function render() {
     if (!el || !visible) return;
     const who = Player.gate();
-    if (who.wait) { el.innerHTML = '<p class="note">Waiting for the game to load your profile. Reload the page if this stays.</p>'; return; }
+    if (who.wait) { el.innerHTML = `<p class="note">${esc(who.wait)}</p>`; return; }
     if (!who.ok) { el.innerHTML = `<p class="note">${esc(who.message)}</p>`; return; }
     // The player the game says is playing may be another than the one kept from an earlier page.
     if (asked !== Player.me().username || (!whole && !busy && !error)) { load(); return; }
@@ -255,8 +255,9 @@ const TrainingView = (() => {
       ${steps}${shown ? card(shown.summary) : ''}`;
   }
 
-  // The view waits for the game to load the player, and follows who they are.
+  // The view waits for the game to load the player and the alliance to answer, and follows who they are.
   GameData.onChange(names => { if (names.includes('user.getMe')) render(); });
+  Player.onGate(render);
 
   return {
     name: 'training', title: 'Employee Training', css: CSS,

@@ -39,7 +39,7 @@
  *  Moving costs 5 concrete, or nothing while company.freeMoves ≥ 1. The
  *  free move is a one-off v0.27 grant, not something that refills.
  *
- *  Access: restricted to Irish citizens (the shared enforceIrishOnly).
+ *  Access: citizens of The Emerald Accord's member countries (the shared checkAlliance).
  *  The bypass=1 URL param lifts the restriction; the analysis itself
  *  works for a player of any country.
  * ═══════════════════════════════════════════════════════════════════ */
@@ -66,7 +66,7 @@ const AdvisorTool = (() => {
   const adv_trpc = (endpoint, input) => trpc(endpoint, input, { retry: true });
 
   // The username's player (the shared lookup), with their country for the
-  // Irish-only gate. Throws when no player has that name.
+  // alliance gate. Throws when no player has that name.
   async function resolveUserId(username) {
     const found = await lookupUsername(username, { onProgress: (done, total, matches) => steps.setStep(1, 'active', {
       sub: `Verifying username among ${matches} match${matches === 1 ? '' : 'es'}`, count: `${done}/${total}` }) });
@@ -243,10 +243,10 @@ const AdvisorTool = (() => {
     const resolved = await resolveUserId(username);
     steps.setStep(1, 'done', { count: `→ ${resolved.username}` });
 
-    // Irish-citizens-only gate. The bypass=1 URL param lifts this
-    // for admin/debugging. Non-Irish users get a hard block here,
-    // before any of the company loading runs.
-    enforceIrishOnly(resolved.country, resolved.username);
+    // The alliance gate. The bypass=1 URL param lifts this for
+    // admin/debugging. Anyone else gets a hard block here, before any of
+    // the company loading runs.
+    await checkAlliance(resolved);
 
     steps.setStep(2, 'active', { sub: 'Fetching company list' });
     const result = await loadPlacements(resolved.userId, resolved.country, (phase, info) => {

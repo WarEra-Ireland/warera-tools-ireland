@@ -60,15 +60,15 @@
   </div>
   <nav class="tabs" id="tabs">
     <a class="tab" data-tab="dashboard" href="#dashboard">📊 Dashboard</a>
-    <a class="tab" data-tab="home" href="#home">🇮🇪 Irish tools</a>
+    <a class="tab" data-tab="home" href="#home">🧰 Tools</a>
     <a class="tab" data-tab="gov" href="#gov">🏛️ Irish Government</a>
     <a class="tab" data-tab="community" href="#community">🌍 Community tools</a>
   </nav>
 </header>
 
 <main>
-  <!-- ─── Home view: Unified Irish Toolkit ──────────────────────── -->
-  <!-- This is the former "staging" shell, now the default Irish-tools
+  <!-- --- Home view: the Tools tab --- -->
+  <!-- This is the former "staging" shell, now the Tools tab's
        landing. The title block is gone so it opens straight on the
        username bar, like a home page. Powered by StagingTool. -->
   <section class="view" data-view="home">
@@ -99,7 +99,7 @@
         <div class="stg-main">
           <div class="stg-empty home" id="stg-empty">
             <div class="community-note">
-              Enter your War Era username above and hit <strong>Load</strong> for personal tools. Irish Military Units and Battle Intel Ireland open without a username.
+              Enter your War Era username above and hit <strong>Load</strong> for personal tools. Military Units, Battle Intel and the Donation Draw open without one: with no name, Military Units and the Donation Draw show Ireland's.
             </div>
             <div class="community-note">
               On Firefox (a computer or an Android phone), Chrome or Brave? <a href="extension/">Install the in-game tools</a>, a browser extension: the Loot Advisor on your inventory page, Employee Training on your company pages, your fighting builds, and marks on your bars and in the Craft, Recruit and Train windows, in the game itself.
@@ -120,17 +120,9 @@
         🏛️ Restricted tools for Irish government ministers.
       </p>
       <div class="community-note">
-        The 🔒 tools are encrypted and require a minister password to open — if you're not a current minister, you won't be able to load them. Others are open to everyone.
+        The 🔒 tools are encrypted and require a minister password to open — if you're not a current minister, you won't be able to load them. The Donation Draw, for any member country of The Emerald Accord, is in the <a href="#home">Tools</a> tab.
       </div>
       <div class="tool-cards">
-        <a class="tool-card" href="#donation-draw">
-          <div class="tool-card-icon">🎟️</div>
-          <div class="tool-card-body">
-            <h3>Ireland Donation Draw</h3>
-            <p>Review donations to Ireland over an exact period, apply a minimum total, and draw fairly from current Irish citizens without repeat winners.</p>
-            <span class="tool-link">Open Ireland Donation Draw →</span>
-          </div>
-        </a>
         <a class="tool-card" href="#battle-orders">
           <div class="tool-card-icon">⚔️</div>
           <div class="tool-card-body">
@@ -143,91 +135,102 @@
     </div>
   </section>
 
-  <!-- ─── Ireland Donation Draw (public government tool) ───────── -->
+  <!-- --- Donation Draw view (the player's country; blank = Ireland) --- -->
   <section class="view" data-view="donation-draw">
     <div class="tool-header">
       <div class="title-block">
-        <h2><span>🎟️</span> Ireland Donation Draw</h2>
-        <p>Aggregate money donated to Ireland, verify current Irish citizenship, and select unique donors with equal odds.</p>
+        <h2 id="dd-title"><span>🎟️</span> Donation Draw for Ireland 🇮🇪</h2>
+        <p id="dd-sub">Aggregate money donated to Ireland, check each donor is still a citizen, and select unique donors with equal odds.</p>
       </div>
       <div class="controls">
-        <button id="idd-refresh" type="button">Refresh</button>
-        <button id="idd-copy" type="button">Copy draw summary</button>
-        <button id="idd-reset" type="button">Reset draw</button>
+        <button id="dd-refresh" type="button">Refresh</button>
+        <button id="dd-copy" type="button">Copy draw summary</button>
+        <button id="dd-reset" type="button">Reset draw</button>
       </div>
     </div>
 
-    <form id="idd-period-form" class="idd-period-panel">
+    <div class="stg-idbar dd-idbar">
+      <div class="stg-idbar-row">
+        <input id="dd-username" type="text" placeholder="Your War Era username (blank for Ireland)" aria-label="Your War Era username, blank for Ireland" autocomplete="off" spellcheck="false" />
+        <button id="dd-go" class="btn-primary" type="button">Load</button>
+      </div>
+      <div class="stg-recent hidden" id="dd-recent"></div>
+    </div>
+
+    <form id="dd-period-form" class="dd-period-panel">
       <label>
         <span>Start</span>
-        <input id="idd-start" type="datetime-local" step="1" required />
+        <input id="dd-start" type="datetime-local" step="1" required />
       </label>
       <label>
         <span>End</span>
-        <input id="idd-end" type="datetime-local" step="1" required />
+        <input id="dd-end" type="datetime-local" step="1" required />
       </label>
-      <label class="idd-minimum-field">
+      <label class="dd-minimum-field">
         <span>Minimum aggregate donation</span>
-        <span class="idd-money-input"><b>₿</b><input id="idd-minimum" type="number" min="1" step="0.01" value="1" required /></span>
+        <span class="dd-money-input"><b>₿</b><input id="dd-minimum" type="number" min="1" step="0.01" value="1" required /></span>
       </label>
       <button class="btn-primary" type="submit">Apply period</button>
-      <div id="idd-timezone" class="idd-timezone"></div>
+      <div id="dd-timezone" class="dd-timezone"></div>
     </form>
 
-    <div id="idd-steps" class="steps hidden">
+    <div id="dd-steps" class="steps hidden">
       <div class="step" data-state="pending" data-step="1">
-        <div class="step-icon"></div><div class="step-body"><div class="step-title">Reading cached donations</div><div class="step-sub"></div></div><div class="step-count"></div>
+        <div class="step-icon"></div><div class="step-body"><div class="step-title">Finding the player's country</div><div class="step-sub"></div></div><div class="step-count"></div>
       </div>
       <div class="step" data-state="pending" data-step="2">
-        <div class="step-icon"></div><div class="step-body"><div class="step-title">Fetching latest donation pages</div><div class="step-sub"></div></div><div class="step-count"></div>
+        <div class="step-icon"></div><div class="step-body"><div class="step-title">Reading cached donations</div><div class="step-sub"></div></div><div class="step-count"></div>
       </div>
       <div class="step" data-state="pending" data-step="3">
-        <div class="step-icon"></div><div class="step-body"><div class="step-title">Resolving donor profiles and citizenship</div><div class="step-sub"></div></div><div class="step-count"></div>
+        <div class="step-icon"></div><div class="step-body"><div class="step-title">Fetching latest donation pages</div><div class="step-sub"></div></div><div class="step-count"></div>
       </div>
       <div class="step" data-state="pending" data-step="4">
-        <div class="step-icon"></div><div class="step-body"><div class="step-title">Aggregating donations and applying eligibility</div><div class="step-sub"></div></div><div class="step-count"></div>
+        <div class="step-icon"></div><div class="step-body"><div class="step-title">Resolving donor profiles and citizenship</div><div class="step-sub"></div></div><div class="step-count"></div>
       </div>
       <div class="step" data-state="pending" data-step="5">
+        <div class="step-icon"></div><div class="step-body"><div class="step-title">Aggregating donations and applying eligibility</div><div class="step-sub"></div></div><div class="step-count"></div>
+      </div>
+      <div class="step" data-state="pending" data-step="6">
         <div class="step-icon"></div><div class="step-body"><div class="step-title">Rendering the draw pool</div><div class="step-sub"></div></div><div class="step-count"></div>
       </div>
     </div>
 
-    <div id="idd-status" class="status hidden" role="status"></div>
-    <div id="idd-warning" class="idd-warning hidden" role="alert"></div>
+    <div id="dd-status" class="status hidden" role="status"></div>
+    <div id="dd-warning" class="dd-warning hidden" role="alert"></div>
 
-    <div id="idd-results" class="idd-results hidden">
-      <div id="idd-summary" class="idd-summary"></div>
+    <div id="dd-results" class="dd-results hidden">
+      <div id="dd-summary" class="dd-summary"></div>
 
-      <section class="idd-draw-panel" aria-labelledby="idd-draw-heading">
+      <section class="dd-draw-panel" aria-labelledby="dd-draw-heading">
         <div>
-          <h3 id="idd-draw-heading">Random draw</h3>
+          <h3 id="dd-draw-heading">Random draw</h3>
           <p>Every eligible donor has one entry, regardless of amount or donation count.</p>
         </div>
-        <button id="idd-roll" class="btn-primary idd-roll" type="button">Roll winner</button>
+        <button id="dd-roll" class="btn-primary dd-roll" type="button">Roll winner</button>
       </section>
 
-      <div id="idd-winner" class="idd-winner hidden" aria-live="polite"></div>
-      <section id="idd-history-panel" class="idd-history-panel hidden">
+      <div id="dd-winner" class="dd-winner hidden" aria-live="polite"></div>
+      <section id="dd-history-panel" class="dd-history-panel hidden">
         <h3>Winner history</h3>
-        <ol id="idd-history"></ol>
+        <ol id="dd-history"></ol>
       </section>
 
-      <div class="idd-table-toolbar">
-        <input id="idd-search" type="text" placeholder="Search username…" autocomplete="off" spellcheck="false" />
-        <label class="idd-toggle"><input id="idd-show-ineligible" type="checkbox" /> Show ineligible donors</label>
+      <div class="dd-table-toolbar">
+        <input id="dd-search" type="text" placeholder="Search username…" autocomplete="off" spellcheck="false" />
+        <label class="dd-toggle"><input id="dd-show-ineligible" type="checkbox" /> Show ineligible donors</label>
       </div>
 
-      <div class="idd-table-wrap">
-        <table class="idd-table">
+      <div class="dd-table-wrap">
+        <table class="dd-table">
           <thead><tr>
-            <th><button type="button" data-idd-sort="username">User <span></span></button></th>
-            <th><button type="button" data-idd-sort="total">Total donated <span></span></button></th>
-            <th><button type="button" data-idd-sort="count">Donation count <span></span></button></th>
-            <th><button type="button" data-idd-sort="firstAt">First donation <span></span></button></th>
-            <th><button type="button" data-idd-sort="latestAt">Latest donation <span></span></button></th>
+            <th><button type="button" data-dd-sort="username">User <span></span></button></th>
+            <th><button type="button" data-dd-sort="total">Total donated <span></span></button></th>
+            <th><button type="button" data-dd-sort="count">Donation count <span></span></button></th>
+            <th><button type="button" data-dd-sort="firstAt">First donation <span></span></button></th>
+            <th><button type="button" data-dd-sort="latestAt">Latest donation <span></span></button></th>
             <th>Eligibility / status</th>
           </tr></thead>
-          <tbody id="idd-table-body"></tbody>
+          <tbody id="dd-table-body"></tbody>
         </table>
       </div>
     </div>
@@ -236,11 +239,12 @@
       <summary>How eligibility and selection work</summary>
       <div class="howto-body">
         <ul>
+          <li>The draw is for your country: type your username to draw from donations to it. Leave the box blank for Ireland's draw. Only citizens of The Emerald Accord's member countries can be looked up.</li>
           <li>The selected period includes its start and excludes its end. The maximum lookback is 31 days.</li>
           <li>Multiple donations from the same user are added together before the minimum is applied.</li>
-          <li>Only currently Irish citizens with resolved profiles can enter. Every eligible user has exactly one entry.</li>
+          <li>Only current citizens of the country with resolved profiles can enter. Every eligible user has exactly one entry.</li>
           <li>Selection uses the browser's cryptographically secure random generator. Winners cannot win again until this draw is reset.</li>
-          <li>Transaction and winner history are stored locally in this browser. The draw summary is an audit aid, not cryptographic proof that no off-screen reset occurred.</li>
+          <li>Transaction and winner history are stored locally in this browser, separately for each country. The draw summary is an audit aid, not cryptographic proof that no off-screen reset occurred.</li>
         </ul>
       </div>
     </details>
@@ -250,7 +254,7 @@
   <section class="view" data-view="community">
     <div class="home">
       <p class="lede">
-        🌍 Tools built by the wider <em>War Era</em> community, not just Irish players.
+        🌍 Tools built by the wider <em>War Era</em> community.
       </p>
       <div class="community-note">
         Heads up: these are third-party tools made by other players. They open in a new tab and aren't built or maintained here. Brilliant work by their authors all the same.
@@ -391,7 +395,7 @@
     </div>
   </section>
 
-  <!-- ─── Irish Military Units view ─────────────────────────────── -->
+  <!-- --- Military Units view (the player's country; none = Ireland) --- -->
   <section class="view" data-view="mu">
     <div class="tool-header">
       <div class="controls">
@@ -415,7 +419,7 @@
       <div class="step" data-state="pending" data-step="1">
         <div class="step-icon"></div>
         <div class="step-body">
-          <div class="step-title">Fetching military units</div>
+          <div class="step-title">Finding the player's country</div>
           <div class="step-sub"></div>
         </div>
         <div class="step-count"></div>
@@ -423,12 +427,20 @@
       <div class="step" data-state="pending" data-step="2">
         <div class="step-icon"></div>
         <div class="step-body">
-          <div class="step-title">Loading member profiles</div>
+          <div class="step-title">Fetching military units</div>
           <div class="step-sub"></div>
         </div>
         <div class="step-count"></div>
       </div>
       <div class="step" data-state="pending" data-step="3">
+        <div class="step-icon"></div>
+        <div class="step-body">
+          <div class="step-title">Loading member profiles</div>
+          <div class="step-sub"></div>
+        </div>
+        <div class="step-count"></div>
+      </div>
+      <div class="step" data-state="pending" data-step="4">
         <div class="step-icon"></div>
         <div class="step-body">
           <div class="step-title">Loading the unit league</div>
@@ -442,13 +454,14 @@
     <details class="howto">
       <summary>How MUs are selected</summary>
       <div class="howto-body">
+        <p>Load your username to see your country's units. Until you do, Ireland's are shown.</p>
         <ul>
-          <li><strong>Owner nationality.</strong> The MU's owner must currently be an Irish citizen, whether or not they have logged in lately. Owners who've migrated away get filtered out, even if they founded the MU. Untick <strong>Show units with an inactive owner</strong> to hide units whose owner hasn't logged in for 3 days or more.</li>
-          <li><strong>Unit nationality.</strong> The MU's own nationality must be Ireland. Where it is based doesn't matter.</li>
-          <li><strong>Member majority.</strong> At least half of the MU's members must be Irish citizens. Members who haven't logged in for a while still count. MUs with a mostly foreign roster are dropped even when the owner is local.</li>
-          <li><strong>Unit type.</strong> Every type is listed. <strong>State Army</strong> units are sponsored by Ireland: +5% damage for Ireland and its allies, −5% against other countries. <strong>Private Mercenary</strong> units get no country bonuses, can take contracts against Ireland, and their damage doesn't count for Ireland. Untick a type under <strong>Types</strong> to hide it. Paramilitary units carry no badge.</li>
+          <li><strong>Owner citizenship.</strong> The MU's owner must currently be a citizen of the country, whether or not they have logged in lately. Owners who've migrated away get filtered out, even if they founded the MU. Untick <strong>Show units with an inactive owner</strong> to hide units whose owner hasn't logged in for 3 days or more.</li>
+          <li><strong>Unit nationality.</strong> The MU's own nationality must be the country's. Where it is based doesn't matter.</li>
+          <li><strong>Member majority.</strong> At least half of the MU's members must be citizens of the country. Members who haven't logged in for a while still count. MUs with a mostly foreign roster are dropped even when the owner is local.</li>
+          <li><strong>Unit type.</strong> Every type is listed. A <strong>State Army</strong> unit is sponsored by a country: +5% damage for that country and its allies, −5% against other countries. The country's own flag on the badge means it sponsors the unit. <strong>Private Mercenary</strong> units get no country bonuses, can take contracts against the country, and their damage doesn't count for it. Untick a type under <strong>Types</strong> to hide it. Paramilitary units carry no badge.</li>
           <li><strong>League</strong> shows the unit's division in this week's unit league and its place in its group of 10. ↑ means it is in the promotion places, ↓ in the relegation places, and — that it isn't in the league this week.</li>
-          <li>In the expanded members list, Irish citizens are marked 🇮🇪 and non-citizens are marked 🌍 and dimmed. 💤 marks a member who hasn't logged in for 3 days or more. The <strong>Irish</strong> stat on each card shows the ratio.</li>
+          <li>In the expanded members list, the country's citizens are marked with its flag and everyone else is marked 🌍 and dimmed. 💤 marks a member who hasn't logged in for 3 days or more. The <strong>Citizens</strong> stat on each card shows the ratio.</li>
         </ul>
       </div>
     </details>
@@ -511,7 +524,7 @@
       <div class="howto-body">
         <ul>
           <li>Since War Era v0.27 there are only two location effects: a <strong>+5% core region bonus</strong> and the <strong>employee tax</strong> of the country that controls the region. Specialisation, deposits and party ethics no longer exist.</li>
-          <li><strong>Core region:</strong> one of the regions your country started with, even while another country holds it. Ireland's are Ulster, Connacht, Leinster and Munster. Northern Ireland started out as a UK region, so it isn't core for Irish players even though Ireland controls it.</li>
+          <li><strong>Core region:</strong> one of the regions your country started with, even while another country holds it. A region your country took from another isn't core for you: Northern Ireland started out as a UK region, so it isn't core for Ireland even though Ireland holds it.</li>
           <li><strong>Employee tax</strong> is charged on your employees' wages and paid to the country that controls the region. A company abroad funds that country, not your own. It costs employees happiness: the tax rate squared, divided by 60 (17% costs 4.82), and each happiness point is worth 1% of their output.</li>
           <li><strong>Employee output from location</strong> is the core bonus minus the happiness the employee tax costs. Both only affect employee output, not automated engines or your own work.</li>
           <li><strong>The percentage a move gains</strong> is the change in your employees' output once all their other bonuses (Management, manager, tool, happiness…) are counted: 2 more points on a +60% total is about +1.25%. For a company with no employees it uses your Management, its manager and its location. Automated engines and your own work don't change.</li>
@@ -1116,11 +1129,13 @@
           <li>The wealth breakdown is public: <code>user.getUserById</code> returns
               <code>stats.wealth = { companies, items, money, equipments, weapons, total }</code> —
               the exact figures on the profile. The current value is read live when you look a player up.</li>
-          <li>All Irish citizens are snapshotted daily by a GitHub Action into a per-player history
-              file. The chart buckets those daily snapshots by day, week or month in your browser; the
+          <li>Every citizen of The Emerald Accord's member countries is snapshotted daily by a GitHub
+              Action into a per-player history file. A player's history starts on the first snapshot
+              that includes them, so a newly joined country's citizens show "no history yet" until
+              the next daily run. The chart buckets those daily snapshots by day, week or month in your browser; the
               live value is plotted as the final point. Periods with no snapshots show as
               <strong>real gaps</strong> in the line.</li>
-          <li>Only <strong>Irish citizens</strong> can be looked up. Append <code>?bypass=1</code> to the
+          <li>Only <strong>citizens of The Emerald Accord's member countries</strong> can be looked up. Append <code>?bypass=1</code> to the
               URL to lift that gate for admin or debugging.</li>
         </ul>
       </div>

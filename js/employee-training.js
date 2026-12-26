@@ -25,7 +25,8 @@
  *  behind Next actions, with their summary for the Dashboard's card, are
  *  EmployeeSummary's: the in-game view of that summary uses both too.
  *
- *  Access: loading employees is for Irish citizens (enforceIrishOnly), like
+ *  Access: loading employees is for citizens of The Emerald Accord's member countries
+ *  (checkAlliance), like
  *  the Top products. bypass=1 lifts it.
  */
 const EmployeeTrainingTool = (() => {
@@ -42,7 +43,6 @@ const EmployeeTrainingTool = (() => {
     keepVerdict, harmText, fireWhy, fireOnly, odds, rankText, keepWhy, overDays, runText, affordable, nextPrice, feedCosts, withTool,
     NEW_HIRE_HAPPINESS, candResponsibility, numOrNull, hourlyWage, RARITIES, tierOf, maxStat, candMissing,
     pendingHand, cardTitle, heldOf, decisive, CAREER_SEED, CAREER_AUTO } = EmployeeSummary;
-  const IRELAND = IRELAND_COUNTRY_ID;
   const PRODUCT_NAME = { cocain: 'Pill', coca: 'Mysterious Plant', cookedFish: 'Cooked Fish', heavyAmmo: 'Heavy Ammo', lightAmmo: 'Light Ammo' };
   const productName = code => PRODUCT_NAME[code] || words(code);
 
@@ -1194,6 +1194,11 @@ const EmployeeTrainingTool = (() => {
   let countries = null;   // [{ _id, name }] by name, once loaded
   const $recruit = document.getElementById('tr-recruit-body');
   const countryName = id => countries?.find(c => c._id === id)?.name || 'Unknown';
+  // An offer held to one country's citizens, named when the country list has loaded.
+  const citizensOnly = id => {
+    const name = countries?.find(c => c._id === id)?.name;
+    return name ? `, for citizens of ${theCountry(name)}` : ", for one country's citizens";
+  };
   function energyText() {
     const curve = energyCurve();
     if (!curve.length) return '';
@@ -2039,7 +2044,7 @@ const EmployeeTrainingTool = (() => {
   function vacancyNote({ advice, offer }) {
     if (offer) {
       const low = offer.lowMin ? `<span class="tr-badge tr-badge-close" title="A manager with fewer points can take it first, and earns you less">Low minimum</span>` : '';
-      return `<small>Offer open: ${rateExact(offer.rate)}, min ${pts(offer.minPoints)}${offer.citizenship === IRELAND ? ', Irish only' : ''}</small><span class="tr-badges">${OFFER_BADGE[offer.status]}${low}</span>`;
+      return `<small>Offer open: ${rateExact(offer.rate)}, min ${pts(offer.minPoints)}${offer.citizenship ? citizensOnly(offer.citizenship) : ''}</small><span class="tr-badges">${OFFER_BADGE[offer.status]}${low}</span>`;
     }
     if (!advice) return '';
     if (advice.rate != null && !advice.worth) return `<span class="tr-badges">${SMALL_BADGE}</span>`;
