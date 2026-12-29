@@ -111,8 +111,9 @@ const EconomyCore = (() => {
    *  Where energy goes: trainings come first while each is worth more than
    *  a self-work, best first, as many as the actions pay for; the rest is
    *  self-worked. `actions` is the energy actions available (a fraction
-   *  counts for self-work), `trainings` [{ value }] the trainings that could
-   *  be done, `selfWork` one self-work's value, in the same unit.
+   *  counts for self-work), `trainings` [{ value, count }] the trainings that
+   *  could be done, `count` of each (1 unless given: a share of a Trainer's
+   *  can be a part of one), `selfWork` one self-work's value, in the same unit.
    *  { trainings: how many are done, trainingValue, works: actions left for
    *  self-work, last: the last training the actions reach when trainings
    *  outnumber them (else null), marginal: what one action is worth, that
@@ -120,12 +121,18 @@ const EconomyCore = (() => {
    */
   function spendEnergy({ actions, trainings = [], selfWork: perWork = 0 }) {
     const floor = Math.max(0, perWork);
-    const sorted = [...trainings].sort((a, b) => b.value - a.value);
-    const limit = Math.floor(actions);
-    const last = limit > 0 && sorted.length > limit ? sorted[limit - 1] : null;
-    const done = sorted.slice(0, Math.max(0, limit)).filter(t => t.value > floor);
-    return { trainings: done.length, trainingValue: done.reduce((sum, t) => sum + t.value, 0),
-             works: actions - done.length, last, marginal: Math.max(floor, last?.value ?? floor) };
+    const limit = Math.max(0, Math.floor(actions));
+    let offered = 0, reached = null, done = 0, trainingValue = 0;
+    for (const t of [...trainings].sort((a, b) => b.value - a.value)) {
+      const { value, count = 1 } = t, paid = Math.min(count, limit - offered);
+      offered += count;
+      // Thirds don't add up to the digit.
+      if (!(paid > 1e-9)) continue;
+      reached = t;
+      if (value > floor) { done += paid; trainingValue += paid * value; }
+    }
+    const last = offered > limit + 1e-9 ? reached : null;
+    return { trainings: done, trainingValue, works: actions - done, last, marginal: Math.max(floor, last?.value ?? floor) };
   }
 
   const median = (xs) => {

@@ -360,9 +360,12 @@ const EconomySnapshot = (() => {
     }
     return out;
   }
-  // Each training someone can do in a day, in money: an outlook, whose it is and where.
+  // Each training someone can do in a day, in money: an outlook, whose it is
+  // and where. The last can be a part of one (`count`), their share of what a
+  // Trainer gives the company.
   const trainingsOf = ({ id, value, trainings }, company, ppValue) =>
-    Array.from({ length: Math.ceil(trainings) }, () => ({ value: value * ppValue, company, employee: id }));
+    Array.from({ length: Math.ceil(trainings - 1e-9) }, (_, i) => ({ value: value * ppValue, company, employee: id,
+      ...(trainings - i < 1 - 1e-9 ? { count: trainings - i } : {}) }));
 
   // --- Building and loading ---
 

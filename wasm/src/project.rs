@@ -164,8 +164,11 @@ pub struct EmployeeRecord {
     pub tenure: f64,
     pub female: bool,
     pub nationality: u32,
-    /// The game's reported Luck and trainings a day, when it reports them.
+    /// The game's reported Luck, when it reports it.
     pub observed_luck: Option<f64>,
+    /// A day's trainings as the page counts them for the roster it read:
+    /// for the rules alone, since the projection shares a Trainer's out
+    /// itself (`TrainingShares`).
     pub observed_trainings_per_day: Option<f64>,
     pub traits: Vec<TraitRecord>,
     pub flags: u32,
@@ -175,9 +178,6 @@ pub struct EmployeeRecord {
     /// The Luck their own traits gave them when the game reported it
     /// (`reported_own_trait_luck`).
     pub reported_own_luck: f64,
-    /// Whether they were a Trainer when the game reported the coworkers'
-    /// trainings a day.
-    pub reported_trainer: bool,
     /// Happiness events: delta, hours left.
     pub happiness_events: Vec<ProductionEvent>,
     /// Production events: delta %, hours left.
@@ -848,7 +848,7 @@ pub struct Row {
     pub luck: f64,
     pub luck_sum: f64,
     /// Whether the roster is the one the game reported (its reported Luck
-    /// and trainings stand where given).
+    /// stands where given).
     pub intact: bool,
     pub learning_luck: f64,
     pub toolboxes: f64,
@@ -1156,13 +1156,10 @@ impl Workspace {
             let flags = e.flags;
             // The order of the sums: own effects, the first coworker Comic,
             // then coworkers in roster order.
-            let (mut comic, mut coworker_luck, mut trainers) = (None, 0.0, 0.0);
+            let (mut comic, mut coworker_luck) = (None, 0.0);
             // What the coworkers' Lucky Charm and Jinx give now against what
             // they gave when the game reported Luck.
             let mut team_luck_since = 0.0;
-            // Trainers gained (or lost) since the game reported the
-            // trainings a day: the game applies a Trainer at once.
-            let mut trainers_since = 0.0;
             for o in 0..n {
                 let x = view.employee(self.roster[o]);
                 if x.id == e.id {
@@ -1173,24 +1170,13 @@ impl Workspace {
                 }
                 coworker_luck += x.team_luck();
                 team_luck_since += x.team_luck() - x.reported_team_luck;
-                let trainer = x.flags & TRAINER != 0;
-                if trainer {
-                    trainers += 1.0;
-                }
-                if trainer != x.reported_trainer {
-                    trainers_since += if trainer { 1.0 } else { -1.0 };
-                }
             }
             let production = self.productions[r];
-            // The game's coworker Luck and training allowance lag roster and trait
-            // changes, by a rule snapshots do not reveal. Its reported values stand
-            // while the roster is the reported one (Luck from `training_luck` when
-            // that alone is given); changed rosters use the model.
-            let (observed_luck, observed_trainings) = if intact {
-                (e.observed_luck.or(e.training_luck), e.observed_trainings_per_day)
-            } else {
-                (None, None)
-            };
+            // The game's coworker Luck lags roster and trait changes, by a rule
+            // snapshots do not reveal. Its reported value stands while the roster
+            // is the reported one (from `training_luck` when that alone is given);
+            // changed rosters use the model.
+            let observed_luck = if intact { e.observed_luck.or(e.training_luck) } else { None };
             // A card's own Luck gain moves the reported total with it. Training
             // leaves that gain out (the page values it with its own forecast),
             // so training Luck never depends on the employee's own Luck. The
@@ -1216,9 +1202,8 @@ impl Workspace {
                 toolbox_rate(luck) * if flags & SCAVENGER != 0 { 2.0 } else { 1.0 }
             };
             let mut loot = toolboxes * toolbox_value;
-            let trainings_per_day = observed_trainings.map_or(1.0 + 2.0 * trainers, |observed| {
-                (observed + 2.0 * trainers_since).max(1.0)
-            });
+            // One a day; `share_trainings` adds the Trainers' below.
+            let trainings_per_day = 1.0;
             let mut training_rate = quota.min(trainings_per_day);
             let responsibility = (e.responsibility + fx.responsibility).max(1.0);
             // Responsibility adds 3 happiness a point; Loyal halves every loss.
@@ -1324,7 +1309,112 @@ impl Workspace {
                 wage,
             });
         }
+        self.share_trainings(view, false);
     }
+
+    /// Adds the Trainers' trainings to the rows, shared among those with
+    /// trainings left: at the start, or (`underway`) after `progress`. The
+    /// days until one of them has none left and the shares change, if that
+    /// matters to anyone.
+    fn share_trainings(&mut self, view: &View, underway: bool) -> Option<f64> {
+        let trains = |row: &Row| view.employee(row.member).flags & TRAINER != 0;
+        if !self.rows.iter().any(trains) {
+            return None;
+        }
+        let progress = &self.progress;
+        let left = |row: &Row| {
+            let made = if underway { progress[row.member] } else { 0.0 };
+            view.employee(row.member).potential_left.unwrap_or(0.0) - made
+        };
+        let shares = TrainingShares::of(self.rows.iter().map(|row| (trains(row), left(row) > EPS)));
+        let quota = view.call.training_quota;
+        let mut change = f64::INFINITY;
+        for row in &mut self.rows {
+            let left = left(row);
+            row.trainings_per_day = shares.a_day(trains(row), left > EPS);
+            if view.call.company.disabled {
+                continue;
+            }
+            row.training_rate = quota.min(row.trainings_per_day);
+            if left > EPS && row.training_rate > 0.0 {
+                change = change.min(left / row.training_rate);
+            }
+        }
+        Some(change).filter(|days| shares.learners > 1.0 && days.is_finite())
+    }
+}
+
+// --- A Trainer's trainings ---
+
+/// A roster's Trainers and learners. Each Trainer gives the company two
+/// trainings a day beyond everyone's one, shared between the coworkers: an
+/// even share to each who has trainings left, so whoever finishes leaves
+/// more to the others. None to the Trainer.
+#[derive(Default)]
+struct TrainingShares {
+    /// The Trainers with trainings left themselves, and the others.
+    learning_trainers: f64,
+    other_trainers: f64,
+    /// Everyone with trainings left.
+    learners: f64,
+}
+impl TrainingShares {
+    /// Of `(is a Trainer, has trainings left)` for everyone on the roster.
+    fn of(roster: impl Iterator<Item = (bool, bool)>) -> TrainingShares {
+        let mut shares = TrainingShares::default();
+        for (trainer, learning) in roster {
+            shares.learners += f64::from(learning);
+            shares.learning_trainers += f64::from(trainer && learning);
+            shares.other_trainers += f64::from(trainer && !learning);
+        }
+        shares
+    }
+    /// The trainings a day of one of them. With none left, those they would
+    /// have if they got some.
+    fn a_day(&self, trainer: bool, learning: bool) -> f64 {
+        let sharing = self.learners + f64::from(!learning);
+        let learning_trainers = self.learning_trainers - f64::from(trainer && learning);
+        let other_trainers = self.other_trainers - f64::from(trainer && !learning);
+        // A Trainer who learns is one of `sharing`, and takes none of their own.
+        let theirs =
+            if learning_trainers > 0.0 { 2.0 * learning_trainers / (sharing - 1.0) } else { 0.0 };
+        1.0 + theirs + 2.0 * other_trainers / sharing
+    }
+}
+
+/// The trainings each of `roster` has made by day `day`, everyone taking
+/// what the Trainers' shares and `quota` allow until they have none left or
+/// retire.
+pub fn trainings_made(roster: &[&EmployeeRecord], quota: f64, day: f64) -> Vec<f64> {
+    let mut made = vec![0.0; roster.len()];
+    let mut from = 0.0;
+    while from < day {
+        let works = |i: usize| working_days(roster[i]) > from;
+        let trains = |i: usize| roster[i].flags & TRAINER != 0;
+        let left: Vec<f64> = roster
+            .iter()
+            .zip(&made)
+            .map(|(e, made)| e.potential_left.unwrap_or(0.0) - made)
+            .collect();
+        let working = (0..roster.len()).filter(|&i| works(i));
+        let shares = TrainingShares::of(working.clone().map(|i| (trains(i), left[i] > EPS)));
+        let mut to = day;
+        let mut rates = vec![0.0; roster.len()];
+        for i in working {
+            to = to.min(working_days(roster[i]));
+            if left[i] > EPS {
+                rates[i] = quota.min(shares.a_day(trains(i), true));
+                if rates[i] > 0.0 {
+                    to = to.min(from + left[i] / rates[i]);
+                }
+            }
+        }
+        for (i, rate) in rates.into_iter().enumerate() {
+            made[i] += left[i].max(0.0).min(rate * (to - from));
+        }
+        from = to;
+    }
+    made
 }
 
 // --- The horizon ---
@@ -1458,20 +1548,25 @@ impl Workspace {
             let (hour_from, hour_to) = (self.boundaries[b], self.boundaries[b + 1]);
             self.instant(view, hour_from);
             let row_count = self.rows.len();
-            if quota > 0.0 {
+            let (mut from, until) = (hour_from / 24.0, hour_to / 24.0);
+            while quota > 0.0 && from < until {
+                // Whoever has no trainings left leaves a Trainer's to the others.
+                let change = self.share_trainings(view, true);
+                let to = change.map_or(until, |days| until.min(from + days));
                 for r in 0..row_count {
                     let row = self.rows[r];
                     let slot = row.member;
                     let e = view.employee(slot);
                     let days_left = working_days(e);
-                    let (Some(potential_left), Some(values)) =
-                        (e.potential_left.filter(|&left| left > 0.0), &e.training_values)
-                    else {
+                    let Some(potential_left) = e.potential_left.filter(|&left| left > 0.0) else {
                         continue;
                     };
-                    let (from, to) = (hour_from / 24.0, hour_to / 24.0);
                     let before = self.progress[slot];
                     let after = potential_left.min(before + row.training_rate * (to - from));
+                    let Some(values) = &e.training_values else {
+                        self.progress[slot] = after;
+                        continue;
+                    };
                     if row.training_rate == quota.min(1.0)
                         && Some(row.learning_luck) == e.training_luck.map(shown_luck)
                         && (before - potential_left.min(from * row.training_rate)).abs() < 1e-9
@@ -1515,6 +1610,7 @@ impl Workspace {
                     }
                     self.progress[slot] = after;
                 }
+                from = to;
             }
             let mut h = hour_from;
             let start = (h / 24.0).floor();
@@ -1923,65 +2019,83 @@ mod tests {
         assert_eq!(whole.recruiter_value(1, 0.0, f64::INFINITY, 8.0), 0.0);
     }
 
-    // The game applies a Trainer at once. While the roster is the one the
-    // game reported, a coworker keeps the trainings a day it reported, plus
-    // two for each Trainer gained beside them since (a card's) and less two
-    // for each lost.
+    /// Someone at company 7 with `left` trainings left.
+    fn trainee(id: u32, trainer: bool, left: f64, retire: f64) -> EmployeeRecord {
+        let mut e = EmployeeRecord {
+            id,
+            company: 7,
+            retire_in_days: Some(retire),
+            production: 10.0,
+            responsibility: 2.0,
+            luck: 2.0,
+            age: 30.0,
+            potential_left: Some(left),
+            traits: if trainer {
+                vec![TraitRecord::new(Some(Trait::Trainer), 0)]
+            } else {
+                Vec::new()
+            },
+            ..EmployeeRecord::default()
+        };
+        e.update_flags();
+        e
+    }
+
+    // A Trainer's two extra trainings a day are the company's: an even
+    // share to each coworker with trainings left, none to the Trainer.
     #[test]
-    fn a_gained_trainer_counts_on_the_reported_roster() {
+    fn a_trainers_two_are_shared_by_those_who_train() {
         let company = CompanyRecord { id: 7, ..CompanyRecord::default() };
-        let person = |id: u32, trainer: bool, reported: bool, observed: f64| {
-            let mut e = EmployeeRecord {
-                id,
-                company: 7,
-                retire_in_days: Some(20.0),
-                production: 10.0,
-                responsibility: 2.0,
-                luck: 2.0,
-                age: 30.0,
-                potential_left: Some(5.0),
-                observed_trainings_per_day: Some(observed),
-                traits: if trainer {
-                    vec![TraitRecord::new(Some(Trait::Trainer), 0)]
-                } else {
-                    Vec::new()
-                },
-                reported_trainer: reported,
-                ..EmployeeRecord::default()
-            };
-            e.update_flags();
-            e
+        // `(is a Trainer, trainings left)` for each; the trainings a day.
+        let a_day = |roster: &[(bool, f64)]| -> Vec<f64> {
+            let people: Vec<EmployeeRecord> = roster
+                .iter()
+                .enumerate()
+                .map(|(i, &(trainer, left))| trainee(i as u32 + 1, trainer, left, 20.0))
+                .collect();
+            let held: Vec<HeldMember> = people.iter().map(alone).collect();
+            let mut projector =
+                DirectProjector::new(company.clone(), 0.0, 0.0, people.len() as f64);
+            let row = |e: &EmployeeRecord| projector.row(&held, e.id).unwrap().trainings_per_day;
+            people.iter().map(row).collect()
         };
-        let rate = |members: &[EmployeeRecord], size: f64| {
-            let held: Vec<HeldMember> = members.iter().map(alone).collect();
-            let mut projector = DirectProjector::new(company.clone(), 0.0, 0.0, size);
-            projector.row(&held, 2).map(|row| row.trainings_per_day)
+        assert_eq!(a_day(&[(false, 5.0), (false, 5.0)]), [1.0, 1.0]);
+        assert_eq!(a_day(&[(true, 0.0), (false, 5.0)]), [1.0, 3.0]);
+        assert_eq!(a_day(&[(true, 0.0), (false, 5.0), (false, 2.0)]), [1.0, 2.0, 2.0]);
+        // A Trainer who trains takes no share of their own.
+        assert_eq!(a_day(&[(true, 5.0), (false, 5.0), (false, 2.0)]), [1.0, 2.0, 2.0]);
+        // Two of them: each has the other's, shared with the learner.
+        assert_eq!(a_day(&[(true, 5.0), (true, 5.0), (false, 2.0)]), [2.0, 2.0, 3.0]);
+        // Someone with none left takes no share. Theirs is what they would
+        // get with some.
+        assert_eq!(a_day(&[(true, 0.0), (false, 5.0), (false, 0.0)]), [1.0, 3.0, 2.0]);
+    }
+
+    // Whoever has no trainings left leaves the Trainer's two to the others,
+    // and nobody has them once the Trainer retires.
+    #[test]
+    fn who_finishes_first_leaves_more_to_the_others() {
+        let near = |a: Vec<f64>, b: [f64; 3]| {
+            a.iter().zip(b).for_each(|(a, b)| assert!((a - b).abs() < 1e-9, "{a} against {b}"));
         };
-        // As reported: no Trainer, one a day.
-        assert_eq!(
-            rate(&[person(1, false, false, 1.0), person(2, false, false, 1.0)], 2.0),
-            Some(1.0)
-        );
-        // Their coworker gains Trainer from a card: three a day at once.
-        assert_eq!(
-            rate(&[person(1, true, false, 1.0), person(2, false, false, 1.0)], 2.0),
-            Some(3.0)
-        );
-        // A Trainer the game already counted adds nothing more.
-        assert_eq!(
-            rate(&[person(1, true, true, 1.0), person(2, false, false, 3.0)], 2.0),
-            Some(3.0)
-        );
-        // The reported figure stands for what the model can't see.
-        assert_eq!(
-            rate(&[person(1, true, false, 2.0), person(2, false, false, 2.0)], 2.0),
-            Some(4.0)
-        );
-        // A changed roster takes the model's: one, and two a Trainer.
-        assert_eq!(
-            rate(&[person(1, true, false, 2.0), person(2, false, false, 2.0)], 3.0),
-            Some(3.0)
-        );
+        let people = |retire: f64| {
+            [
+                trainee(1, true, 0.0, retire),
+                trainee(2, false, 2.0, 20.0),
+                trainee(3, false, 8.0, 20.0),
+            ]
+        };
+        let made = |people: &[EmployeeRecord; 3], quota: f64, day: f64| {
+            trainings_made(&people.iter().collect::<Vec<_>>(), quota, day)
+        };
+        // Two a day each until the first is done on day 1, then three.
+        near(made(&people(20.0), 9.0, 1.0), [0.0, 2.0, 2.0]);
+        near(made(&people(20.0), 9.0, 2.0), [0.0, 2.0, 5.0]);
+        near(made(&people(20.0), 9.0, 9.0), [0.0, 2.0, 8.0]);
+        // The Trainer gone on day 1.5: one a day from then on.
+        near(made(&people(1.5), 9.0, 2.5), [0.0, 2.0, 4.5]);
+        // With energy for one each, nothing extra.
+        near(made(&people(20.0), 1.0, 3.0), [0.0, 2.0, 3.0]);
     }
 
     // Talks to Machines and Loner work only alone. A holder the call puts

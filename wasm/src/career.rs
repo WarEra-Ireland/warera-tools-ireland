@@ -818,6 +818,8 @@ pub struct Model {
     energy: Energy,
     /// The company's management, for the rarity odds.
     management: f64,
+    /// The trainings a day the team's energy pays for, for each learner.
+    training_quota: f64,
     /// The roster is a planned one: no Luck the game reported holds for it.
     planned: bool,
     projector: DirectProjector,
@@ -946,6 +948,7 @@ impl Model {
             horizon,
             energy,
             management,
+            training_quota: snapshot.training_quota,
             planned,
             projector: DirectProjector::new(company, management, toolbox_value, roster_size),
             gender: gender.filter(|g| !g.is_empty()),
@@ -998,11 +1001,17 @@ impl Model {
         if let Some(cached) = self.peers_at.get(&key) {
             return cached;
         }
+        let trained = self.peers_trained(elapsed);
         let peers: Vec<ShiftedPeer> = self
             .peers
             .iter()
-            .map(|peer| {
+            .enumerate()
+            .map(|(i, peer)| {
                 let mut record = peer.record.clone();
+                if let Some(made) = trained.get(i) {
+                    record.potential_left =
+                        record.potential_left.map(|left| (left - made).max(0.0));
+                }
                 let specialization = shift_record(
                     &mut record,
                     peer.specialization,
@@ -1060,6 +1069,19 @@ impl Model {
             Rc::new(PeersAt { peers, line: self.line.clone(), situation, alone: Cell::new(None) });
         self.peers_at.insert(key, shifted.clone());
         shifted
+    }
+
+    /// The trainings each coworker has made by day `elapsed`, which say how
+    /// many share a Trainer's with the subject: as if the subject trained at
+    /// every opportunity, since a career's own choices differ by little.
+    /// None beside no Trainer, where nobody's count.
+    fn peers_trained(&self, elapsed: f64) -> Vec<f64> {
+        if !self.peers.iter().any(|x| has_trait(&x.record, Trait::Trainer)) {
+            return Vec::new();
+        }
+        let roster: Vec<&EmployeeRecord> =
+            self.peers.iter().map(|x| &x.record).chain([&self.subject.record]).collect();
+        project::trainings_made(&roster, self.training_quota, elapsed)
     }
 
     /// The coworkers' records at `peers_at` with what the state's Study
@@ -1380,8 +1402,8 @@ impl Model {
         let planned = self.planned;
         self.training_row(state).filter(|row| reported || planned || !row.intact)
     }
-    /// Trainings a day: Trainer coworkers add some; the game's reported
-    /// allowance stands while the roster is the reported one.
+    /// Trainings a day: a Trainer coworker's are shared with the others who
+    /// have trainings left.
     fn training_rate(&mut self, state: &State) -> f64 {
         self.training_row(state).map_or(1.0, |row| row.trainings_per_day)
     }

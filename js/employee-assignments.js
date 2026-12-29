@@ -158,6 +158,19 @@ const EmployeeAssignments = (() => {
       }) };
   }
   const activeOf = entry => entry.employees.filter(e => !e.leftAt);
+  /* How many trainings a whole day gives an employee of `entry`: one, and
+   * an even share of the two extra ones each Trainer beside them gives the
+   * company. They are shared by the coworkers with trainings left, so a
+   * share can be a part of one. The model's projection counts them alike.
+   * The game's own trainingsPerDay is today's only: once a coworker has used
+   * the extra ones it says 1 for the others until 00:00 UTC, and it still
+   * says 3 for someone who used them and then moved away. */
+  const learns = e => (e.potentialMax || 0) > (e.potential || 0);
+  const trainingsADay = (emp, entry) => {
+    const others = activeOf(entry).filter(e => e._id !== emp._id && !(EC.workingDays(e) <= 0));
+    return others.filter(e => e.traits?.some(t => t.code === 'trainer'))
+      .reduce((n, trainer) => n + 2 / (1 + others.filter(e => e !== trainer && learns(e)).length), 1);
+  };
   /* How many companies the owner has on, and the most they can run: as many
    * as their Companies skill allows of those they own. Null when the skill
    * didn't load. */
@@ -494,7 +507,7 @@ const EmployeeAssignments = (() => {
         productionEvents: (e.productionBonus?.contributions || []).filter(x => x.source === 'event')
           .map(x => ({ delta: x.percent, hours: hoursUntil(x.until, now) })),
         happiness: external.map(h => ({ delta: h.delta, hours: hoursUntil(h.until, now) })),
-        observed: { luck: luckSum(e.breakdown?.luck), trainingsPerDay: e.trainingsPerDay, production: e.breakdown?.production?.total, responsibility: e.breakdown?.responsibility?.total,
+        observed: { luck: luckSum(e.breakdown?.luck), trainingsPerDay: trainingsADay(e, entry), production: e.breakdown?.production?.total, responsibility: e.breakdown?.responsibility?.total,
           happiness: e.happinessBreakdown?.value, bonus: e.productionBonus?.total, output: e.estimate?.production }, equipped,
         // For the keep step and recruiting: happiness lost over the working
         // life, the lasting losses a newcomer would share, a hand
@@ -2099,6 +2112,6 @@ const EmployeeAssignments = (() => {
     return { reset, request, reprioritize, cancel, get generation() { return generation; },
       dispose() { generation++; stopAll(); batches.clear(); } };
   }
-  return { mount, busyBar, timedBar, plannerWorker, judgeScripts, plannerWorkers: cardWorkers, searchLonger, sanitize, savedSettings, loadedSettings, correctionsLeft, isWhole, snapshotOf, snapshotSteps, inSteps, nextTask, turnedOn, runRange, picksRunning, teamAfter, selfWorkIn, selfWorkPrice, savedSpecializations, dailyTrainings, careerDays, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planCards, planView, planBrief, toolTiers, toolItems, toolNames, toolLabel };
+  return { mount, busyBar, timedBar, plannerWorker, judgeScripts, plannerWorkers: cardWorkers, searchLonger, sanitize, savedSettings, loadedSettings, correctionsLeft, isWhole, snapshotOf, snapshotSteps, inSteps, nextTask, turnedOn, runRange, picksRunning, teamAfter, selfWorkIn, selfWorkPrice, savedSpecializations, dailyTrainings, trainingsADay, careerDays, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planCards, planView, planBrief, toolTiers, toolItems, toolNames, toolLabel };
 })();
 if (typeof module !== 'undefined') module.exports = EmployeeAssignments;

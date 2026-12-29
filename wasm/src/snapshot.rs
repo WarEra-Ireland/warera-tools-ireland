@@ -699,7 +699,6 @@ impl From<EmployeeInput> for Employee {
             flags: 0,
             reported_team_luck: 0.0,
             reported_own_luck: 0.0,
-            reported_trainer: false,
             happiness_events: events(e.happiness_events),
             production_events: events(e.production_events),
             away_hours,
@@ -709,7 +708,6 @@ impl From<EmployeeInput> for Employee {
         record.update_flags();
         record.reported_team_luck = record.team_luck();
         record.reported_own_luck = record.reported_own_trait_luck();
-        record.reported_trainer = record.flags & project::flag::TRAINER != 0;
         let equipped = e.equipped.as_ref().map_or(0, |x| intern_optional(x.id.as_deref()));
         let check = EmployeeCheck {
             equipped: if truthy_string(equipped) { equipped } else { 0 },

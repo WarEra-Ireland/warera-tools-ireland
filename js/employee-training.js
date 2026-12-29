@@ -783,7 +783,7 @@ const EmployeeTrainingTool = (() => {
       extraProduction: total - hired - traitProduction,
       luck: emp.breakdown?.luck?.total ?? emp.base?.luck ?? 0,
       happiness: emp.happinessBreakdown?.value ?? null,
-      trainingsPerDay: emp.trainingsPerDay || 1,
+      trainingsPerDay: EmployeeAssignments.trainingsADay(emp, entry),
       product: productFor(entry.company.itemCode) ? entry.company.itemCode : 'average',
     };
   }

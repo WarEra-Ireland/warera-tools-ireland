@@ -1493,7 +1493,8 @@ const EmployeeSummary = (() => {
     // What 10 energy earns elsewhere on each day from today, for the
     // trainings Second Wind adds (EmployeeCore context energyValue). Each day
     // a day's energy (dailyActions) funds the best trainings left: every
-    // employee trains up to trainingsPerDay times until their potential runs
+    // employee trains up to trainingsPerDay times (a part of one with a share
+    // of what a Trainer gives the company) until their potential runs
     // out, each training worth their next one today, less the working life
     // gone by then. That value leaves Second Wind out (depth 0), which would
     // price itself. With more trainings than energy, the price is the last one
@@ -1510,7 +1511,7 @@ const EmployeeSummary = (() => {
       if (!known.has(emp)) {
         // The context here leaves energy out: it is what it would read.
         const { employee: e, context: ctx } = session.model(emp._id, { energyValue: [], coworkers: false });
-        const subject = EC.subject({ ...e, potentialMax: emp.potentialMax }, ctx), rate = emp.trainingsPerDay || 1, left = emp.potentialMax - (emp.potential || 0);
+        const subject = EC.subject({ ...e, potentialMax: emp.potentialMax }, ctx), rate = e.trainingsPerDay || 1, left = emp.potentialMax - (emp.potential || 0);
         try {
           const next = EC.trainingOutlook(subject, {}, { depth: 0 });
           known.set(emp, { on: Array.from({ length: Math.ceil(left / rate) }, (_, d) => EC.outlookOn(subject, next, d)), rate, left, name: emp.name });
@@ -1532,14 +1533,13 @@ const EmployeeSummary = (() => {
       const curve = [];
       let today = null, spend = null;
       for (let d = 0; ; d++) {
-        const units = learners.flatMap(l => Array(Math.max(0, Math.min(l.rate, l.left - l.rate * d)))
-          .fill({ value: l.on[d], name: l.name }));
+        const units = learners.map(l => ({ value: l.on[d], count: Math.min(l.rate, l.left - l.rate * d), name: l.name })).filter(u => u.count > 1e-9);
         const { last, marginal } = Economy.spendEnergy({ actions: budget, trainings: units, selfWork: floor });
         if (d === 0) {
           today = last && last.value > floor
             ? { value: last.value, from: `training ${last.name}, the last training a day's energy pays for` }
             : { value: floor, from: self?.from || 'self-work' };
-          spend = { values: units.map(u => u.value), budget, floor };
+          spend = { units, budget, floor };
         }
         curve.push(marginal);
         if (!units.length) break;
@@ -1599,10 +1599,16 @@ const EmployeeSummary = (() => {
     function rerollPrices(done) {
       const today = energyValue().value;
       if (!energyCurve().length) return [today];
-      const { values, budget, floor } = energyMemo.spend;
+      const { units, budget, floor } = energyMemo.spend;
       if (!Number.isFinite(budget)) return [today];
       const actions = Math.max(0, Math.floor(budget));
-      const paid = [...values].sort((a, b) => b - a).slice(0, actions).filter(v => v > floor).reverse();
+      // An action over parts of two trainings goes by the one at its middle.
+      const paid = [];
+      let reached = 0;
+      for (const { value, count } of [...units].sort((a, b) => b.value - a.value)) {
+        reached += count;
+        while (value > floor && paid.length < actions && paid.length + 0.5 <= reached + 1e-9) paid.unshift(value);
+      }
       const prices = [...Array(actions - paid.length).fill(floor), ...paid];
       return prices.length ? { today: prices.slice(done), day: prices } : [today];
     }

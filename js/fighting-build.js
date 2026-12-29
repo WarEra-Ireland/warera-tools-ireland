@@ -2032,7 +2032,9 @@ const FightingBuildTool = (() => {
       <div class="fb-tile ${cls}"><div class="fb-tile-label">${label}</div>
         <div class="fb-tile-value">${value}</div><div class="fb-tile-sub">${sub}</div></div>`;
     const cost = result.fightingCost;
-    const co = result.companies, work = co.selfWork, job = co.managerJob, trained = co.trainings;
+    const co = result.companies, work = co.selfWork, job = co.managerJob;
+    // A share of a Trainer's trainings can leave a part of one.
+    const trained = { ...co.trainings, count: Math.round(co.trainings.count * 10) / 10 };
     const kept = co.kept.flatMap(c => c.staff.filter(e => e.kept)).length;
     const managers = co.kept.filter(c => c.manager?.kept && !c.manager.inactive).length;
     // Those that didn't load are in none of the figures.
@@ -2041,7 +2043,7 @@ const FightingBuildTool = (() => {
       : !co.dropped.length ? `your ${owned}` : co.plan ? `${co.kept.length} of your ${owned}` : `your best ${count} of ${owned}`;
     const detail = {
       production: co.engineIncome == null || work.income == null ? 'A product is unpriced or a company did not load.'
-        : `Engines in ${places} companies ${coins(co.engineIncome)}${trained.count ? ` + ${fmt(trained.count, 0)} training${
+        : `Engines in ${places} companies ${coins(co.engineIncome)}${trained.count ? ` + ${fmt(trained.count, Number.isInteger(trained.count) ? 0 : 1)} training${
             trained.count === 1 ? '' : 's'} ${coins(trained.income)}` : ''}${!trained.unread ? '' : co.plan ? " (some couldn't be valued and aren't counted)" : " (your trainings couldn't be valued, so none are counted)"} + self-work ${coins(work.income)}: ${fmt(work.worksPerDay, 1)}
            works a day, ${fmtNum(Math.round(work.outputPP))} PP of ${escapeHtml(itemName(work.item))} at ${coins(work.margin, 3)} per PP`,
       employees: co.employeesIncome == null ? 'A product is unpriced or a company did not load.'
