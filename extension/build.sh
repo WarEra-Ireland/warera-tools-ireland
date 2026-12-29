@@ -40,12 +40,14 @@
 #     fetch, so page.js reads them for it: GameData, PageProbes and
 #     extension/src/page-main.js, inside one function. Chrome's @host also
 #     has extension/src/page-link.js, content.js's side of that talk.
+#   - site-link.js, run on the tools' own website: it gives the site a
+#     player's tools and plan, which it can't see, when the site asks.
 #   - frame.html and frame.js, the frame; options.html and options.js, the
 #     extension's own page, which asks for what the browser holds back;
 #     background.js, which tells the content script what the browser allows
 #     (only it may ask, of the scripts on the game's page): an event page in
 #     Firefox, and in Chrome a service worker (service-worker.js loads it);
-#     sites.js, where the game and the tools' server are, from the manifest,
+#     sites.js, where the game, the tools' server and the website are, from the manifest,
 #     for all three; release.js, written here: the browser, and where the
 #     site says its newest version, which only Chrome's frame asks (Firefox
 #     updates the extension itself).
@@ -170,8 +172,8 @@ for target in "${targets[@]}"; do
     printf '// its newest version (null where the browser updates the extension itself).\n'
     printf "const RELEASE = { browser: '%s', latest: %s, page: '%s' };\n" "${browser,,}" "$latest" "$page"
   } > "$out/release.js"
-  cp -- extension/src/{sites.js,background.js,frame.html,frame.js,options.html,options.js,icon.svg,icon-16.png,icon-32.png,icon-48.png,icon-128.png} "$out/"
-  for f in "$out"/{sites,background,frame,options,release}.js; do node --check "$f"; done
+  cp -- extension/src/{site-link.js,sites.js,background.js,frame.html,frame.js,options.html,options.js,icon.svg,icon-16.png,icon-32.png,icon-48.png,icon-128.png} "$out/"
+  for f in "$out"/{site-link,sites,background,frame,options,release}.js; do node --check "$f"; done
 
   mkdir -p "$out/gear"
   cp images/{helmet,chest,gloves,pants,boots,knife,gun,rifle,sniper,tank,jet}.png "$out/gear/"
@@ -180,6 +182,7 @@ for target in "${targets[@]}"; do
   node - "$out/manifest.json" "$target" "$version" "$worker" "$chrome_key" <<'JS'
 const fs = require('node:fs'), [file, target, version, worker, key] = process.argv.slice(2);
 const game = ['https://app.warera.io/*'];
+const website = { matches: ['https://we.hawtre.net/*'], js: ['site-link.js'], run_at: 'document_start' };
 const common = {
   manifest_version: 3,
   name: "War Era tools · An Irish player's toolkit",
@@ -205,7 +208,7 @@ const manifest = target !== 'chrome' ? {
     gecko_android: { strict_min_version: '142.0' },
   },
   background: { scripts: ['sites.js', 'background.js'] },
-  content_scripts: [{ matches: game, js: ['content.js'], run_at: 'document_start' }],
+  content_scripts: [{ matches: game, js: ['content.js'], run_at: 'document_start' }, website],
   content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'" },
   action: { default_title: 'Irish tools', default_icon: 'icon.svg', default_popup: 'options.html' },
 } : {
@@ -220,6 +223,7 @@ const manifest = target !== 'chrome' ? {
   content_scripts: [
     { matches: game, js: ['page.js'], run_at: 'document_start', world: 'MAIN' },
     { matches: game, js: ['content.js'], run_at: 'document_start' },
+    website,
   ],
   content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
   action: { default_title: 'Irish tools', default_icon: { 16: 'icon-16.png', 32: 'icon-32.png' }, default_popup: 'options.html' },

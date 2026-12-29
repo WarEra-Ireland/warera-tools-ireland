@@ -28,6 +28,7 @@
  *        now: { get(kind, key), set(kind, key, value) }. `key` is what the
  *        value goes by besides the team. get gives null for anything else,
  *        and once the team or an input has changed
+ *    drop(account, kind)   one of an account's values, to be worked out anew
  *  Storage may be blocked or full: then nothing is kept, and nothing else
  *  changes.
  */
@@ -162,7 +163,14 @@ const EmployeeKeptValues = (() => {
         },
       };
     }
-    return { open, look, of };
+    function drop(account, kind) {
+      if (entry?.account === account) delete entry.values[kind];
+      const kept = all(Date.now()), theirs = kept.find(e => e.account === account);
+      if (!theirs?.values[kind]) return;
+      delete theirs.values[kind];
+      try { storage().setItem(STORE, pack(kept)); } catch { /* storage blocked or full */ }
+    }
+    return { open, look, of, drop };
   }
 
   return { create };

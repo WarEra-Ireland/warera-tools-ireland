@@ -1,0 +1,36 @@
+/*
+ *  THE EXTENSION, ON THE TOOLS' OWN WEBSITE
+ *  A content script on the site's pages. The site can't see the game's list
+ *  of a player's tools, nor which plan the in-game tools show, and would
+ *  plan another way without them. Both are among the extension's settings:
+ *  the site asks for a player's as it reads them, and gets them here, in the
+ *  page. Nothing leaves the browser, and nothing is read before it asks.
+ *
+ *  They talk by events on the document, sent at once, their text in `detail`:
+ *
+ *    irish-tools:ask    the player's id. Cancelled here, so that the page
+ *                       knows at once whether an answer is coming
+ *    irish-tools:kept   JSON: { userId, tools, plans }
+ *      tools   the game's list, { at, tools }, less those its tool window
+ *              turned out not to have (ToolHistory), or null when never seen
+ *      plans   what the planner kept for them (TrainingView), the texts of
+ *              EmployeeKeptPlan's shelf by key, or null
+ */
+(() => {
+  const ext = globalThis.browser || globalThis.chrome;
+
+  async function keptFor(userId) {
+    const names = ['tools-mine', 'tools-gone', 'kept-plans'].map(name => `${name}:${userId}`);
+    try {
+      const all = await ext.storage.local.get(names), [mine, gone, plans] = names.map(name => all[name] ?? null);
+      return { tools: mine && { ...mine, tools: mine.tools.filter(t => !gone?.includes(t._id)) }, plans };
+    } catch { return { tools: null, plans: null }; /* the extension was updated or taken off since the page opened */ }
+  }
+
+  document.addEventListener('irish-tools:ask', e => {
+    const userId = e.detail;
+    if (typeof userId !== 'string') return;
+    e.preventDefault();
+    keptFor(userId).then(kept => document.dispatchEvent(new CustomEvent('irish-tools:kept', { detail: JSON.stringify({ userId, ...kept }) })));
+  });
+})();

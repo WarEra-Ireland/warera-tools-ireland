@@ -16,7 +16,9 @@
  *       has been carried out in full, so that it can be forgotten
  *   shelf(storage, account)          the kept plans of one account, one for
  *       each setting that asks for another plan (`settingOf`): get, set, drop;
- *       and the team last searched for: looked, look
+ *       and the team last searched for: looked, look. take(texts) puts what
+ *       another shelf holds, its storage's texts by key, in place of its own,
+ *       each plan once: false when it had it before, or keeps its own
  *   carryOn({ quick, … })            the plan to show after a quick search
  *   hash(text)                       a short text for a long one, to tell two
  *       apart by
@@ -167,6 +169,7 @@ const EmployeeKeptPlan = (() => {
       unused: Array.isArray(raw.unused) ? raw.unused.filter(id) : [], makes: only(raw.makes, id),
       runs: object(raw.runs) ? only(raw.runs, x => typeof x === 'boolean') : null, ...(raw.asked === true ? { asked: true } : {}) };
   }
+
   function readLooked(raw, now = Date.now()) {
     const ok = raw && typeof raw === 'object' && typeof raw.team === 'string' && typeof raw.today === 'string' && Number.isInteger(raw.next) && raw.next > 0 && now - raw.at < LOOKED_DAYS * 864e5;
     return ok ? { at: raw.at, team: raw.team, today: raw.today, next: raw.next, kept: raw.kept === true } : null;
@@ -176,7 +179,7 @@ const EmployeeKeptPlan = (() => {
    * then nothing is kept, and nothing else changes. */
   function shelf(storage, account) {
     // One entry for each setting under `key`, the latest KEPT_PLANS.
-    function drawer(key, read) {
+    function drawer(key, read, storage) {
       function all(now) {
         let raw = null;
         try { raw = JSON.parse(storage().getItem(key) || 'null'); } catch { /* blocked, or not ours */ }
@@ -189,6 +192,7 @@ const EmployeeKeptPlan = (() => {
         } catch { /* storage blocked or full */ }
       }
       return {
+        all,
         get: (setting, now = Date.now()) => all(now).get(setting) || null,
         set(setting, entry) {
           const entries = all(entry.at).set(setting, entry);
@@ -197,8 +201,25 @@ const EmployeeKeptPlan = (() => {
         drop(setting, now = Date.now()) { const entries = all(now); if (entries.delete(setting)) write(entries); },
       };
     }
-    const plans = drawer(`tr-kept-plans-v1:${account}`, read), searched = drawer(`tr-looked-plans-v1:${account}`, readLooked);
-    return { ...plans, looked: searched.get, look: searched.set };
+    const drawers = storage => [drawer(`tr-kept-plans-v1:${account}`, read, storage), drawer(`tr-looked-plans-v1:${account}`, readLooked, storage)];
+    const [plans, searched] = drawers(storage), TAKEN = `tr-taken-plan-v1:${account}`;
+    const put = (drawer, setting, entry) => entry ? drawer.set(setting, entry) : drawer.drop(setting);
+    return { get: plans.get, set: plans.set, drop: plans.drop, looked: searched.get, look: searched.set,
+      take(texts, now = Date.now()) {
+        const [theirs, teams] = drawers(() => ({ getItem: key => texts[key] ?? null }), account);
+        const [last] = [...theirs.all(now), ...teams.all(now)].sort((a, b) => b[1].at - a[1].at);
+        if (!last) return false;
+        try {
+          // One taken before has been gone on from here since, or carried out.
+          if (last[1].at <= Number(storage().getItem(TAKEN))) return false;
+          storage().setItem(TAKEN, String(last[1].at));
+        } catch { return false; /* storage blocked or full */ }
+        const [setting] = last, own = plans.get(setting), was = searched.get(setting), looked = teams.get(setting, now);
+        // What the player had searched longer for here stays, while the team is the same.
+        if (own?.asked && was && was.team === looked?.team) return false;
+        put(plans, setting, theirs.get(setting, now)); put(searched, setting, looked);
+        return true;
+      } };
   }
 
   /* The plan to show after a quick search, `quick` (EmployeePlanner.recommend's

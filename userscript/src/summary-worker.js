@@ -102,7 +102,7 @@
   function teamOf(raw, config, market) {
     const { user } = raw;
     const team = EconomySnapshot.teamOf({ user, homeIncomeTax: raw.homeIncomeTax, companies: raw.companies, missing: raw.missing,
-      toolLog: raw.tools ? { owned: EmployeeAssignments.toolLogOf(user._id, raw.tools.rows, raw.tools.mine), complete: raw.tools.complete } : null });
+      toolLog: raw.tools ? { owned: EmployeeAssignments.toolLogOf(user._id, raw.tools.rows, raw.tools.mine), complete: raw.tools.complete, at: raw.tools.at } : null });
     return EconomySnapshot.withSelfWork(team, user, config, market);
   }
 

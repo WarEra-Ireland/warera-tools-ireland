@@ -64,7 +64,7 @@ const TrainingView = (() => {
       const readAt = Date.now(), readMs = performance.now() - began;
       let planned = null;
       at('plan');
-      // The better plans the planner found on earlier reads, kept with the extension.
+      // The better plans the planner found on earlier reads, kept with the extension, whose script on the site passes them on there.
       const plans = `kept-plans:${team.user._id}`;
       given = { at: readAt, username };
       // The hands rerolled today make the next reroll dearer.

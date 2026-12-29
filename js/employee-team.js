@@ -132,7 +132,7 @@ const EmployeeTeam = (() => {
    * of the second query then reads it in time slices (readInSlices). `save`
    * runs after every page or round; `onProgress(at)` hears how far back the
    * second query has read (the openings take a page or two, and their dates
-   * would run backwards). Returns { rows, complete, error, sliceError }:
+   * would run backwards). Returns { rows, complete, at (`now`), error, sliceError }:
    * `sliceError` is why a sliced read gave way to the ordinary one. */
   const TOOL_QUERIES = { opened: { transactionType: 'openCase', itemCode: 'toolbox' }, other: { transactionType: ['dismantleItem', 'craftItem', 'itemMarket'] } };
   // Time slices a sliced read starts with (readInSlices).
@@ -217,9 +217,9 @@ const EmployeeTeam = (() => {
             error => { sliceError = error; return false; });
         if (!sliced) await read('other', first);
       }
-      return { rows: [...rows.values()], complete: true, error: null, sliceError };
+      return { rows: [...rows.values()], complete: true, at: now, error: null, sliceError };
     } catch (error) {
-      return { rows: [...rows.values()], complete: false, error, sliceError: null };
+      return { rows: [...rows.values()], complete: false, at: now, error, sliceError: null };
     }
   }
 

@@ -419,7 +419,7 @@ const EconomySnapshot = (() => {
     const team = teamOf({ user, homeIncomeTax: incomeTax[user.country], missing,
       companies: rows.filter(r => !r.failed).map(r => ({ company: r.company, employees: r.employees, region: r.region,
         incomeTax: incomeTax[r.region?.country], manager: r.manager })),
-      toolLog: raw.tools ? { owned: EA.toolLogOf(user._id, raw.tools.rows, raw.tools.mine), complete: raw.tools.complete } : null });
+      toolLog: raw.tools ? { owned: EA.toolLogOf(user._id, raw.tools.rows, raw.tools.mine), complete: raw.tools.complete, at: raw.tools.at } : null });
     // The game's own prices keep a plan from switching products on a day's spike, as in Employee Training.
     const market = marketOf({ config: g, ppValue: raw.ppValue?.data, price: c => prices[c]?.value ?? null,
       gameValues: raw.gameValues?.data ?? null, wageStats: raw.managerWageStats?.data ?? null });

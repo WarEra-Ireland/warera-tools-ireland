@@ -1,10 +1,12 @@
-// Where the game's pages are and where the tools' server is, as the
-// manifest says: the content script's matches, and the host permissions.
+// Where the game's pages, the tools' server and the tools' website are, as
+// the manifest says: the content scripts' matches, and the host permissions.
 // For the extension's own pages (frame.js, options.js, background.js).
 const Sites = (() => {
   const ext = globalThis.browser || globalThis.chrome;
   const manifest = ext.runtime.getManifest();
-  const game = [...new Set(manifest.content_scripts.flatMap(c => c.matches))];
+  // Firefox gives a script's whole address there, Chrome its name.
+  const pagesOf = script => manifest.content_scripts.find(c => c.js.some(file => file.endsWith(script))).matches;
+  const game = pagesOf('content.js'), website = pagesOf('site-link.js');
   const server = manifest.host_permissions;
 
   // Whether `url` is on the site of a match pattern, each here scheme://host/*.
@@ -15,12 +17,12 @@ const Sites = (() => {
     } catch { return false; }
   }
 
-  // Whether the browser lets the extension on each: { game, server }.
+  // Whether the browser lets the extension on each: { game, server, website }.
   async function granted() {
     const has = origins => ext.permissions.contains({ origins }).catch(() => false);
-    const [g, s] = await Promise.all([has(game), has(server)]);
-    return { game: g, server: s };
+    const [g, s, w] = await Promise.all([has(game), has(server), has(website)]);
+    return { game: g, server: s, website: w };
   }
 
-  return { game, server, covers, granted };
+  return { game, server, website, covers, granted };
 })();

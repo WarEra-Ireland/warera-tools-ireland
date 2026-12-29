@@ -244,7 +244,7 @@ const FrameLink = (() => {
     const state = !f ? 'no frame on the page yet' : !f.port ? 'the frame is loading'
       : `the frame answered in ${Math.round(f.readyMs)} ms, runs ${n} model worker${n === 1 ? '' : 's'}`;
     const granted = !permissions ? 'not heard yet' : permissions.error ? `couldn't tell (${permissions.error})`
-      : `the game ${permissions.game ? 'yes' : 'NO'}, the tools' server ${permissions.server ? 'yes' : 'NO'}`;
+      : `the game ${permissions.game ? 'yes' : 'NO'}, the tools' server ${permissions.server ? 'yes' : 'NO'}, the website ${permissions.website ? 'yes' : 'NO'}`;
     const site = EXTENSION_BUILD.updatesItself ? '' : ` · the site's newest: ${latest ? `${latest.version}${newer(latest.version, SCRIPT_VERSION) ? ' (newer)' : ''}` : 'not heard yet'}`;
     return `${state}${lost ? ` · frame lost ${lost}× (last: ${lastLoss})` : lastLoss ? ` · last frame failed: ${lastLoss}` : ''} · allowed: ${granted}${site}`;
   }

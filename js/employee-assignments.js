@@ -80,7 +80,8 @@ const EmployeeAssignments = (() => {
   // equipped tool to (`left`, in hours) and what the game said then (`state`).
   // seenEquipped: by game item ID, each tool's capacity when last seen
   // equipped, which it keeps once unequipped. gone: spares marked as no longer
-  // owned, for losses the transaction log does not show.
+  // owned, for losses the transaction log does not show. still: old ones the
+  // player says they still have, which would be left out as worn out.
   // minMax: hidden, no UI yet. True turns off the planner's minimum gain
   // (EmployeeModel.CHURN) and recommends the pure maximum. To turn it on,
   // edit the saved settings in the browser console, then reload:
@@ -88,7 +89,7 @@ const EmployeeAssignments = (() => {
   //   localStorage[k] = JSON.stringify({ ...JSON.parse(localStorage[k]), minMax: true })
   // runCompanies: the most companies the plan may run, null for as many as
   // the owner's Companies skill allows.
-  const defaults = () => ({ horizon: 'career', equippedHours: {}, pinned: [], seenEquipped: {}, gone: [], minMax: false, runCompanies: null });
+  const defaults = () => ({ horizon: 'career', equippedHours: {}, pinned: [], seenEquipped: {}, gone: [], still: [], minMax: false, runCompanies: null });
 
   /* Saved settings are untrusted: rebuild them field by field and say what
    * was dropped, rather than failing later on a malformed value. */
@@ -120,7 +121,7 @@ const EmployeeAssignments = (() => {
       }
     }
     // Marks are added at the end: the newest 500 are kept.
-    if (Array.isArray(raw.gone)) settings.gone = [...new Set(raw.gone.filter(id => typeof id === 'string' && ITEM_ID.test(id)))].slice(-500);
+    for (const mark of ['gone', 'still']) if (Array.isArray(raw[mark])) settings[mark] = [...new Set(raw[mark].filter(id => typeof id === 'string' && ITEM_ID.test(id)))].slice(-500);
     if (Array.isArray(raw.pinned)) settings.pinned = [...new Set(raw.pinned.filter(id => typeof id === 'string' && id.length <= 64))];
     return { settings, notices };
   }
@@ -194,10 +195,10 @@ const EmployeeAssignments = (() => {
    * order. Returns the tools still owned: [{ id, type, bonus, at, how }].
    *
    * A tool that wears out leaves no row. `mine`, where the game's own list
-   * was seen ({ at, tools: [{ _id, code, skills, state, maxState }] }, those
-   * in store and those in use), settles that: what the log had by then and
-   * the list lacks is gone, and the list's tools come with their `hours`
-   * left. */
+   * was seen ({ at, tools: [{ _id, code, skills, state, maxState, used }] },
+   * those in store and those in use, `used`), settles that: what the log had
+   * by then and the list lacks is gone, and the list's tools come with their
+   * `hours` left, `listed` when, and whether `used`. */
   function toolLogOf(userId, rows, mine = null) {
     const owned = new Map(), lost = new Set();
     const sorted = rows.filter(x => x && typeof x === 'object' && Number.isFinite(Date.parse(x.createdAt)))
@@ -220,7 +221,7 @@ const EmployeeAssignments = (() => {
         // Lost since the list was seen, or no tool.
         if (!type || (!owned.has(id) && lost.has(id))) continue;
         owned.set(id, { ...(owned.get(id) || { id, type, tier: toolTier(t.code), bonus: Number(t.skills?.production) || 0, at: new Date(mine.at).toISOString(), how: 'listed' }),
-          hours: Math.max(0, Math.min(TOOL_HOURS, t.state / (t.maxState || 100) * TOOL_HOURS)) || 0 });
+          hours: Math.max(0, Math.min(TOOL_HOURS, t.state / (t.maxState || 100) * TOOL_HOURS)) || 0, listed: mine.at, used: !!t.used });
       }
     }
     return [...owned.values()];
@@ -232,27 +233,35 @@ const EmployeeAssignments = (() => {
    * tool never seen equipped, since someone there may wear it. Capacity left
    * is the last reading while equipped or what the game's own list said, the
    * lower of the two: a tool only wears. One with neither is taken as new.
-   * Spent tools are left out. */
-  function sparesOf(owned, equippedIds, settings, unloaded = new Set()) {
+   * Spent tools are left out. With `now`, when the log was read, those that
+   * have had time to wear out unseen are `old` (wornBy): no plan counts them. */
+  function sparesOf(owned, equippedIds, settings, unloaded = new Set(), now = null) {
     if (!owned) return [];
     const skip = new Set([...equippedIds, ...settings.gone]);
     const maybeWorn = t => unloaded.size && (!settings.seenEquipped[t.id] || unloaded.has(settings.seenEquipped[t.id].company));
     return owned.filter(t => !skip.has(t.id) && !maybeWorn(t)).map(t => {
       const seen = settings.seenEquipped[t.id] || null;
-      return { ...t, hours: Math.min(seen?.hours ?? TOOL_HOURS, t.hours ?? TOOL_HOURS), seen };
+      const old = now != null && !settings.still.includes(t.id) && now >= wornBy(t, seen);
+      return { ...t, hours: Math.min(seen?.hours ?? TOOL_HOURS, t.hours ?? TOOL_HOURS), seen, ...(old ? { old } : {}) };
     }).filter(t => t.hours > 0);
   }
+  /* The earliest a tool nobody holds can have worn out, by what was last
+   * known of it: the reading on an employee, the game's own list, or that it
+   * was new when it came. Worn an hour an hour at most. One in store when the
+   * list was seen would have had to be put to use first, so it is given a new
+   * tool's time. */
+  function wornBy(t, seen) {
+    const [from, hours] = t.listed != null && !(seen?.at > t.listed) ? [t.listed, t.used ? t.hours : TOOL_HOURS]
+      : seen ? [seen.at, seen.hours] : [Date.parse(t.at), TOOL_HOURS];
+    return from + hours * 36e5;
+  }
 
-  /* Records each equipped tool's capacity, so it is known once unequipped.
-   * An unchanged reading keeps its time. With the full list of owned tools,
-   * readings for tools no longer owned are dropped. */
+  /* Records each equipped tool's capacity and when it was read, so both are
+   * known once unequipped. With the full list of owned tools, readings for
+   * tools no longer owned are dropped. */
   function observeEquipped(seen, equipped, owned = null, now = Date.now()) {
     const next = { ...seen };
-    for (const t of equipped) {
-      const old = next[t.id];
-      if (old?.hours === t.hours && old.holder === t.holder && old.company === t.company) continue;
-      next[t.id] = { hours: t.hours, at: now, holder: t.holder, company: t.company };
-    }
+    for (const t of equipped) next[t.id] = { hours: t.hours, at: now, holder: t.holder, company: t.company };
     if (owned) {
       const keep = new Set([...owned.map(t => t.id), ...equipped.map(t => t.id)]);
       for (const id of Object.keys(next)) if (!keep.has(id)) delete next[id];
@@ -273,12 +282,13 @@ const EmployeeAssignments = (() => {
     const next = { ...settings, equippedHours: correctionsLeft(settings.equippedHours, held.map(({ e }) => e.toolItem), owned) };
     next.seenEquipped = observeEquipped(settings.seenEquipped, held.filter(({ e }) => e.toolItem._id).map(({ e, company }) => ({ id: e.toolItem._id,
       hours: Math.max(0, Math.min(TOOL_HOURS, Number(correctedHours(e.toolItem, next) ?? estimateHours(e)) || 0)), holder: e.name, company })), owned, seenAt.get(team));
-    if (listed) next.gone = settings.gone.filter(id => listed.has(id));
+    if (listed) for (const mark of ['gone', 'still']) next[mark] = settings[mark].filter(id => listed.has(id));
     return next;
   }
   const equippedToolIds = team => team.companies.flatMap(activeOf).filter(e => e.toolItem?._id).map(e => e.toolItem._id);
-  // team.toolLog: { owned, complete } from the page's load, or null when it failed.
-  const sparesFor = (team, settings) => sparesOf(team.toolLog?.owned || null, equippedToolIds(team), settings, unloadedOf(team));
+  // team.toolLog: { owned, complete, at (when it was read) } from the page's load, or null when it failed.
+  const allSpares = (team, settings) => sparesOf(team.toolLog?.owned || null, equippedToolIds(team), settings, unloadedOf(team), team.toolLog?.at);
+  const sparesFor = (team, settings) => allSpares(team, settings).filter(t => !t.old);
   // The snapshot's tools carry no tier: id → each one's, from its item code.
   const toolTiers = (team, settings) => new Map([...sparesFor(team, settings).map(t => [`spare:${t.id}`, t.tier]),
     ...team.companies.flatMap(activeOf).filter(e => e.toolItem).map(e => [`equipped:${e._id}`, toolTier(e.toolItem.code)])]);
@@ -1111,13 +1121,18 @@ const EmployeeAssignments = (() => {
         <span class="tr-asg-fold-stats">${kept.length ? esc(kept.map(({ e }) => e.name).join(', ')) : 'Nobody is kept in place'}</span>`;
     }
 
+    // Whether the old tools the plan leaves out are on the shelf too.
+    let oldShown = false;
     /* Spare tool cards, best first. New spares of the same tier and bonus
-       are alike, so they share a card: { key, tools }. One seen equipped
-       keeps its own card for its capacity left. */
+       are alike, so they share a card: { key, tools }. One with a capacity
+       read since keeps its own card. The old ones left out are last. */
     function spareCards(team) {
+      return [false, ...(oldShown ? [true] : [])].flatMap(old => cardsOf(allSpares(team, settings).filter(t => !!t.old === old), old ? 'old:' : ''));
+    }
+    function cardsOf(spares, kind) {
       const cards = new Map();
-      for (const t of sparesFor(team, settings)) {
-        const key = t.seen ? `id:${t.id}` : `new:${t.tier}:${t.bonus}`;
+      for (const t of spares) {
+        const key = kind + (t.seen || t.hours < TOOL_HOURS ? `id:${t.id}` : `new:${t.tier}:${t.bonus}`);
         if (!cards.has(key)) cards.set(key, { key, tools: [] });
         cards.get(key).tools.push(t);
       }
@@ -1130,10 +1145,10 @@ const EmployeeAssignments = (() => {
         const t = tools[0], n = tools.length;
         const got = holders ? tools.map(x => holders.get(`spare:${x.id}`)).filter(Boolean) : [];
         const who = (got.length ? `<small class="tr-asg-who">→ ${got.map(x => `<b>${esc(x)}</b>`).join(', ')}</small>` : '')
-          + (holders && got.length < n ? `<small class="tr-asg-who is-warn">${n > 1 ? `${n - got.length} unused: no gain found` : 'No gain found'}</small>` : '');
+          + (holders && !t.old && got.length < n ? `<small class="tr-asg-who is-warn">${n > 1 ? `${n - got.length} unused: no gain found` : 'No gain found'}</small>` : '');
         return `<button type="button" class="tr-asg-tool" data-spare="${esc(key)}" aria-label="${n > 1 ? `${n} × ` : ''}${esc(toolLabel(t))}, ${n > 1 ? 'spares' : 'spare'}: details">
           <span class="tr-asg-tool-top">${toolIcon(t)}<span><b>+${esc(num(t.bonus, 0))}%${n > 1 ? ` <span class="tr-asg-count">×${n}</span>` : ''}</b><small>${toolName(t)} · ${n > 1 ? 'spares' : 'spare'}</small></span></span>
-          ${toolLife(t.hours)}<small>${esc(pctText(t.hours))}% left${t.seen ? '' : ' · new'}</small>${who}</button>`;
+          ${t.old ? '<small>May be worn out: left out</small>' : `${toolLife(t.hours)}<small>${esc(pctText(t.hours))}% left${t.seen || t.hours < TOOL_HOURS ? '' : ' · new'}</small>`}${who}</button>`;
       };
       const idle = idleIds(team);
       const eq = e => {
@@ -1157,7 +1172,11 @@ const EmployeeAssignments = (() => {
       const restore = hidden ? ` <button type="button" class="tr-link" data-spares-restore>Show ${plural(hidden, 'tool')} marked as gone</button>` : '';
       if (!log) return '<p class="tr-warn">Your toolbox history did not load, so spare tools are left out. Reload employees to try again.</p>';
       const hiding = isWhole(team) ? '' : '<p class="tr-warn">Some of your employees did not load. Tools they may be wearing are left out. Reload employees to try again.</p>';
-      return `<p class="tr-muted">Spares are tools from your toolboxes that no employee holds. Each keeps its capacity from when it was last seen equipped; one never seen equipped counts as new.${restore}</p>${hiding}
+      const old = allSpares(team, settings).filter(t => t.old).length;
+      const left = old ? ` ${plural(old, 'older tool')} ${old > 1 ? 'have' : 'has'} had time to wear out, which the game's history doesn't say, so the planner leaves ${old > 1 ? 'them' : 'it'} out. <button type="button" class="tr-link" data-spares-old aria-pressed="${oldShown}">${oldShown ? 'Hide' : 'Show'} ${old > 1 ? 'them' : 'it'}</button>` : '';
+      const from = log.mine ? `Spares are tools no employee holds, from the game's own list as the in-game tools saw it on ${esc(dayText(log.mine.at))}, and what you got since.`
+        : 'Spares are tools from your toolboxes that no employee holds. Each keeps its capacity from when it was last seen equipped; one never seen equipped counts as new.';
+      return `<p class="tr-muted">${from}${left}${restore}</p>${hiding}
         ${log.complete ? '' : '<p class="tr-warn">Your tool history stopped part-way, so some spares may be missing or already dismantled. Reload employees to carry on from where it stopped.</p>'}`;
     }
 
@@ -1277,10 +1296,10 @@ const EmployeeAssignments = (() => {
           return at.length ? `${what} on ${dates(at)}.` : '';
         }).filter(Boolean).join(' ');
         dialog.innerHTML = `<form method="dialog" novalidate><header><h3 id="plan-dialog-title">${toolHtml(t)}${n > 1 ? ` ×${n}` : ''}</h3>${close}</header>
-          <div class="tr-asg-dialog-body"><p>${from} ${t.seen ? `Last seen equipped${t.seen.holder ? ` by ${esc(t.seen.holder)}` : ''} with ${esc(pctText(t.hours))}% left${t.seen.at ? `, on ${esc(dayText(t.seen.at))}` : ''}.` : n > 1 ? 'None of them seen equipped yet, so each counts as new.' : 'Not seen equipped yet, so it counts as new.'}</p>
-          <p class="tr-muted">${n > 1 ? 'If you no longer have one of them, mark one as gone' : 'If you no longer have it, mark it as gone'} so the planner stops offering it.</p></div>
-          <footer><span class="tr-asg-preview">${toolIcon(t)}<span><b>${n > 1 ? `${n} spares` : 'Spare'}</b><br><small class="tr-muted">${esc(pctText(t.hours))}% left</small></span></span>
-          <span class="tr-asg-buttons"><button type="button" data-dialog-close>Cancel</button><button type="button" data-dialog-gone>${n > 1 ? 'Mark one as gone' : 'Mark as gone'}</button></span></footer></form>`;
+          <div class="tr-asg-dialog-body"><p>${from} ${t.seen ? `Last seen equipped${t.seen.holder ? ` by ${esc(t.seen.holder)}` : ''} with ${esc(pctText(t.hours))}% left${t.seen.at ? `, on ${esc(dayText(t.seen.at))}` : ''}.` : t.hours < TOOL_HOURS ? `The game's own list had it with ${esc(pctText(t.hours))}% left, on ${esc(dayText(t.listed))}.` : t.old ? 'Not seen equipped in this browser.' : n > 1 ? 'None of them seen equipped yet, so each counts as new.' : 'Not seen equipped yet, so it counts as new.'}</p>
+          <p class="tr-muted">${t.old ? `${n > 1 ? 'They have' : 'It has'} had time to wear out since, so the planner leaves ${n > 1 ? 'them' : 'it'} out. If you still have ${n > 1 ? 'one of them' : 'it'}, say so and the planner counts it.` : n > 1 ? 'If you no longer have one of them, mark one as gone so the planner stops offering it.' : 'If you no longer have it, mark it as gone so the planner stops offering it.'}</p></div>
+          <footer><span class="tr-asg-preview">${toolIcon(t)}<span><b>${n > 1 ? `${n} spares` : 'Spare'}</b><br><small class="tr-muted">${t.old ? 'May be worn out' : `${esc(pctText(t.hours))}% left`}</small></span></span>
+          <span class="tr-asg-buttons"><button type="button" data-dialog-close>Cancel</button>${t.old ? `<button type="button" data-dialog-still>${n > 1 ? 'I still have one' : 'I still have it'}</button>` : `<button type="button" data-dialog-gone>${n > 1 ? 'Mark one as gone' : 'Mark as gone'}</button>`}</span></footer></form>`;
         return;
       }
       const e = equippedOf(team).find(e => e._id === d.equipped), id = `plan-equipped-${e._id}`;
@@ -1317,10 +1336,11 @@ const EmployeeAssignments = (() => {
     dialog.addEventListener('click', ev => {
       const t = ev.target;
       if (t === dialog || t.closest('[data-dialog-close]')) return dialog.close();
-      if (t.closest('[data-dialog-gone]')) {
-        // One of alike spares: the newest goes. Focus stays on the card while it has any left.
+      const mark = t.closest('[data-dialog-gone]') ? 'gone' : t.closest('[data-dialog-still]') ? 'still' : null;
+      if (mark) {
+        // One of alike spares: the newest. Focus stays on the card while it has any left.
         const team = getTeam(), cards = spareCards(team), i = cards.findIndex(c => c.key === draft.spare), card = cards[i];
-        settings.gone = [...new Set([...settings.gone, card.tools.at(-1).id])];
+        settings[mark] = [...new Set([...settings[mark], card.tools.at(-1).id])];
         draft = null; dialog.close(); save();
         const next = card.tools.length > 1 ? card : cards[i + 1] || cards[i - 1];
         redrawShelf(next ? `[data-spare="${CSS.escape(next.key)}"]` : null); stale();
@@ -1840,6 +1860,7 @@ const EmployeeAssignments = (() => {
     root.addEventListener('click', ev => {
       const b = ev.target.closest('button'); if (!b || b.disabled) return;
       if (b.dataset.spare) openSpare(b.dataset.spare);
+      else if (b.dataset.sparesOld !== undefined) { oldShown = !oldShown; redrawShelf('[data-spares-old]'); }
       else if (b.dataset.sparesRestore !== undefined) { settings.gone = []; save(); redrawShelf(null); stale(); }
       else if (b.dataset.equippedEdit) openEquipped(b.dataset.equippedEdit);
       else if (b.dataset.planRuns) setRuns(b.dataset.planRuns);

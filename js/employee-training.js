@@ -666,26 +666,49 @@ const EmployeeTrainingTool = (() => {
    * only newer pages, and a read that stopped carries on where it was.
    * Every tool shares one read per account, and a whole one is kept as long
    * as market answers are, or until the next refresh; `onProgress(at)`
-   * hears how far back it has read. */
+   * hears how far back it has read. The game's own list, where the browser
+   * extension has it (askExtension), sets the log right. */
   const toolReads = new Map();
-  function loadToolLog(userId, onProgress = null) {
+  /* The browser extension's in-game tools see what the site can't: the
+   * game's own list of the player's tools, and the plan they show. Asked for
+   * a player's, the extension answers in the page: { tools, plans }, `tools`
+   * as EmployeeAssignments.toolLogOf takes it and `plans` as
+   * EmployeeKeptPlan's take does, each null where it has none. Where nobody
+   * hears the question there is no extension, and nothing to wait for. */
+  const EXTENSION_MS = 1000;
+  const askExtension = userId => new Promise(resolve => {
+    const done = ({ tools = null, plans = null } = {}) => {
+      document.removeEventListener('irish-tools:kept', hear);
+      clearTimeout(late);
+      resolve({ tools: Number.isFinite(tools?.at) && Array.isArray(tools.tools) ? tools : null, plans });
+    };
+    const hear = e => { const kept = JSON.parse(e.detail); if (kept.userId === userId) done(kept); };
+    const late = setTimeout(done, EXTENSION_MS);
+    document.addEventListener('irish-tools:kept', hear);
+    if (document.dispatchEvent(new CustomEvent('irish-tools:ask', { detail: userId, cancelable: true }))) done();
+  });
+  async function loadToolLog(userId, onProgress = null) {
+    const { tools: mine, plans } = await askExtension(userId);
+    // The plan worked out here an hour ago would be shown instead.
+    if (plans && EmployeeKeptPlan.shelf(() => localStorage, userId).take(plans)) kept.drop(userId, 'plan');
     let read = toolReads.get(userId);
     if (!read || read.until <= Date.now() || read.generation !== toolCacheGeneration) {
       const listeners = new Set();
       const promise = EmployeeTeam.toolLog(userId, { toolCodes: codes => codes.filter(code => EmployeeModel.toolTypeOfCode(code)),
         load: key => localStorage.getItem(key), save: (key, text) => localStorage.setItem(key, text),
         onProgress: at => listeners.forEach(fn => fn(at)),
-      }).then(({ rows, complete, error }) => {
+      }).then(({ rows, complete, at, error }) => {
         if (complete && !error) started.until = Date.now() + MARKET_TTL_MS;
         else forget();
-        return { owned: EmployeeAssignments.toolLogOf(userId, rows), complete, rows };
+        return { complete, rows, at };
       }).catch(error => { forget(); throw error; });
       const started = read = { promise, listeners, until: Infinity, generation: toolCacheGeneration };
       const forget = () => { if (toolReads.get(userId) === started) toolReads.delete(userId); };
       toolReads.set(userId, read);
     }
     if (onProgress) read.listeners.add(onProgress);
-    return read.promise;
+    const log = await read.promise;
+    return { ...log, owned: EmployeeAssignments.toolLogOf(userId, log.rows, mine), mine };
   }
 
   // `onAllowed`: called once the player has passed the alliance check, before anything else is asked for.
