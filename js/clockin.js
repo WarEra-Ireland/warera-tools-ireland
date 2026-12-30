@@ -16,7 +16,7 @@ const ClockInTool = (() => {
   const steps = makeSteps(document.getElementById('clockin-steps'));
   const setStatus = makeStatus(document.getElementById('clockin-status'));
   let state = null;
-  let running = false;
+  let runId = 0;
 
   const ci_trpc = (endpoint, input) => trpc(endpoint, input, { retry: true, timeoutMs: 20000 });
   const money = n => `₿${n.toLocaleString(undefined, { maximumFractionDigits: 3 })}`;
@@ -53,20 +53,25 @@ const ClockInTool = (() => {
     return { userId: found.user._id, username: found.user.username, country: found.user.country };
   }
 
-  async function analyse(username) {
+  // `live`: whether this is still the account asked for.
+  async function analyse(username, live) {
     steps.setStep(1, 'active', { sub: `Searching for "${username}"` });
     const resolved = await resolveUserId(username);
     steps.setStep(1, 'done', { count: resolved.username });
     await checkAlliance(resolved);
 
-    const rows = await loadRows(resolved.userId, (n, status, detail) => steps.setStep(n, status, detail));
+    const rows = await loadRows(resolved.userId, (n, status, detail) => { if (live()) steps.setStep(n, status, detail); });
+    if (!live()) return;
     steps.setStep(4, 'active', { sub: 'Pricing manager output and checking offers' });
     state = { ownerUsername: resolved.username, rows };
     if (rows.length) {
       try {
-        state.band = await priceRows(rows);
+        const band = await priceRows(rows);
+        if (!live()) return;
+        state.band = band;
         renderPlan(state);
       } catch (error) {
+        if (!live()) return;
         setStatus('Could not price manager changes. Showing activity and pay. ' + error.message, true);
       }
     }
@@ -125,7 +130,14 @@ const ClockInTool = (() => {
       document.getElementById(tab.getAttribute('aria-controls')).hidden = tab !== selected;
     }
   }
-  for (const tab of tabs) tab.addEventListener('click', () => selectTab(tab));
+  // The open tab is ?tab=companies; the recommended changes are the default.
+  const tabFor = params => tabs[params.get('tab') === 'companies' ? 1 : 0];
+  for (const tab of tabs) tab.addEventListener('click', () => {
+    selectTab(tab);
+    const params = hashParams();
+    if (tab === tabs[1]) params.set('tab', 'companies'); else params.delete('tab');
+    writeHash('clockin', params, { push: true });
+  });
 
   // Keep the dashboard's activity lookup independent of market and model availability.
   async function priceRows(rows, { includeOffers = true } = {}) {
@@ -232,7 +244,7 @@ const ClockInTool = (() => {
       </div>
       <div class="clockin-caption">${contracts.length} managed · ${rows.length - contracts.length} vacant</div>`;
     $plan.hidden = false;
-    selectTab(tabs[0]);
+    selectTab(tabFor(hashParams()));
   }
 
   function managerStatus(manager) {
@@ -318,7 +330,6 @@ const ClockInTool = (() => {
 
   /* ── Wire-up ────────────────────────────────────────────── */
   async function run() {
-    if (running) return;
     const u = $username.value.trim();
     if (!u) { $username.focus(); return; }
 
@@ -329,7 +340,8 @@ const ClockInTool = (() => {
     params.set('u', u);
     writeHash('clockin', params);
 
-    running = true;
+    // A run still going for another account is overtaken, not waited on.
+    const id = ++runId, live = () => id === runId;
     $run.disabled = true;
     $hint.classList.add('hidden');
     setStatus('');
@@ -341,7 +353,8 @@ const ClockInTool = (() => {
     steps.reset();
     state = null;
     try {
-      await analyse(u);
+      await analyse(u, live);
+      if (!live()) return;
       RecentPlayers.remember(state?.ownerUsername);
       // If the resolved name differs in case, rewrite the hash with the
       // canonical form so refresh-by-URL stays stable. Same param-preserving
@@ -352,11 +365,11 @@ const ClockInTool = (() => {
         writeHash('clockin', q);
       }
     } catch (e) {
+      if (!live()) return;
       steps.markActiveAsError(e.message);
       setStatus(e.message, true);
     } finally {
-      running = false;
-      $run.disabled = false;
+      if (live()) $run.disabled = false;
     }
   }
 
@@ -372,18 +385,18 @@ const ClockInTool = (() => {
     /**
      * Called by the router every time this view becomes active.
      * Idempotent: if ?u= differs from the current input, update the
-     * field and re-run; otherwise just focus the empty field.
+     * field and re-run; otherwise show the tab ?tab= names.
      * @param {URLSearchParams} [params]
      */
     activate(params, { refresh = false } = {}) {
       const u = (params && params.get('u'))
              || new URLSearchParams(location.search).get('u');
-      if (u && (refresh || $username.value !== u)) {
+      if (u && (refresh || $username.value.toLowerCase() !== u.toLowerCase())) {
         $username.value = u;
         run();
       } else if (!$username.value) {
         $username.focus();
-      }
+      } else if (!$plan.hidden) selectTab(tabFor(params));
     },
   };
 })();

@@ -324,25 +324,31 @@ const SkillPointAdvisorTool = (() => {
 
   // A war build's prices load once per player; a load that ends after
   // another player has loaded changes nothing.
-  // `pressed`: from the build buttons. A link or the back button opening
-  // the war build is no switch.
+  // `pressed`: from the build buttons, a step Back returns from. A link or
+  // the back button opening the war build is no switch.
   async function setMode(mode, { pressed = false } = {}) {
     const s = state;
     if (!s || s.mode === mode) return;
     const params = hashParams();
+    if (pressed) {
+      // Named before it is left: a link without ?build= opens the player's own.
+      params.set('build', s.mode);
+      writeHash('sp-advisor', params);
+    }
     params.set('build', mode);
-    writeHash('sp-advisor', params);
+    writeHash('sp-advisor', params, { push: pressed });
     s.switched = pressed && mode === 'war' && s.mode === 'economy';
     s.mode = mode;
     try {
       if (mode === 'war' && !s.war) await loadWar(s);
       if (state === s) render();
     } catch (e) {
-      if (state !== s) return;
+      if (state !== s || s.mode !== mode) return;
       s.mode = 'economy';
       s.switched = false;
-      params.set('build', 'economy');
-      writeHash('sp-advisor', params);
+      const shown = hashParams();
+      shown.set('build', 'economy');
+      writeHash('sp-advisor', shown);
       render();
       setStatus(e.message, true);
     }
@@ -368,7 +374,7 @@ const SkillPointAdvisorTool = (() => {
     activate(params, { refresh = false } = {}) {
       const u = params?.get('u') || new URLSearchParams(location.search).get('u');
       const mode = ['war', 'economy'].includes(params?.get('build')) ? params.get('build') : undefined;
-      if (u && (refresh || $username.value !== u)) {
+      if (u && (refresh || $username.value.toLowerCase() !== u.toLowerCase())) {
         $username.value = u;
         run({ mode });
       } else if (state && mode && mode !== state.mode) {

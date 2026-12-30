@@ -1,5 +1,20 @@
 // The overview owns navigation and review marks. The planner and energy
 // feed supply the steps, in their original order, and all monetary values.
+//
+// A place in it is a tab (`mode`) and, once one is opened, an entry of its list
+// (`item`: an employee's or a company's id, or a short name for a step). The
+// page keeps places in the browser's history through `places`:
+//   push(place, open)  the player went somewhere: open is 'list' for an entry
+//                      opened from its list, 'link' for a page linked from
+//                      another, with place.label naming where it came from
+//   replace(place)     the same step under another address (a search typed, a
+//                      step the plan no longer has)
+//   back(open)         return to where that was opened from; false when there
+//                      is no such place, as after following a link to here
+//   from()             the label of the page this one was linked from, or null
+//   leaving()          called before a push, while the old place is on show
+// and shows an earlier one again with render.show(mode, item, spot), `spot`
+// being what render.spot() said of it when it was left.
 const EmployeePlanView = (() => {
   const modes = ['Planner', 'Train', 'Hire', 'Employees', 'Companies'];
   const titles = ['Recommended steps', 'Training priorities', 'Recruit or replace', 'Employees', 'Companies'];
@@ -10,7 +25,15 @@ const EmployeePlanView = (() => {
     [['employees', 'Compare stats']],
     [['products', 'Compare products'], ['managers', 'Managers']],
   ];
-  function mount(root, { esc, productIcon, lineup, navigate = () => {} }) {
+  const nowhere = { leaving() {}, push() {}, replace() {}, back: () => false, from: () => null };
+  // How an entry is named in the address: an id as it is, a step's long key as a short hash.
+  const nameOf = key => {
+    if (key == null || /^[\w-]+$/.test(key)) return key ?? null;
+    let h = 0xcbf29ce484222325n;
+    for (const ch of key) h = BigInt.asUintN(64, (h ^ BigInt(ch.codePointAt(0))) * 0x100000001b3n);
+    return h.toString(36);
+  };
+  function mount(root, { esc, productIcon, lineup, places = nowhere }) {
     const players = new Map();
     const narrow = matchMedia('(max-width: 860px)');
     let data, state;
@@ -130,7 +153,7 @@ const EmployeePlanView = (() => {
           </details>`
         : data.metrics?.[state.mode] || data.stats;
       root.innerHTML = tabs() + stats + (state.mode === 0 ? data.notice : '') +
-        (state.back.length ? action('return', '‹ Back to ' + esc(state.back.at(-1).label), 'class="tr-link trq-return"') : '') +
+        (places.from() ? action('return', '‹ Back to ' + esc(places.from()), 'class="tr-link trq-return"') : '') +
         (row || directory() ? `<div class="trq-grid${state.mode === 0 ? ' trq-planner' : ''}">${list(items, at)}${row ? detail(row, at) : ''}</div>`
           : `<div class="trq-box trq-body">${data.empty[state.mode]}</div>`);
       root.querySelectorAll('.trq-grid details').forEach((d, i) => { if (i < opened.length) d.open = opened[i]; });
@@ -160,13 +183,19 @@ const EmployeePlanView = (() => {
       }
     }
 
-    function select(i) {
+    // `held`: an arrow key held down, which runs through the list in one step.
+    function select(i, held = false) {
       const row = rows()[i];
       if (!row) return;
-      page().key = row.key;
-      state.reading = true;
-      state.after = state.mode === 0;
-      changed();
+      // Beside the list, the first entry is on show before it is opened.
+      const shown = !narrow.matches && row.key === page().shown;
+      const open = state.reading ? undefined : 'list';
+      state.want = null;
+      leave(() => {
+        page().key = row.key;
+        state.reading = true;
+        state.after = state.mode === 0;
+      }, held || shown ? null : { open });
       draw({ focus: narrow.matches ? 'detail' : document.activeElement?.closest('.trq-list') ? 'selected' : undefined });
       if (state.mode === 0 && !narrow.matches) {
         queue()?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' });
@@ -175,27 +204,66 @@ const EmployeePlanView = (() => {
       }
     }
 
-    function changed() {
-      navigate(modes[state.mode].toLowerCase(), directory() ? page().key : null);
+    const place = () => ({ mode: modes[state.mode].toLowerCase(), item: state.want ?? (state.reading ? nameOf(page().key) : null) });
+    // Moves with `move`, then puts the new place in the history: a step of
+    // its own, or with no `step` under the address of the one it was.
+    function leave(move, step) {
+      if (step) places.leaving();
+      move();
+      state.at = place().item;
+      if (step) places.push({ ...place(), label: step.label, spot: { key: page().key } }, step.open);
+      else places.replace(place());
     }
 
-    function go(mode, key, linked = false) {
+    const find = (mode, item) => item && data.groups[mode].find(r => nameOf(r.key) === item);
+
+    // Opens a tab, or with `from` an entry of it linked from another page (from.label).
+    function go(mode, key, from) {
       if (!state || mode < 0) return;
       remember();
-      if (linked) state.back.push({ resume: linked.resume, label: linked.label || modes[state.mode], mode: state.mode, reading: state.reading, after: state.after,
-        page: { ...page() }, y: window.scrollY, open: [...root.querySelectorAll('.trq-grid details')].map(d => d.open) });
-      else state.back.length = 0;
+      // Beside its list the tab already open has nothing more to show.
+      if (!from && mode === state.mode && !narrow.matches) { draw(); return; }
+      const label = from && (from.label || modes[state.mode]);
+      leave(() => {
+        const row = from && find(mode, nameOf(key));
+        state.want = null;
+        state.mode = mode;
+        state.reading = !!row;
+        state.after = state.mode === 0;
+        if (row) {
+          page().query = '';
+          page().key = row.key;
+        }
+      }, { label, open: from ? 'link' : 'tab' });
+      draw({ focus: from ? 'detail' : undefined });
+      if (from) root.querySelector('.trq-return')?.scrollIntoView({ block: 'start' });
+    }
+
+    // What a place looked like, beyond its address.
+    const spot = () => state ? { key: page().key, query: page().query, after: state.after, y: window.scrollY,
+      open: [...root.querySelectorAll('.trq-grid details')].map(d => d.open) } : null;
+
+    // Shows the place a link or the browser's Back and Forward ask for.
+    function show(mode, item, was) {
+      if (!state || mode < 0) return;
+      remember();
+      const closing = state.reading && state.mode === mode && !item;
+      const row = find(mode, item);
       state.mode = mode;
-      state.reading = false;
-      state.after = state.mode === 0;
-      if (key && data.groups[mode].some(r => r.key === key)) {
-        page().query = '';
-        page().key = key;
-        state.reading = true;
-      }
-      draw({ focus: linked ? 'detail' : undefined });
-      if (linked) root.querySelector('.trq-return')?.scrollIntoView({ block: 'start' });
-      changed();
+      state.reading = !!row;
+      // A step the plan still being made may yet have.
+      state.want = item && !row && data.waiting ? item : null;
+      state.after = was?.after ?? state.mode === 0;
+      if (was?.query != null) page().query = was.query;
+      if (row) {
+        page().key = row.key;
+        if (!rows().includes(row)) page().query = '';
+      } else if (!narrow.matches) page().key = was?.key ?? null;
+      draw({ focus: closing && narrow.matches ? 'list' : undefined });
+      if (was?.open) root.querySelectorAll('.trq-grid details').forEach((d, i) => { if (i < was.open.length) d.open = was.open[i]; });
+      if (was?.y != null) window.scrollTo(0, was.y);
+      state.at = place().item;
+      places.replace(place());
     }
 
     const options = () => root.querySelector('.trq-options');
@@ -210,10 +278,13 @@ const EmployeePlanView = (() => {
       if (!e.target.matches('[data-search], [data-order]')) return;
       page()[e.target.matches('[data-search]') ? 'query' : 'sort'] = e.target.value;
       page().scroll = 0;
-      state.reading = false;
-      if (e.target.matches('[data-search]')) page().key = null;
+      leave(() => {
+        state.want = null;
+        // Sorting beside the open entry leaves it open.
+        if (e.target.matches('[data-search]')) page().key = null;
+        state.reading = state.reading && !narrow.matches && !!page().key;
+      });
       draw();
-      changed();
     });
     root.addEventListener('click', e => {
       const button = e.target.closest('[data-queue]');
@@ -226,17 +297,10 @@ const EmployeePlanView = (() => {
       remember();
       const [cmd, n] = button.dataset.queue.split('-');
       if (cmd === 'mode') go(Number(n));
-      else if (cmd === 'return') {
-        const back = state.back.pop();
-        Object.assign(state, { mode: back.mode, after: back.after, reading: back.reading });
-        state.pages[state.mode] = back.page;
-        draw();
-        root.querySelectorAll('.trq-grid details').forEach((d, i) => { d.open = back.open[i]; });
-        window.scrollTo(0, back.y);
-        changed();
-        back.resume?.();
-      } else if (cmd === 'back') {
-        state.reading = false;
+      else if (cmd === 'return') places.back('link');
+      else if (cmd === 'back') {
+        if (places.back('list')) return;
+        leave(() => { state.want = null; state.reading = false; }, {});
         draw({ focus: 'list' });
       } else if (cmd === 'review') {
         const { key } = rows()[index()], { reviewed } = page();
@@ -259,7 +323,7 @@ const EmployeePlanView = (() => {
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
         remember();
-        select(index() + (e.key === 'ArrowRight' ? 1 : -1));
+        select(index() + (e.key === 'ArrowRight' ? 1 : -1), e.repeat);
       }
     });
 
@@ -268,13 +332,26 @@ const EmployeePlanView = (() => {
       const samePlayer = data?.player === next.player;
       data = next;
       if (!players.has(data.player)) players.set(data.player, {
-        mode: 0, back: [], after: true, reading: false,
+        mode: 0, after: true, reading: false, want: null, at: null,
         pages: modes.map(() => ({ key: null, scroll: 0, query: '', sort: '', reviewed: new Set() })),
       });
       state = players.get(data.player);
+      if (state.want) {
+        const row = find(state.mode, state.want);
+        if (row) {
+          page().key = row.key;
+          state.reading = true;
+        }
+        if (row || !data.waiting) state.want = null;
+      }
       draw({ preserve: samePlayer });
+      // The plan changed under the step on show: its address goes with it.
+      if (samePlayer && state.at !== place().item) leave(() => {});
     };
-    render.go = (name, key, linked) => go(modes.findIndex(m => m.toLowerCase() === name), key, linked);
+    const modeOf = name => modes.findIndex(m => m.toLowerCase() === name);
+    render.go = (name, key, from) => go(modeOf(name), key, from);
+    render.show = (name, item, was) => show(modeOf(name), item, was);
+    render.spot = spot;
     return render;
   }
   return { mount };

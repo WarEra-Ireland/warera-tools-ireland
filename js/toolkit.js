@@ -130,7 +130,18 @@ const ToolkitShell = (() => {
 
   // --- Tool switcher ---
   // The card above the tool opens the list of every tool.
+  // On a phone the page stays still behind the open list (the stylesheet's
+  // doing), so the list has to fit under the card. With too little room there,
+  // the page first scrolls the card to the top.
+  const phone = matchMedia('(max-width: 900px)');
+  const LIST_ROOM = 320;   // px
+  const placeList = () => $side.style.setProperty('--list-top', `${Math.max(0, $side.getBoundingClientRect().bottom)}px`);
   function setNavOpen(open) {
+    if (open && phone.matches) {
+      const { top, bottom } = $side.getBoundingClientRect();
+      if (innerHeight - bottom < LIST_ROOM && top > 0) window.scrollBy({ top: Math.ceil(top) + 1, behavior: 'instant' });
+      placeList();
+    }
     $side.classList.toggle('open', open);
     $navToggle.setAttribute('aria-expanded', String(open));
   }
@@ -171,18 +182,21 @@ const ToolkitShell = (() => {
   new ResizeObserver(() => {
     const height = $side.classList.contains('pinned') ? $side.getBoundingClientRect().height : pinnedHeight();
     document.documentElement.style.setProperty('--pinned-switch', `${height}px`);
+    if ($side.classList.contains('open')) placeList();
   }).observe($side, { box: 'border-box' });
 
   /* ── URLs ───────────────────────────────────────────────
    *  Each tool keeps its own URL (#advisor?u=<name>), which the router hands
    *  to the shell, so moving between tools goes through the address bar:
    *  every move is a history entry, and Back returns to the previous tool.
-   *  The overview is #home?u=<name>. */
-  function go(view, params) {
+   *  The overview is #home?u=<name>. A page that was only waiting for a name
+   *  gives its entry up to the loaded one (`replace`): it would fill the name
+   *  in again on Back. */
+  function go(view, params, { replace = false } = {}) {
     const qs = params.toString();
     const hash = `#${view}${qs ? `?${qs}` : ''}`;
     if (hash === location.hash) return false;
-    location.hash = hash;
+    if (replace) location.replace(hash); else location.hash = hash;
     return true;
   }
   function openTool(tool) {
@@ -419,6 +433,7 @@ const ToolkitShell = (() => {
     const tool = state.pendingTool || (USERNAME_DRIVEN.has(state.active) ? state.active : null);
     if (refresh) clearToolCache(tool === 'wealth' ? ['search', 'user', 'wealthHistory'] : null);
     state.pendingTool = null;
+    const nameless = view => location.hash.slice(1).split('?')[0] === view && !hashParams().get('u') && !NAME_OPTIONAL.has(view);
     if (tool) {
       state.routeName = u;
       // The open tool keeps its other settings (tab, sort) for the new name,
@@ -428,9 +443,11 @@ const ToolkitShell = (() => {
       params.set('u', u);
       if (refresh && state.active === tool) {
         state.params = params;
+        // Read again, whatever the tool has: another name is still a step of its own.
+        if (u.toLowerCase() !== hashParams().get('u')?.toLowerCase()) writeHash(tool, params, { push: !nameless(tool) });
         driveActive(true);
-      } else if (!go(tool, params)) driveActive(refresh);
-    } else if (!state.active) go('home', new URLSearchParams({ u }));
+      } else if (!go(tool, params, { replace: nameless(tool) })) driveActive(refresh);
+    } else if (!state.active) go('home', new URLSearchParams({ u }), { replace: nameless('home') });
   }
 
   /* ── Wire-up ────────────────────────────────────────────── */
@@ -470,7 +487,8 @@ const ToolkitShell = (() => {
 
   // Hand the borrowed views back when leaving the toolkit.
   window.addEventListener('hashchange', () => {
-    const view = location.hash.replace(/^#/, '').split('?')[0] || 'home';
+    setNavOpen(false);
+    const view = location.hash.replace(/^#/, '').split('?')[0] || 'dashboard';
     if (view !== 'home' && !TOOLS.includes(view) && state.mounted) {
       unwatchNames();
       restoreAll();

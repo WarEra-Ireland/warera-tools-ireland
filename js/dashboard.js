@@ -889,19 +889,26 @@ const DashboardTool = (() => {
   }
 
   window.addEventListener('hashchange', () => {
-    const view = location.hash.replace(/^#/, '').split('?')[0] || 'home';
+    const view = location.hash.replace(/^#/, '').split('?')[0] || 'dashboard';
     if (view !== 'dashboard' && mounted) { stopTrainingWatch(); mounted = false; }
   });
 
   /* ── Wire-up ─────────────────────────────────────────────────────── */
-  $load.addEventListener('click', () => run(true));
-  $username.addEventListener('keydown', e => { if (e.key === 'Enter') run(true); });
+  // Another player is a step Back returns from. The page that was waiting for
+  // a name gives its entry up, since it would fill the name in again.
+  function submit(refresh) {
+    const u = $username.value.trim(), shown = hashParams().get('u');
+    if (u && u.toLowerCase() !== shown?.toLowerCase()) writeHash('dashboard', new URLSearchParams({ u }), { push: !!shown });
+    run(refresh);
+  }
+  $load.addEventListener('click', () => submit(true));
+  $username.addEventListener('keydown', e => { if (e.key === 'Enter') submit(true); });
   if ($resetOrder) $resetOrder.addEventListener('click', () => {
     try { localStorage.removeItem(LAYOUT_KEY); } catch { /* storage off */ }
     withFlip(() => arrange(colsOf().length));
     syncResetOrder();
   });
-  RecentPlayers.mount($recent, u => { $username.value = u; run(); });
+  RecentPlayers.mount($recent, u => { $username.value = u; submit(); });
 
   return {
     activate(params) {

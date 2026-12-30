@@ -450,7 +450,11 @@ const MUTool = (() => {
 
   $filter.addEventListener('click', e => {
     const btn = e.target.closest('.seg-btn');
-    if (btn) setFilter(btn.dataset.muFilter);
+    if (!btn) return;
+    setFilter(btn.dataset.muFilter);
+    const params = hashParams();
+    if (filterState === 'all') params.delete('filter'); else params.set('filter', filterState);
+    writeHash('mu', params, { push: true });
   });
   $refresh.addEventListener('click', () => { clearToolCache(['mu', 'muLeague', 'user']); load(loadedFor ?? ''); });
   $showInactiveOwners.checked = showInactiveOwners;
@@ -477,13 +481,13 @@ const MUTool = (() => {
     /**
      * Called every time this view becomes active. Loads only when the
      * player (?u=, none = Ireland) differs from the one on show, the last
-     * load failed, or on refresh. ?filter= is applied every time.
+     * load failed, or on refresh. ?filter= is applied every time, and none
+     * lists every unit.
      * @param {URLSearchParams} [params]
      * @param {{refresh?: boolean}} [opts]
      */
     activate(params, { refresh = false } = {}) {
-      const filterParam = params?.get('filter');
-      if (filterParam) setFilter(filterParam);
+      setFilter(params?.get('filter'));
       const u = (params?.get('u') || '').trim();
       if (!refresh && !loadFailed && loadedFor !== null && u.toLowerCase() === loadedFor.toLowerCase()) return;
       load(u);

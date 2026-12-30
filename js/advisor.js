@@ -403,6 +403,7 @@ const AdvisorTool = (() => {
     $howto.classList.remove('hidden');
   }
 
+  let runId = 0;
   async function run() {
     const username = $username.value.trim();
     if (!username) { $username.focus(); return; }
@@ -417,6 +418,8 @@ const AdvisorTool = (() => {
     params.set('u', username);
     writeHash('advisor', params);
 
+    // A run still going for another player is overtaken: its result is dropped.
+    const id = ++runId;
     $go.disabled = true;
     $hint.classList.add('hidden');
     setStatus('');
@@ -424,15 +427,18 @@ const AdvisorTool = (() => {
     $howto.classList.add('hidden');
     steps.reset();
     try {
-      lastResult = await analyse(username);
+      const result = await analyse(username);
+      if (id !== runId) return;
+      lastResult = result;
       RecentPlayers.remember(lastResult.username);
       steps.fadeOut(400);
       render();
     } catch (e) {
+      if (id !== runId) return;
       steps.hide();
       setStatus(e.message, true);
     } finally {
-      $go.disabled = false;
+      if (id === runId) $go.disabled = false;
     }
   }
 

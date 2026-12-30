@@ -10,8 +10,10 @@
  *    #advisor?u=Name      Migration Advisor auto-running for "Name"
  *    #clockin             Managers (empty)
  *    #clockin?u=Name      Managers auto-running for "Name"
+ *    #clockin?tab=companies  Managers with the Companies tab open
  *    #training            Employee Training card guide (no username)
  *    #loot                Loot Advisor (no username)
+ *    #loot?mode=buy       Loot Advisor for buying in (mode=own: for loot held)
  *    #battle-loot         Battle Loot Finder (empty)
  *    #battle-loot?u=Name  Battle Loot Finder auto-running for "Name"
  *    #lend-token          Lend the tools an API token (linked from the footer)
@@ -29,7 +31,11 @@
  *  Idempotency: activate(params) runs every time a view becomes active,
  *  not just on first mount. Tools handle being called repeatedly: MU
  *  and the advisor only re-run if the username changed. This is what makes hash edits like #advisor to #advisor?u=Name
- *  pick up the new param without a full reload.
+ *  pick up the new param without a full reload, and what Back and Forward
+ *  rely on: they activate the tool with the params of the entry they reach.
+ *  So what a tool opens (a tab, a detail, another player) is written with
+ *  writeHash(…, { push: true }), and activate() must show it from the params
+ *  alone. Rewrites that aren't a step of the player's never push.
  *
  *  Navigation: the tabs sit in the header. Within the Tools tab, users
  *  click into tools via the cards; the brand title returns to the

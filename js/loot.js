@@ -464,7 +464,13 @@ const LootAdvisorTool = (() => {
     const mode = hit('[data-loot-mode]'), buy = hit('[data-loot-buy]');
     const roll = hit('[data-loot-roll]'), rarity = hit('[data-loot-rarity]');
     if (mode) {
+      // The question left is named too: #loot alone opens the one asked last.
+      const q = hashParams();
+      q.set('mode', view.mode);
+      writeHash('loot', q);
       view.mode = mode.dataset.lootMode;
+      q.set('mode', view.mode);
+      writeHash('loot', q, { push: true });
       view.pick = null;
       remember();
     }
@@ -487,8 +493,15 @@ const LootAdvisorTool = (() => {
 
   let started = false;
   return {
-    // Loads the market once; the refresh button reads it again.
-    activate() {
+    // Loads the market once; the refresh button reads it again. ?mode=own|buy
+    // picks the question; without it, the one asked last.
+    activate(params) {
+      const asked = params?.get('mode');
+      if (asked !== view.mode && MODES.some(([k]) => k === asked)) {
+        view.mode = asked;
+        view.pick = null;
+        render();
+      }
       if (started) return;
       started = true;
       load();

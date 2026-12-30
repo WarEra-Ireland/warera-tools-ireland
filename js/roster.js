@@ -104,7 +104,8 @@ const RosterTool = (() => {
   let sortKey    = 'name';
   let sortDir    = 'asc';
   let filters    = freshFilters();
-  let running    = false;
+  let runId      = 0;
+  let loadingKey = null;   // the country being loaded
 
   /* ═══════════════════════════════════════════════════════════════════
    *  COUNTRY PICKER
@@ -146,7 +147,7 @@ const RosterTool = (() => {
       return;
     }
     countryKey = key;
-    try { writeHash('roster', new URLSearchParams({ country: countryKey })); } catch {}
+    try { writeHash('roster', new URLSearchParams({ country: countryKey }), { push: true }); } catch {}
     if ($search) $search.value = '';
     if ($dropdown) { $dropdown.classList.add('hidden'); $dropdown.innerHTML = ''; }
     run();
@@ -760,16 +761,18 @@ const RosterTool = (() => {
   }
 
   async function run() {
-    if (running) return;
     const country = countries[countryKey] || countries[DEFAULT_COUNTRY];
 
-    running = true;
+    // A country still loading is overtaken: its result is dropped.
+    const id = ++runId;
+    loadingKey = countryKey;
     setStatus('');
     setRateLimitHandler(reportRateLimit);
     $content.innerHTML = `<div class="rs-loading"><span class="rs-spinner"></span>Loading ${escapeHtml(country.label)} citizens…</div>`;
 
     try {
       const citizens = await fetchAllCitizens(country.id);
+      if (id !== runId) return;
       if (!citizens.length) {
         $content.innerHTML = `<div class="rs-empty">No citizens returned. The data service may be down — try again in a minute.</div>`;
         return;
@@ -777,8 +780,11 @@ const RosterTool = (() => {
 
       $content.innerHTML = `<div class="rs-loading"><span class="rs-spinner"></span>Loading ${citizens.length} player profiles…</div>`;
       const hydrated = await fetchFullProfiles(citizens);
+      if (id !== runId) return;
 
-      muInfo = await fetchMuNames(hydrated);
+      const names = await fetchMuNames(hydrated);
+      if (id !== runId) return;
+      muInfo = names;
       allRows = hydrated.map(buildRow);
 
       // Reset view state for the fresh dataset.
@@ -789,12 +795,13 @@ const RosterTool = (() => {
       wireControls();
       applyView();
     } catch (e) {
+      if (id !== runId) return;
       $content.innerHTML = '';
       setStatus(e.message, true);
     } finally {
-      running = false;
+      if (id === runId) loadingKey = null;
       // Only release it if it's still ours, matching makeSteps.
-      if (getRateLimitHandler() === reportRateLimit) setRateLimitHandler(null);
+      if (id === runId && getRateLimitHandler() === reportRateLimit) setRateLimitHandler(null);
     }
   }
 
@@ -811,13 +818,15 @@ const RosterTool = (() => {
       const c = (get('country') || DEFAULT_COUNTRY).toLowerCase();
       const token = ++activation;
       if (!countries[c]) {
+        runId++;
+        loadingKey = null;
         $content.innerHTML = '<div class="rs-loading"><span class="rs-spinner"></span></div>';
         try { await loadCountries(); } catch (e) { if (token === activation) setStatus(e.message, true); }
         if (token !== activation) return;
       }
       countryKey = countries[c] ? c : DEFAULT_COUNTRY;
       try { writeHash('roster', new URLSearchParams({ country: countryKey })); } catch {}
-      run();
+      if (loadingKey !== countryKey) run();
     },
   };
 })();

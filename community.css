@@ -10,6 +10,8 @@
   display: flex;
   gap: 2px;
   padding: 0 32px;
+  max-width: 1400px;              /* main's centred column */
+  margin: 0 auto;
 }
 .tabs[hidden] { display: none; }
 

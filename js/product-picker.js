@@ -828,6 +828,7 @@ const ProductPickerTool = (() => {
     });
   }
 
+  let runId = 0;
   async function run() {
     const username = $username.value.trim();
     if (!username) { $username.focus(); return; }
@@ -836,6 +837,8 @@ const ProductPickerTool = (() => {
     params.set('u', username);
     writeHash('products', params);
 
+    // A run still going for another player is overtaken: its result is dropped.
+    const id = ++runId;
     $go.disabled = true;
     $hint.classList.add('hidden');
     [$bestCard, $incomeCard, $prodCard, $compCard, $mobile].forEach(el => el.classList.add('hidden'));
@@ -847,10 +850,13 @@ const ProductPickerTool = (() => {
       if (!user) throw new Error(`No War Era user found with username "${username}".`);
       await checkAlliance(user);
       steps.setStep(1, 'done', { count: `→ ${user.username}` });
-      model = await loadModel(user, steps.setStep, { includeSpecialisations: true });
+      const loaded = await loadModel(user, steps.setStep, { includeSpecialisations: true });
+      if (id !== runId) return;
+      model = loaded;
       // Spare tools, as Employee Training sees them (cached per account).
       steps.setStep(3, 'active', { sub: 'Reading tool history for switches' });
       const toolLog = await EmployeeTrainingTool.loadToolLog(model.switchInputs.userId).catch(err => { console.warn('[products] tool history failed', err); return null; });
+      if (id !== runId) return;
       steps.setStep(3, 'done', { sub: '', count: `${Object.keys(model.prices).length} priced` });
       try { model.switches = switchModel(model, { toolLog }); } catch (err) {
         console.warn('[products] switch model failed', err);
@@ -863,10 +869,11 @@ const ProductPickerTool = (() => {
       steps.fadeOut(400);
       render();
     } catch (e) {
+      if (id !== runId) return;
       steps.hide();
       setStatus(e.message, true);
     } finally {
-      $go.disabled = false;
+      if (id === runId) $go.disabled = false;
     }
   }
 

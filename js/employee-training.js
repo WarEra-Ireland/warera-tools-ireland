@@ -2,8 +2,11 @@
  *  EMPLOYEE TRAINING  (#training)
  *
  *  Planner, Train, Hire, Employees and Companies share the same list and
- *  detail layout. The hash stores the view and selected directory item.
+ *  detail layout. The hash stores the view and the entry opened from it.
  *  Older tab and emp links open the corresponding comparison in a dialog.
+ *  Each tab, entry, comparison and employee opened is a step in the browser's
+ *  history (writeState); a dialog's Close and a detail's way back go up it
+ *  (HistoryTrail).
  *
  *  All rankings come from EmployeeCore (js/employee-core.js), which
  *  prices each card as the production points it adds over the
@@ -82,7 +85,8 @@ const EmployeeTrainingTool = (() => {
   // Comparisons for one employee share a picker.
   const EMP_TABS = ['train', 'keep'];
   // The open tab; emp is an employee asked for by the link, until the team loads.
-  const view = { tab: 'overview', emp: null, mode: 'planner', item: null, restore: false };
+  // restore: view and item are still to be shown, as `spot` left them.
+  const view = { tab: 'overview', emp: null, mode: 'planner', item: null, restore: false, spot: null };
   // The background planner's latest result (EmployeeAssignments onResult).
   let plan = null, lastPlan = null;
   // The planner's result, or while it runs again (or waits to, after a
@@ -1585,6 +1589,8 @@ const EmployeeTrainingTool = (() => {
         metric('No manager', team.companies.filter(x => !x.company.disabledAt && x.manager === null).length)),
     };
     const pending = !blocked && market && refining();
+    // Whether steps are still to come: a link's step waits for them.
+    const waiting = !blocked && (!market || !plan || !!pending);
     const settings = openTool('assignments', 'Full report');
     const warnings = [];
     if (display && result.excluded.length) {
@@ -1604,7 +1610,7 @@ const EmployeeTrainingTool = (() => {
       ${warnings.length ? `<p class="tr-warn">${escapeHtml(warnings.join(' · '))} · ${settings}</p>` : ''}`;
     const pause = blocked ? 'A training choice is awaiting confirmation. <button type="button" class="tr-link" data-reload>Reload employees</button>' : '';
     drawPlan({
-      player: team.username, groups: [steps, train, hire, staff, companies], metrics, planned: !!display, pending, stats, notice, breakdown,
+      player: team.username, groups: [steps, train, hire, staff, companies], metrics, planned: !!display, pending, waiting, stats, notice, breakdown,
       empty: pause ? [pause, pause, pause] : [
         planRunning() ? 'Comparing company assignments and tools…' : `${display ? 'No changes recommended.' : 'No plan available.'} ${settings}`,
         pending ? 'Checking training priorities…' : `No pending hands or recommended trainings. ${openTool('train', 'Training cards')}`,
@@ -1669,6 +1675,7 @@ const EmployeeTrainingTool = (() => {
       if (!view.restore && team?.username !== loaded.username) {
         view.mode = 'planner';
         view.item = null;
+        view.spot = null;
         view.restore = true;
       }
       team = loaded;
@@ -1823,23 +1830,40 @@ const EmployeeTrainingTool = (() => {
     return `${h.card === 'wildCard' ? 'Wild card' : cardTitle(c) || h.card}${did.length ? `: ${did.join(', ')}` : ''}`;
   }
 
-  // Existing tab links open the corresponding detail over its parent view.
-  function writeState() {
-    if (!team || location.hash.replace(/^#/, '').split('?')[0] !== 'training') return;
+  const onPage = () => location.hash.split('?')[0] === '#training';
+
+  // The address of what is on show. `step`: the player went here, a new entry
+  // in the browser's history with this state (HistoryTrail.next); without it
+  // the entry on show is brought up to date.
+  function writeState(step) {
+    if (!team || !onPage()) return;
+    // Another account's address waits for that account to load. If it couldn't,
+    // the next step is taken in the one still on show.
+    const named = hashParams().get('u');
+    if (named && named.toLowerCase() !== team.username.toLowerCase() && (busy || !step)) return;
     const params = new URLSearchParams({ u: team.username });
     if (view.mode !== 'planner') params.set('view', view.mode);
     if (view.item) params.set('item', view.item);
     if (view.tab !== 'overview') params.set('tab', view.tab);
     if (input.pick) params.set('emp', input.pick);
-    writeHash('training', params);
+    writeHash('training', params, step && { push: true, state: step });
   }
 
-  function showTab(tab, { reveal = false } = {}) {
-    const panel = Object.hasOwn(panels, tab) && location.hash.split('?')[0] === '#training';
+  // Kept with an entry as it is left, for coming back to it.
+  function keepSpot() {
+    if (team && onPage()) history.replaceState({ ...history.state, spot: { ...drawPlan.spot(), top: $inspector.open ? $inspector.scrollTop : 0 } }, '');
+  }
+
+  // `step`: the player opened it. `write: false`: its address follows with the next step.
+  function showTab(tab, { reveal = false, step = false, write = true } = {}) {
+    const panel = Object.hasOwn(panels, tab) && onPage();
+    const opens = panel && view.tab === 'overview';
     view.tab = panel ? tab : 'overview';
-    if (view.restore && team && location.hash.split('?')[0] === '#training') {
+    if (view.restore && team && onPage()) {
+      const { mode, item, spot } = view;
       view.restore = false;
-      drawPlan.go(view.mode, view.item);
+      view.spot = null;
+      drawPlan.show(mode, item, spot);
     }
     const pane = tab === 'settings' ? 'assignments' : tab;
     for (const p of $inspector.querySelectorAll('[data-pane]')) p.hidden = !panel || p.dataset.pane !== pane;
@@ -1861,7 +1885,13 @@ const EmployeeTrainingTool = (() => {
         row.scrollIntoView({ block: 'center' });
       }
     }
-    writeState();
+    if (write) writeState(step && HistoryTrail.next(opens ? 'dialog' : undefined));
+  }
+
+  // Closes the comparison: back to the page it was opened over, or, when a
+  // link opened it, that page in its place.
+  function closePanel() {
+    if (!HistoryTrail.climb('dialog')) showTab('overview');
   }
 
   // Point at the planner's step for an employee on the plan report.
@@ -1876,8 +1906,9 @@ const EmployeeTrainingTool = (() => {
   // Select an employee, from the picker or a button elsewhere on the page.
   function selectEmployee(id, tab = view.tab) {
     if (!findEmployee(id)) return;
+    keepSpot();
     if (id !== input.pick) { useEmployee(id); liveSync.sync(); }
-    showTab(tab, { reveal: true });
+    showTab(tab, { reveal: true, step: true });
   }
   // From the side list: scroll the page to the top of the work area, where
   // the sticky list sits whole on screen. The list scrolls back by the same
@@ -1886,8 +1917,9 @@ const EmployeeTrainingTool = (() => {
   function selectFromSide(id) {
     if (!findEmployee(id)) return;
     const was = $side.querySelector(`[data-side-emp="${CSS.escape(id)}"]`)?.getBoundingClientRect().top;
+    keepSpot();
     if (id !== input.pick) { useEmployee(id); liveSync.sync(); }
-    showTab(view.tab);
+    showTab(view.tab, { step: true });
     $inspector.scrollTop = 0;
     const $on = $side.querySelector(`[data-side-emp="${CSS.escape(id)}"]`);
     if (!$on) return;
@@ -1916,10 +1948,21 @@ const EmployeeTrainingTool = (() => {
   function mount() {
     drawPlan = EmployeePlanView.mount(document.getElementById('tr-plan-view'), {
       esc: escapeHtml, productIcon, lineup: companyLineup,
-      navigate(mode, item) {
-        view.mode = mode;
-        view.item = item;
-        writeState();
+      places: {
+        leaving: keepSpot,
+        push({ mode, item, label, spot }, open) {
+          // A profile linked from a comparison takes the comparison's place.
+          if (open === 'link' && $inspector.open) showTab('overview', { write: false });
+          Object.assign(view, { mode, item });
+          writeState(open === 'link' ? { up: { link: 1 }, label } : open === 'tab' ? { spot } : { ...HistoryTrail.next(open), spot });
+        },
+        replace({ mode, item }) {
+          if (view.restore) return;   // a link's place is still to be shown
+          Object.assign(view, { mode, item });
+          writeState();
+        },
+        back: open => HistoryTrail.climb(open),
+        from: () => onPage() && HistoryTrail.has('link') ? history.state.label : null,
       },
     });
     assignments = EmployeeAssignments.mount(document.getElementById('tr-assignments-body'), {
@@ -1946,10 +1989,14 @@ const EmployeeTrainingTool = (() => {
     $username.addEventListener('keydown', ev => { if (ev.key === 'Enter') runLoad($username.value); });
     RecentPlayers.mount($recent, u => { if (!busy) { $username.value = u; runLoad(u); } });
     window.addEventListener('hashchange', () => {
-      if ($inspector.open && location.hash.split('?')[0] !== '#training') $inspector.close();
+      if (onPage()) return;
+      arrived = false;
+      if ($inspector.open) $inspector.close();
     });
+    // Closed by the browser (Escape, a phone's Back) or by leaving the page.
     $inspector.addEventListener('close', () => {
-      if (!$inspector.open && view.tab !== 'overview') showTab('overview');
+      if ($inspector.open || view.tab === 'overview') return;
+      if (onPage()) closePanel(); else showTab('overview');
     });
     $shell.addEventListener('pointermove', careerHover);
     window.addEventListener('resize', careerResize);
@@ -1959,17 +2006,10 @@ const EmployeeTrainingTool = (() => {
       if (profile) {
         if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
         ev.preventDefault();
-        const { tab } = view;
-        const top = $inspector.scrollTop;
-        const origin = $inspector.open ? {
-          label: panels[tab][1],
-          resume() { showTab(tab); $inspector.scrollTop = top; },
-        } : {};
-        if ($inspector.open) showTab('overview');
-        drawPlan.go(profile.dataset.profile, profile.dataset.id, origin);
+        drawPlan.go(profile.dataset.profile, profile.dataset.id, { label: $inspector.open ? panels[view.tab][1] : null });
         return;
       }
-      if (ev.target.closest('[data-dismiss]')) { showTab('overview'); return; }
+      if (ev.target.closest('[data-dismiss]')) { closePanel(); return; }
       const b = ev.target.closest('button'); if (!b) return;
       if (b.dataset.empSort) {
         const key = b.dataset.empSort;
@@ -1981,10 +2021,10 @@ const EmployeeTrainingTool = (() => {
       if (b.dataset.goTab) {
         if (b.dataset.goCompany) hire.setCompany(b.dataset.goCompany);
         if (b.dataset.goEmp) selectEmployee(b.dataset.goEmp, b.dataset.goTab);
-        else showTab(b.dataset.goTab, { reveal: true });
+        else { keepSpot(); showTab(b.dataset.goTab, { reveal: true, step: true }); }
         if (b.dataset.goTab === 'assignments' && b.dataset.goEmp) focusPlanStep(b.dataset.goEmp);
       }
-      else if (b.dataset.planOpen !== undefined) { showTab('assignments', { reveal: true }); assignments.reveal(); }
+      else if (b.dataset.planOpen !== undefined) { keepSpot(); showTab('assignments', { reveal: true, step: true }); assignments.reveal(); }
       else if (b.dataset.sideEmp) selectFromSide(b.dataset.sideEmp);
       else if (b.dataset.career !== undefined) handCareers.start();
       else if (b.dataset.careerChart !== undefined) { careerChartOpen = !careerChartOpen; renderResult(); }
@@ -2028,7 +2068,8 @@ const EmployeeTrainingTool = (() => {
     mounted = true;
   }
 
-  return {
+  let activation = 0, arrived = false;
+  const tool = {
     summary,
     // The account's tool history (cached per account), for Top Products' switch model.
     loadToolLog,
@@ -2036,27 +2077,40 @@ const EmployeeTrainingTool = (() => {
     watch(fn) { watchers.add(fn); return () => watchers.delete(fn); },
     activate(params, { refresh = false } = {}) {
       if (!mounted) mount();
+      const token = ++activation;
       // A dashboard preload is not a visit to Employee Training.
+      // Back and Forward within the page leave the notice as it is.
       const notice = document.getElementById('tr-experiment');
-      try {
+      if (!arrived) try {
         notice.open = !localStorage.getItem('tr-experiment-seen');
         localStorage.setItem('tr-experiment-seen', '1');
       } catch { notice.open = true; }
+      arrived = true;
       const u = params?.get('u') || '';
       const tab = params?.get('tab');
       view.tab = Object.hasOwn(panels, tab) ? tab : 'overview';
       const mode = params?.get('view');
       view.mode = ['planner', 'train', 'hire', 'employees', 'companies'].includes(mode) ? mode : panels[view.tab]?.[0] || 'planner';
       view.item = params?.get('item') || null;
+      // Used once: what the player changes here next would be out of date.
+      view.spot = history.state?.spot || null;
+      if (view.spot) history.replaceState({ ...history.state, spot: { key: view.spot.key } }, '');
       view.restore = true;
       const emp = params?.get('emp') || null;
       // The router puts the active player in the link when there is one.
       const who = u;
       if (!$username.value) $username.value = who;
-      if (who && (refresh || who.toLowerCase() !== team?.username?.toLowerCase())) { view.emp = emp; runLoad(who); return; }
+      const shown = () => !who || who.toLowerCase() === team?.username?.toLowerCase();
+      // An account still loading (Back pressed meanwhile, or the Dashboard's)
+      // may not be this one: look again once it is in.
+      if (busy) loading.then(() => { if (token === activation && onPage() && !shown()) tool.activate(params); });
+      if (refresh && who || !shown()) { view.emp = emp; runLoad(who); return; }
       if (!team) return;
       if (emp && emp !== input.pick && findEmployee(emp)) useEmployee(emp);
+      const top = view.spot?.top;
       showTab(view.tab);
+      if (top && $inspector.open) $inspector.scrollTop = top;
     },
   };
+  return tool;
 })();

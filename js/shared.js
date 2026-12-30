@@ -316,23 +316,74 @@ function formatDate(v) {
  *  router.js). The page's real query string (?bypass=1, ?proxy=…) sits
  *  before the fragment and has to stay there, so writes rebuild the whole
  *  URL rather than appending location.search after the hash.
- *  replaceState doesn't fire hashchange, so a tool can call writeHash from
- *  inside activate() without looping. A bypass=1 in the hash is kept, so the
- *  alliance gate still sees it after a tool rewrites its route.
+ *  Neither pushState nor replaceState fires hashchange, so a tool can call
+ *  writeHash from inside activate() without looping. A bypass=1 in the hash
+ *  is kept, so the alliance gate still sees it after a tool rewrites its
+ *  route.
+ *
+ *  Browser history: a step the player takes to another tab, view, player or
+ *  detail is written with { push: true }, so Back returns to where they were;
+ *  Back and Forward then fire hashchange and the router activates the tool
+ *  with that entry's params. Everything else (a name's proper spelling,
+ *  defaults filled in, a refresh, a recalculation, a sort or filter in place)
+ *  rewrites the entry on show, which keeps its history.state.
  */
 function hashParams() {
   return new URLSearchParams(location.hash.split('?')[1] || '');
 }
 
-function writeHash(view, params) {
+function writeHash(view, params, { push = false, state = null } = {}) {
   params = new URLSearchParams(params || '');
   if (hashParams().get('bypass') === '1') params.set('bypass', '1');
   const qs = params.toString();
   const hash = qs ? `#${view}?${qs}` : `#${view}`;
-  if (location.hash !== hash) {
-    history.replaceState(null, '', location.pathname + location.search + hash);
-  }
+  if (location.hash === hash) return;
+  const url = location.pathname + location.search + hash;
+  if (push) history.pushState(state, '', url);
+  else history.replaceState(history.state, '', url);
 }
+
+/*
+ *  The way back up from a detail opened over a list, a dialog over a page, or
+ *  a page linked from another. Each history entry counts how many steps up
+ *  each of those is (history.state.up), so the page's own Close or Back goes
+ *  to the entry it was opened from. Adding an entry there instead would leave
+ *  the browser's Back reopening what was just closed.
+ */
+const HistoryTrail = (() => {
+  // Browsers keep 50 entries: a way up longer than that may have lost its top.
+  const LONGEST = 45;
+  let climbing = false;
+  window.addEventListener('popstate', () => { climbing = false; });
+  const stepsUp = name => {
+    const n = history.state?.up?.[name];
+    return n > 0 && n <= LONGEST ? n : 0;
+  };
+  return {
+    // Whether the entry on show was opened from a `name` that is still there.
+    has: name => stepsUp(name) > 0,
+    // The state for a new entry one step on from this one. `open`: what this
+    // step opens (the entry on show is its way up). `label` names the page a
+    // linked one was opened from, for as long as the way back to it is kept.
+    next(open) {
+      const up = {};
+      for (const [name, n] of Object.entries(history.state?.up || {})) up[name] = n + 1;
+      if (open) up[open] = 1;
+      return { up, label: history.state?.label };
+    },
+    // Goes to the entry `name` was opened from; false when there is none (the
+    // page was opened by a link). A second press while it goes does nothing.
+    climb(name) {
+      if (climbing) return true;
+      const n = stepsUp(name);
+      if (!n) return false;
+      climbing = true;
+      setTimeout(() => { climbing = false; }, 1000);
+      history.go(-n);
+      return true;
+    },
+  };
+})();
 
 /**
  * Read the bypass flag from the URL. Lifts the alliance gate

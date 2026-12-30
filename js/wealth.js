@@ -79,11 +79,14 @@ const WealthMonitorTool = (() => {
 
 
   // ── Look-up flow ────────────────────────────────────────────────
+  let submitId = 0;
   async function handleSubmit() {
     const raw = $username.value.trim();
     if (!raw) { showStatus('warn', 'Please enter an in-game username.'); $username.focus(); return; }
     if (raw.length > 40) { showStatus('warn', 'Username looks too long. Please double-check.'); return; }
 
+    // A look-up still going for another player is overtaken: its result is dropped.
+    const id = ++submitId;
     $submit.disabled = true;
     $statsCard.classList.add('hidden');
     $chartCard.classList.add('hidden');
@@ -107,6 +110,7 @@ const WealthMonitorTool = (() => {
 
       // The alliance gate. ?bypass=1 (query or hash) lifts it.
       await checkAlliance(user);
+      if (id !== submitId) return;
       steps.setStep(1, 'done', { count: `→ ${user.username}` });
 
       // Shareable URL + remember the verified name as a quick-pick chip.
@@ -119,6 +123,7 @@ const WealthMonitorTool = (() => {
       const live = await fetchCurrentWealth(user._id);
       if (!live) { steps.markActiveAsError('No wealth data'); throw new Error(`Couldn't read wealth for ${user.username}.`); }
       const hist = await wealthHistory(user._id).catch(() => null);
+      if (id !== submitId) return;
       historySnaps = (hist && Array.isArray(hist.snapshots)) ? hist.snapshots : [];
       steps.setStep(2, 'done');
       steps.fadeOut(300);
@@ -127,10 +132,11 @@ const WealthMonitorTool = (() => {
       chart.user = user._id;
       renderResults();
     } catch (e) {
+      if (id !== submitId) return;
       steps.markActiveAsError(e.message);
       showStatus('error', escapeHtml(e.message) + lendLink(e.message));
     } finally {
-      $submit.disabled = false;
+      if (id === submitId) $submit.disabled = false;
     }
   }
 

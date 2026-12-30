@@ -143,13 +143,13 @@ const DonationDrawTool = (() => {
     return `${storagePrefix(config.countryId)}:draw:v1:` + encodeURIComponent(periodKey(config));
   }
 
-  function writeConfigHash(config) {
+  function writeConfigHash(config, how) {
     const params = new URLSearchParams();
     if (config.username) params.set('u', config.username);
     params.set('start', config.startIso);
     params.set('end', config.endIso);
     params.set('min', config.minimumText);
-    writeHash('donation-draw', params);
+    writeHash('donation-draw', params, how);
   }
 
   // The header names the country on show. Static HTML says Ireland, the
@@ -928,7 +928,10 @@ const DonationDrawTool = (() => {
       $roll.disabled = true;
       return;
     }
-    requestLoad(makeConfig(startMs, endMs, minimum, $username.value.trim()));
+    const config = makeConfig(startMs, endMs, minimum, $username.value.trim());
+    // Another period, minimum or player is a step Back returns from.
+    if (!currentConfig || configKey(config) !== configKey(currentConfig)) writeConfigHash(config, { push: true });
+    requestLoad(config);
   }
 
   function toggleDonorRow(row) {
@@ -991,8 +994,7 @@ const DonationDrawTool = (() => {
         setStatus(`Invalid selected period: ${parsed.error}`, true);
         return;
       }
-      const sameConfig = currentConfig && configKey(currentConfig) === configKey(parsed.config);
-      if (loadPromise && sameConfig) return;
+      if (loadPromise && requestedConfigKey === configKey(parsed.config)) return;
       requestLoad(parsed.config);
     },
   };
