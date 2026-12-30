@@ -1,6 +1,7 @@
 /*
  *  THE GAME'S WINDOWS
- *  The windows of the game's that the tools mark (Train, Recruit, Craft),
+ *  The windows of the game's that the tools mark (Train, Recruit, Craft, an
+ *  employee's event),
  *  each found on the page by the components a mark needs. A game update can
  *  change those. The marks are then gone, and nothing on the page says why.
  *
@@ -21,7 +22,7 @@ const GameWindows = (() => {
   // before all of it is, and it can be looked at many times in that moment.
   const LOOKS = 4, APART = 500;
   // Each window's name in the game, its title by the message's id, and what shows that there is something to mark:
-  // one of `texts`, messages by their ids, or the open `tab`, by its key.
+  // one of `texts`, messages by their ids, or the open `tab`, by its key. A window without a title of its own goes by that.
   const SIGNS = {
     // "Tap a card to look at it.", "Pick one, the others are lost.", and the button's "Pick a card" and "Pick …".
     train: { name: 'Train', title: '+0cOZb', texts: ['/xd7CC', '/UkyRh', 'hWGJ3o', 'mhNEl6'] },
@@ -29,6 +30,8 @@ const GameWindows = (() => {
     recruit: { name: 'Recruit', title: 'mnL248', texts: ['kqA/hn'] },
     // Its other tab crafts tools, which carry no marks.
     craft: { name: 'Craft', title: 'UTfQwZ', tab: 'gear' },
+    // Titled by the kind of event. The button's "Pick an option", until one is chosen.
+    event: { name: 'Event', title: null, texts: ['TSPG6w'] },
   };
   // The windows the game has changed, by kind, with what of them is missing.
   const changed = new Map(), noted = new Set();

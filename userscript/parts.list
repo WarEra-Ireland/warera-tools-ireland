@@ -39,6 +39,7 @@ userscript/src/page-sketch.js
 userscript/src/model-check.js
 @model-worker
 userscript/src/model-worker.js
+js/employee-event-table.js
 userscript/src/training-card.js
 userscript/src/guide-rules.js
 userscript/src/guide.js
@@ -52,6 +53,9 @@ userscript/src/hire-marks.js
 userscript/src/train-rules.js
 userscript/src/train-window.js
 userscript/src/train-marks.js
+js/employee-event-rules.js
+userscript/src/event-window.js
+userscript/src/event-marks.js
 userscript/src/fighting-list.js
 userscript/src/fighting-view.js
 userscript/src/diagnostics.js

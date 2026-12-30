@@ -1,7 +1,7 @@
 /*
  *  THE MARKS ON A DEALT HAND
  *  The game's Recruit and Train windows alike show a hand in a row of
- *  cards. Each card carries a mark with what it is worth, and under the row
+ *  cards, and an employee's event its answers in a column of them. Each card carries a mark with what it is worth, and under the row
  *  goes one line saying what to do, or a bar while the hand is judged.
  *
  *    HandMarks.keep({ name, attribute, seen, hand, size, draw, judge })

@@ -15,6 +15,8 @@ js/economy-snapshot.js
 js/economy-plans.js
 js/employee-summary.js
 userscript/src/step-list.js
+js/employee-event-table.js
+js/employee-event-values.js
 userscript/src/summary-worker.js
 js/fighting-core.js
 js/fighting-inputs.js

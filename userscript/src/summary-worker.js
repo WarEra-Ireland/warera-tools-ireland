@@ -53,6 +53,12 @@
  *          picked from as the site's Train tab does it, on the team of the
  *          last summary once it is planned (trainOf); `employee` their id,
  *          the rest as the game's Train window has the hand
+ *    { kind: 'summary:event', n, event, prices }
+ *        → { type: 'summary:event', n, event }: what each answer to an
+ *          employee's event is worth on that team (eventOf); `event` as
+ *          EventValues takes it, but for an answer's `def`, which may be
+ *          left out for the one EventTable has; `prices` of items the
+ *          market's trades leave out, a unit
  *  A newer summary takes the place of one still being worked out.
  *
  *  The planner inputs are the site's defaults: the ones a player saved on
@@ -290,7 +296,7 @@
       // New hands on the bench, kept with the extension: given with each hand asked about, told back once more are judged.
       benchKept: EmployeeSummary.benchShelf({ read: () => kept.bench ?? null, write: o => { kept.bench = o; kept.benchTold = false; } }),
     });
-    held = Object.assign(kept, { actions, market });
+    held = Object.assign(kept, { actions, market, trades: { ...rawMarket.trades }, readAt: rawMarket.at });
     function stop() {
       live = false;
       actions.dropPricing();
@@ -571,6 +577,21 @@
     };
   }
 
+  // An event's answers valued (EventValues), once the team is planned and
+  // its trainings valued: { name, options, best, notes, quits (names, by
+  // answer), days (what the figures look ahead) }.
+  async function eventOf({ event, prices = {} }, tell) {
+    const h = held;
+    if (!h) return { error: 'Your employees have not been read yet.' };
+    await usable(h, tell);
+    if (h.gone) return held && held !== h ? eventOf({ event, prices }, tell) : { error: 'Your employees have not been read yet.' };
+    const { actions } = h, [self] = event.participants, { error, records, ...work } = actions.eventWork(self);
+    if (error) return { error };
+    const v = EventValues.price(event, { ...work, session: actions.sessionFor(self), record: id => records[id] ?? null, now: Date.now(),
+      price: code => prices[code] ?? EmployeeCore.tradePrice(h.trades[code], h.readAt) });
+    return { ...v, name: actions.findEmployee(self).emp.name, quits: v.quits.map(ids => ids.map(id => actions.findEmployee(id)?.emp.name).filter(Boolean)), days: Math.round(work.snapshot.days) };
+  }
+
   // Tells the page how far the answer to `data` is.
   const teller = ({ kind, n }) => (stage, done = null, of = null) => self.postMessage({ type: `${kind}:progress`, n, stage, done, of });
 
@@ -581,6 +602,11 @@
     if (data.kind === 'summary:train') {
       trainOf(data, teller(data)).catch(error => ({ error: error?.message || String(error) }))
         .then(train => self.postMessage({ type: 'summary:train', n: data.n, train }));
+      return;
+    }
+    if (data.kind === 'summary:event') {
+      eventOf(data, teller(data)).catch(error => ({ error: error?.message || String(error) }))
+        .then(event => self.postMessage({ type: 'summary:event', n: data.n, event }));
       return;
     }
     if (data.kind === 'summary:hand') {
@@ -602,7 +628,7 @@
   self.onmessage = event => {
     const data = event.data;
     if (typeof data?.kind !== 'string' || !data.kind.startsWith('summary')) { site(event); return; }
-    EmployeeModel.ready.then(() => answer(data), error => self.postMessage({ type: ['summary:tables', 'summary:toolCodes', 'summary:hand', 'summary:train'].includes(data.kind) ? data.kind : 'summary:error', id: data.id, n: data.n,
+    EmployeeModel.ready.then(() => answer(data), error => self.postMessage({ type: ['summary:tables', 'summary:toolCodes', 'summary:hand', 'summary:train', 'summary:event'].includes(data.kind) ? data.kind : 'summary:error', id: data.id, n: data.n,
       error: `Couldn't load the employee model: ${error.message || error}` }));
   };
 })();

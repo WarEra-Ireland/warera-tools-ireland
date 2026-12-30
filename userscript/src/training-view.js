@@ -9,7 +9,8 @@
  *  makes the summary of what was fetched (ModelWorker.summary). Nothing is
  *  fetched or worked out until the view is shown or the game's Recruit or
  *  Train window opens. While a newer summary is worked out, the last whole
- *  one stays on screen.
+ *  one stays on screen. The events that wait for an answer come first
+ *  (EventMarks).
  */
 const TrainingView = (() => {
   // A summary older than this is read again when the view is next shown.
@@ -109,7 +110,7 @@ const TrainingView = (() => {
     // The last whole summary stays until the newer one is whole; with none yet, the one being worked out shows as it grows.
     const shown = whole || coming;
     el.innerHTML = Dock.progress({ stages: STAGES, busy, error, readAt: whole?.at, again: 'Read your employees again', empty: !shown })
-      + (shown ? TrainingCard.card(shown.summary, Guide.listHtml()) : '');
+      + EventMarks.listHtml() + (shown ? TrainingCard.card(shown.summary, Guide.listHtml()) : '');
   }
 
   // The view waits for the game to load the player and the alliance to answer, and follows who they are.
@@ -122,7 +123,7 @@ const TrainingView = (() => {
   Guide.onStale(() => { if (Player.gate().ok && (whole || coming)) load({ hurry: true }); });
 
   const api = {
-    name: 'training', title: 'Employee Training', css: `${TrainingCard.CSS}${Guide.css}`,
+    name: 'training', title: 'Employee Training', get css() { return `${TrainingCard.CSS}${Guide.css}${EventMarks.CSS}`; },
     // The full tool, for the player the game says is playing.
     get href() { return `#training${Player.me()?.username ? `?u=${encodeURIComponent(Player.me().username)}` : ''}`; },
     mount(node) {
@@ -143,6 +144,8 @@ const TrainingView = (() => {
     teamAt: () => given && given.username === Player.me()?.username ? given.at : null,
     /** Why the last read or summary failed, or null. */
     failed: () => error || null,
+    /** Draws the view again: something beside the summary is another. */
+    redraw: () => render(),
     /** Whether the employees are being read. */
     reading: () => ['player', 'companies', 'employees'].includes(busy?.stage),
     /** Reads them again however fresh they are, unless they are being read: for a hand that shows they are behind the game. */

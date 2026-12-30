@@ -115,6 +115,7 @@ const DiagnosticsView = (() => {
       `Craft window: ${CraftWindow.report()}`,
       `Recruit window: ${CandidateCards.report()} · ${HireMarks.report()}`,
       `Train window: ${TrainWindow.report()} · ${TrainMarks.report()}`,
+      `Event window: ${EventWindow.report()} · ${EventMarks.report()}`,
       `Guide: ${Guide.report()}`,
       `Listening to the game: ${GameData.isListening() ? 'yes' : 'no'}`,
       `The game's own copy of its data: ${PAGE_LINK.live()}`,

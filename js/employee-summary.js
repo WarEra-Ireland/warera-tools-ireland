@@ -935,7 +935,7 @@ const EmployeeSummary = (() => {
       const key = JSON.stringify([objectId(t), objectId(m), todayUtc(), settings]);
       if (keepSessionMemo.key !== key) {
         const prepared = EA.snapshotOf(t, m, settings);
-        keepSessionMemo = { key, toolboxValue: prepared.snapshot?.toolboxValue || 0,
+        keepSessionMemo = { key, snapshot: prepared.snapshot || null, toolboxValue: prepared.snapshot?.toolboxValue || 0,
           session: prepared.snapshot ? EP.keepSession({ ...prepared.snapshot, ppValue: m.ppValue }) : null };
       }
       return keepSessionMemo;
@@ -1029,6 +1029,26 @@ const EmployeeSummary = (() => {
     function plannedSession() {
       const { snapshot } = plannedSnapshot();
       return plannedMemo.session ??= snapshot ? EP.keepSession({ ...snapshot, ppValue: host.market.ppValue }) : keepSession();
+    }
+    // What the answers to an event of someone's are weighed on, as data a
+    // worker can be sent: { snapshot (the team as sessionFor has it for them,
+    // seen over the longest career in it; companies the planner can't
+    // reproduce are `excluded`), from (the snapshot of that session), pp,
+    // energy, toolbox, records (their company's employees by id) }, the
+    // first two the same objects while they hold. Or { error }.
+    const overCareers = new WeakMap();
+    function eventWork(id) {
+      const { team, market } = host, found = findEmployee(id);
+      if (!found) return { error: team.missing?.length ? "This employee isn't among those read: not all of your companies loaded." : "This employee isn't among yours as last read." };
+      if (!canAct(found.emp, found.entry)) return { error: `${found.emp.name}'s company is disabled, so nothing here changes what you earn.` };
+      if (!(market.ppValue > 0)) return { error: "Prices didn't load, so nothing can be valued." };
+      const snapshot = countedAt(id) !== null && plannedSnapshot().snapshot || keepSession() && keepSessionMemo.snapshot;
+      if (!snapshot) return { error: "Your team couldn't be put together for the model." };
+      if (!overCareers.has(snapshot)) {
+        const s = EP.withExclusions(snapshot), out = new Set(s.companies.filter(c => c.excluded).map(c => c.id));
+        overCareers.set(snapshot, { snapshot: { ...s, days: EA.careerDays(s.employees.filter(e => !out.has(e.company))) || s.days }, from: { ...snapshot, ppValue: market.ppValue } });
+      }
+      return { ...overCareers.get(snapshot), pp: market.ppValue, energy: energyValue().value, toolbox: toolboxValue(), records: Object.fromEntries(found.entry.employees.map(e => [e._id, e])) };
     }
     // The keep session of the team once every move of the plan is made, for
     // someone idle today whom it puts to work.
@@ -2326,7 +2346,7 @@ const EmployeeSummary = (() => {
 
     return {
       productFor, companyName, actionEmployees, allEmployees, findEmployee,
-      plannerSettings, keepSession, modelOf, prepareCardPricing, pricingJob, plannedTool, plannedTools, plannedMove, benched, benchedWhy, isOff, opens, closes, planTeam, countedAt, countedNames, awaitingPlan, sessionFor, toolboxValue, loadKey, actsHere, waitingHands,
+      plannerSettings, keepSession, modelOf, prepareCardPricing, pricingJob, plannedTool, plannedTools, plannedMove, benched, benchedWhy, isOff, opens, closes, planTeam, countedAt, countedNames, awaitingPlan, sessionFor, eventWork, toolboxValue, loadKey, actsHere, waitingHands,
       handRows, withQuotes, careerArrangement, careerInputs, handCareer, feedRows, energyValue, dailyActions, energyCurve, selfWorkValue, overflowWork, keepRows, keepAhead,
       scoutsLeft, rerollPrices, newcomerImpact, hireImpact, plannedStaff, roomPlanned, onceOf, onceText, priceCandidate, hirePlaces, placesKnown, placesSteps, placesUnvalued, placements, handVerdict, benchVerdict, benchReady,
       mismatchOf, energyNow, energyFull, energyActions, actionPerDay, actionDetail, trainTagged, refining, teamTotals, summary,

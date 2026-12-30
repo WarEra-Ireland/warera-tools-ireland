@@ -63,10 +63,14 @@ js/
   employee-model.js Loads the employee model (WASM) on the page and in the planner worker
   wasm/           Built employee model: no-modules glue + .wasm (wasm/build.sh or wasm/fetch.sh; not in git)
   employee-training.js Employee Training (#training)
-  employee-hand-view.js    A dealt hand in words and drawn (also runs in Node, as do the next five)
+  employee-hand-view.js    A dealt hand in words and drawn (also runs in Node, as do the next nine)
   employee-hand-careers.js Every dealt hand priced and played out over simulated careers
   employee-live-sync.js    Keeps the loaded team in step with the game
   employee-priorities.js   The Planner's Train and Hire rows
+  employee-events.js       The Planner's events to answer, from the extension's list
+  employee-event-table.js  The game's events: answers, chances, outcomes
+  employee-event-values.js What each answer is worth
+  employee-event-rules.js  An event in words
   employee-profile.js      An opened employee: stats, happiness, career, assignment, traits
   employee-hire-form.js    The Hire tab
   sp-advisor-core.js Skill Point Advisor rules (cost curve, skill formulas)

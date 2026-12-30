@@ -1,6 +1,6 @@
 /* Runs EmployeePlanner.recommend, its longer search, card pricing, the keep
  * step, what trainings are worth, each company's best switch, new hands on
- * the bench and career simulations off the UI thread,
+ * the bench, the answers to events and career simulations off the UI thread,
  * all in the employee model: recommend's search, cardSession's and
  * keepSession's module sessions, and careerOptions' `career` handle driven
  * a few transitions at a time by EmployeeCareer.run. The other scripts hold
@@ -196,6 +196,23 @@ function judgeBench({ kind, scripts, about, i, rec }) {
     } else self.postMessage({ type: 'bench:judged', i, value: rec ? EmployeeSummary.judgeTyped(bench, rec) : EmployeeSummary.judgeDealt(bench, i) });
   } catch (error) { self.postMessage({ type: kind, i, error: error.message || String(error) }); }
 }
+// --- Events' answers ---
+// What each answer to each of `asks` ({ event, work }) is worth: `event` as
+// EventValues takes it, `work` as EmployeeSummary's eventWork gives it, with
+// the `prices` of items by code. `scripts`: what weighs them, by address.
+function weighEvents({ scripts, prices, asks }) {
+  if (typeof EventValues === 'undefined') importScripts(...scripts);
+  const sessions = new Map();
+  asks.forEach(({ event, work: { from, records, ...work } }, i) => {
+    let answer;
+    try {
+      if (!sessions.has(from)) sessions.set(from, EmployeePlanner.keepSession(from));
+      answer = EventValues.price(event, { ...work, session: sessions.get(from), record: id => records[id] ?? null, price: code => prices[code] ?? null, now: Date.now() });
+    } catch (error) { answer = { error: error.message || String(error) }; }
+    self.postMessage({ type: 'event', i, answer });
+  });
+  for (const session of sessions.values()) session.free();
+}
 function handle(data) {
   if (data.kind === 'model:version') { self.postMessage({ type: 'model:version', version: EmployeeModel.version, tag: EmployeeModel.tag }); return; }
   if (data.kind === 'compare') { compareAlongside(data); return; }
@@ -204,6 +221,7 @@ function handle(data) {
   if (data.kind === 'outlooks') { outlooks(data); return; }
   if (data.kind === 'switches') { switches(data); return; }
   if (data.kind === 'bench' || data.kind === 'bench:judge') { judgeBench(data); return; }
+  if (data.kind === 'events') { weighEvents(data); return; }
   if (data.kind === 'career:cancel') { careerController?.abort(); return; }
   if (data.kind === 'career') { forecast(data); return; }
   if (data.kind === 'cards:begin') {
@@ -236,6 +254,7 @@ function failed(data, error) {
   else if (data.kind === 'outlooks') self.postMessage({ type: 'outlooks', runId: data.runId, error: message });
   else if (data.kind === 'switches') self.postMessage({ type: 'switches', error: message });
   else if (data.kind === 'bench' || data.kind === 'bench:judge') self.postMessage({ type: data.kind, error: message });
+  else if (data.kind === 'events') data.asks.forEach((_, i) => self.postMessage({ type: 'event', i, answer: { error: message } }));
   else if (data.kind === 'career') self.postMessage({ type: 'career:error', id: data.id, error: message });
   else if (data.kind === 'cards' || data.kind === 'keep') self.postMessage({ generation: data.generation, id: data.id, index: data.index, result: { valid: false, reason: message }, spent: true });
   else if (data.kind === 'compare') data.port.postMessage({ failed: message });

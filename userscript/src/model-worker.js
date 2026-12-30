@@ -41,6 +41,9 @@
  *                                       a dealt hand priced and picked from on it,
  *                                       as soon; onProgress's last stage is 'cards'
  *                                       (`done` of the `of` careers played)
+ *    event(event, { prices, onProgress })
+ *                                       what each answer to an employee's event is
+ *                                       worth on it, as soon
  *
  *  and the fighting build search's (fighting-worker.js has them):
  *
@@ -109,9 +112,10 @@ const ModelWorker = (() => {
     else if (type === 'done') settle(`plan:${data.runId}`, data.result);
     else if (type === 'summary:tables') settle('tables', data, data.error ? Error(data.error) : null);
     else if (type === 'summary:toolCodes') settle(`toolCodes:${data.n}`, data.tools, data.error ? Error(data.error) : null);
-    else if (type === 'summary:hand:progress' || type === 'summary:train:progress') asked.get(`${type.split(':')[1]}:${data.n}`)?.onProgress?.({ stage: data.stage, done: data.done, of: data.of });
+    else if (type === 'summary:hand:progress' || type === 'summary:train:progress' || type === 'summary:event:progress') asked.get(`${type.split(':')[1]}:${data.n}`)?.onProgress?.({ stage: data.stage, done: data.done, of: data.of });
     else if (type === 'summary:hand') settle(`hand:${data.n}`, data.hand, data.error ? Error(data.error) : null);
     else if (type === 'summary:train') settle(`train:${data.n}`, data.train, data.error ? Error(data.error) : null);
+    else if (type === 'summary:event') settle(`event:${data.n}`, data.event, data.error ? Error(data.error) : null);
     else if (type === 'summary:kept') {
       asked.get(`summary:${data.id}`)?.onKept?.(data.kept);
       // A new worker, told this summary again, goes on from them too.
@@ -236,6 +240,11 @@ const ModelWorker = (() => {
     return ask(`train:${n}`, { kind: 'summary:train', n, employee, offers, drawnAt, potential, potentialMax, boosted }, { onProgress });
   }
 
+  function event(event, { prices = {}, onProgress = null } = {}) {
+    const n = next++;
+    return ask(`event:${n}`, { kind: 'summary:event', n, event, prices }, { onProgress });
+  }
+
   // The fighting build search wanted now: one at a time, as the summary.
   let fought = 0;
   const SEARCHED_AGAIN = 'A newer search replaced the one this was asked of.';
@@ -252,7 +261,7 @@ const ModelWorker = (() => {
   }
 
   return {
-    start, plan, tables, toolCodes, summary, hurry, hand, train, fighting, fightingOwn,
+    start, plan, tables, toolCodes, summary, hurry, hand, train, event, fighting, fightingOwn,
     running: () => !!worker,
     // Whether nothing asked of the worker is still unanswered.
     idle: () => asked.size === 0,

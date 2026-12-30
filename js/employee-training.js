@@ -163,12 +163,35 @@ const EmployeeTrainingTool = (() => {
     },
   });
 
+  // The events waiting for an answer, first among the Planner's rows.
+  const events = EmployeeEvents.create({ actions,
+    get team() { return team; },
+    pending: () => !market || !!actions.refining(),
+    prices: async codes => Object.fromEntries(await Promise.all(codes.map(async code => {
+      if (code !== 'scraps') return [code, EC.tradePrice(trades?.of[code], trades?.at)];
+      const book = await trpc('tradingOrder.getTopOrders', { itemCode: code }, { retry: true }).catch(() => null);
+      return [code, Math.max(0, ...(book?.buyOrders || []).map(o => o.price)) || null];
+    }))),
+    workerFactory: EmployeeAssignments.plannerWorker, scripts: EmployeeAssignments.eventScripts,
+    onChange: () => renderAfter(['team']),
+    ui: { esc: escapeHtml, employeeLink: e => employeeLink(e), companyLink: c => companyLink(c), productIcon },
+  });
+  // Answered in the game meanwhile, or come since: asked for again on the way back to the page.
+  async function rereadEvents() {
+    const id = team?.userId;
+    if (!id || busy || !pageShown()) return;
+    const { events: waiting } = await askExtension(id);
+    if (team?.userId === id && events.take(id, waiting)) renderAfter(['team']);
+  }
+
   // --- Market: product margins over the PP value ---
+  // The latest trades it was made of, { of: { item code: trades }, at }.
+  let trades = null;
   let marketPending = false;
   function refreshMarket() {
     if (marketPending) return marketLoad;
     marketPending = true;
-    marketLoad = EmployeeTeam.market({ sample: EC.PRICE_TRADES.sample }).then(EmployeeSummary.marketOf)
+    marketLoad = EmployeeTeam.market({ sample: EC.PRICE_TRADES.sample }).then(raw => { trades = { of: raw.trades, at: raw.at }; return EmployeeSummary.marketOf(raw); })
       .then(m => { market = m; })
       .catch(err => { console.warn('[training] product prices failed', err); market = { ppValue: null, list: [], types: {}, rarity: {} }; })
       .finally(() => { marketPending = false; });
@@ -690,17 +713,19 @@ const EmployeeTrainingTool = (() => {
    * extension has it (askExtension), sets the log right. */
   const toolReads = new Map();
   /* The browser extension's in-game tools see what the site can't: the
-   * game's own list of the player's tools, and the plan they show. Asked for
-   * a player's, the extension answers in the page: { tools, plans }, `tools`
-   * as EmployeeAssignments.toolLogOf takes it and `plans` as
-   * EmployeeKeptPlan's take does, each null where it has none. Where nobody
+   * game's own list of the player's tools, the plan they show and the
+   * events waiting for an answer. Asked for
+   * a player's, the extension answers in the page: { tools, plans, events },
+   * `tools` as EmployeeAssignments.toolLogOf takes it, `plans` as
+   * EmployeeKeptPlan's take does and `events` as EmployeeEvents' does, each
+   * null where it has none. Where nobody
    * hears the question there is no extension, and nothing to wait for. */
   const EXTENSION_MS = 1000;
   const askExtension = userId => new Promise(resolve => {
-    const done = ({ tools = null, plans = null } = {}) => {
+    const done = ({ tools = null, plans = null, events = null } = {}) => {
       document.removeEventListener('irish-tools:kept', hear);
       clearTimeout(late);
-      resolve({ tools: Number.isFinite(tools?.at) && Array.isArray(tools.tools) ? tools : null, plans });
+      resolve({ tools: Number.isFinite(tools?.at) && Array.isArray(tools.tools) ? tools : null, plans, events });
     };
     const hear = e => { const kept = JSON.parse(e.detail); if (kept.userId === userId) done(kept); };
     const late = setTimeout(done, EXTENSION_MS);
@@ -708,7 +733,8 @@ const EmployeeTrainingTool = (() => {
     if (document.dispatchEvent(new CustomEvent('irish-tools:ask', { detail: userId, cancelable: true }))) done();
   });
   async function loadToolLog(userId, onProgress = null) {
-    const { tools: mine, plans } = await askExtension(userId);
+    const { tools: mine, plans, events: waiting } = await askExtension(userId);
+    events.take(userId, waiting);
     // The plan worked out here an hour ago would be shown instead.
     if (plans && EmployeeKeptPlan.shelf(() => localStorage, userId).take(plans)) kept.drop(userId, 'plan');
     let read = toolReads.get(userId);
@@ -1741,6 +1767,8 @@ const EmployeeTrainingTool = (() => {
       context: `${task.kind} · ${plural(result.days, 'day')}`, careerGain: gainLabel(task.value),
       daily: gainLabel(task.value / result.days) + '/day',
     })) : [];
+    // They run out, so they come first.
+    const toAnswer = blocked ? [] : events.rows();
     // What to train before the plan's steps, since a new card can change
     // where someone works best: the waiting hands, and the trainings the
     // energy on hand pays for.
@@ -1805,7 +1833,7 @@ const EmployeeTrainingTool = (() => {
       ${warnings.length ? `<p class="tr-warn">${escapeHtml(warnings.join(' · '))} · ${settings}</p>` : ''}`;
     const pause = blocked ? 'A training choice is awaiting confirmation. <button type="button" class="tr-link" data-reload>Reload employees</button>' : '';
     drawPlan({
-      player: team.username, groups: [[...first, ...steps], train, hire, staff, companies], metrics, planned: !!display, pending, waiting, stats, notice, breakdown,
+      player: team.username, groups: [[...toAnswer, ...first, ...steps], train, hire, staff, companies], metrics, planned: !!display, pending, waiting, stats, notice, breakdown,
       empty: pause ? [pause, pause, pause] : [
         planRunning() ? 'Comparing company assignments and tools…' : `${display ? 'No changes recommended.' : 'No plan available.'} ${settings}`,
         pending ? 'Checking training priorities…' : `No pending hands or recommended trainings. ${openTool('train', 'Training cards')}`,
@@ -2276,7 +2304,7 @@ const EmployeeTrainingTool = (() => {
       updateEnergyTile();
       liveSync.tick();
     }, 1000);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) liveSync.sync(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { liveSync.sync(); rereadEvents(); } });
     window.addEventListener('focus', () => liveSync.sync());
     mounted = true;
   }

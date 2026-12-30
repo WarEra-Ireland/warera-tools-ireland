@@ -4287,6 +4287,12 @@ html[data-theme="light"] .view[data-view="fighting-build"] { --sk-orange: #c2410
 #tr-plan-view .trq-best > :is(b, small) { color: var(--accent); }
 .trq-next > p { margin: 12px 0 0; font-size: 12px; }
 
+/* The answers to an event: each with its terms under it, its worth beside it and as a bar. */
+.trq-answers { display: grid; gap: 14px; margin: 16px 0; padding: 0; list-style: none; }
+.trq-answers li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: baseline; }
+.trq-answers small { grid-column: 1; }
+.trq-answers .trq-worth { grid-column: 1 / -1; height: 8px; }
+
 /* A company's line in the staff list: its product, and its slots as dots. */
 .trq-lineup h4 { margin: 12px 0 8px; }
 .trq-lineup h4 .tr-product-icon { width: 26px; height: 26px; object-fit: contain; }

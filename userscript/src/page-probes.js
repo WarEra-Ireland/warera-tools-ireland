@@ -325,15 +325,39 @@ const PageProbes = (() => {
     },
 
     /**
+     * An employee's event in a dialog, the script's own marks (`mark`, their
+     * attribute) left out: { options ([{ index (its place among the event's),
+     * at, def (the answer as the game's settings have it) }]), event (as the
+     * game's server gave it, or null) }.
+     */
+    event(els, dialog, mark) {
+      const options = new Map();
+      let event = null;
+      els.forEach((el, at) => {
+        if (el.hasAttribute(mark) || el.closest(`[${mark}]`)) return;
+        for (let fiber = fiberOf(el), up = 0; fiber && up < CLIMB; up++, fiber = fiber.return) {
+          const props = propsOf(fiber), shown = props?.event;
+          if (props?.optionDef && props.option && Array.isArray(shown?.options) && 'isDefault' in props) {
+            const index = shown.options.indexOf(props.option);
+            if (index >= 0 && !options.has(index)) options.set(index, { index, at, def: plain(props.optionDef) });
+            event ??= plain(shown);
+            break;
+          }
+        }
+      });
+      return { options: [...options.values()], event };
+    },
+
+    /**
      * Whether a dialog is a window by its signs (GameWindows): { titled (its
-     * title is the message `title`), filled (it shows one of the messages
-     * `texts`, or has `tab` open among its tabs; not looked for in another
-     * window) }.
+     * title is the message `title`; with none given, whether it is filled),
+     * filled (it shows one of the messages `texts`, or has `tab` open among
+     * its tabs; not looked for in another window) }.
      */
     signs(els, dialog, title, texts, tab) {
       // The nearest title is the window's own: one further up is of a window this one was opened from.
-      const own = above(dialog, UP, p => p.title == null ? null : { id: p.title.props?.id ?? null });
-      if (own?.id !== title) return { titled: false, filled: false };
+      const own = title && above(dialog, UP, p => p.title == null ? null : { id: p.title.props?.id ?? null });
+      if (title && own?.id !== title) return { titled: false, filled: false };
       const said = new Set(texts);
       const filled = els.some(el => {
         for (let fiber = fiberOf(el)?.return; fiber && typeof fiber.type !== 'string' && fiber.tag !== 4; fiber = fiber.return) {
@@ -342,7 +366,7 @@ const PageProbes = (() => {
         }
         return false;
       });
-      return { titled: true, filled };
+      return { titled: !!title || filled, filled };
     },
 
     /** The item tiles among pictures, but a picture in a box the script marked (`mark`): [{ at, id, code, record, equipped }]. */

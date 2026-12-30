@@ -975,6 +975,8 @@ const EmployeeAssignments = (() => {
   // What a planner worker that judges new hands loads besides
   // (EmployeeSummary's `judges`), at the page's own addresses.
   const judgeScripts = () => ['economy-core', 'employee-assignments', 'employee-summary'].map(name => scriptOf(name).src);
+  // And one that weighs the answers to events (EmployeeEvents).
+  const eventScripts = () => ['economy-core', 'employee-assignments', 'employee-event-table', 'employee-event-values'].map(name => scriptOf(name).src);
   // The planner worker, loading the same script versions as the page.
   function plannerWorker() {
     const tag = name => scriptOf(name)?.getAttribute('src')?.match(/[?&]v=([\w.-]+)/)?.[1] || '';
@@ -1975,6 +1977,6 @@ const EmployeeAssignments = (() => {
     return { reset, request, reprioritize, cancel, get generation() { return generation; },
       dispose() { generation++; stopAll(); batches.clear(); } };
   }
-  return { mount, busyBar, timedBar, plannerWorker, judgeScripts, plannerWorkers: cardWorkers, searchLonger, sanitize, savedSettings, loadedSettings, correctionsLeft, isWhole, snapshotOf, snapshotSteps, inSteps, nextTask, turnedOn, runRange, picksRunning, teamAfter, selfWorkIn, selfWorkPrice, savedSpecializations, dailyTrainings, trainingsADay, careerDays, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planView, planTasks, planBrief, toolTiers, toolItems, toolNames, toolLabel, equippedTool, toolTile, toolHtml };
+  return { mount, busyBar, timedBar, plannerWorker, judgeScripts, eventScripts, plannerWorkers: cardWorkers, searchLonger, sanitize, savedSettings, loadedSettings, correctionsLeft, isWhole, snapshotOf, snapshotSteps, inSteps, nextTask, turnedOn, runRange, picksRunning, teamAfter, selfWorkIn, selfWorkPrice, savedSpecializations, dailyTrainings, trainingsADay, careerDays, daysMissed, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planView, planTasks, planBrief, toolTiers, toolItems, toolNames, toolLabel, equippedTool, toolTile, toolHtml };
 })();
 if (typeof module !== 'undefined') module.exports = EmployeeAssignments;

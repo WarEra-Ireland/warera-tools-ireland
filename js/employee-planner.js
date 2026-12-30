@@ -77,11 +77,12 @@ const EmployeePlanner = (() => {
     if (s.employees.some(e => has(e, 'anchor'))) notes.push("This counts Anchor's output penalty but not its protection against quitting.");
     return notes;
   }
-  // Who may quit (check::may_quit) of rows { id, minHappiness }, as text;
-  // `h` is `s` decoded.
+  // Who may quit (check::may_quit) of rows { id, minHappiness }: the rows'
+  // places, and the same as text. `h` is `s` decoded.
+  const risks = (rows, h) => Array.from(api().quitRisks(h, rows));
   function riskWarnings(s, rows, h) {
     const at = new Map(s.employees.map((e, i) => [e.id, i]));
-    return Array.from(api().quitRisks(h, rows), k => {
+    return risks(rows, h).map(k => {
       const r = rows[k];
       return `${s.employees[at.get(r.id)].name}'s projected happiness reaches ${num(r.minHappiness, 1)} and they may quit. Earnings assume they stay.`;
     });
@@ -95,6 +96,8 @@ const EmployeePlanner = (() => {
       return { valid: true, ...result, warnings: riskWarnings(snapshot, result.employees, h), coverage: coverage(snapshot), arrangement, excluded: excludedList(snapshot) };
     });
   }
+  // The ids of those who may quit, of the `employees` evaluate gave for `snapshot`.
+  const mayQuit = (snapshot, employees) => decoded(snapshot, h => risks(employees, h).map(k => employees[k].id));
 
   // `employees` once those in `place` (id to company) work there, just
   // arrived: { employees, changed }, `changed` the companies someone left or
@@ -985,6 +988,6 @@ const EmployeePlanner = (() => {
       tool: Object.hasOwn(equipment, e.id) ? equipment[e.id] : Object.hasOwn(assigned, e.id) ? assigned[e.id] : e.equipped?.id ?? null }));
   }
 
-  return { careerOptions, planArrangement, trainingOutlooks, awayNote, evaluate, weighStages, moved, reported, withExclusions, switchContext, recommend, recommendWith, outputOnlySearch, longerSession, newcomerGain, searchLonger, priceSets, retool, singleSwitches, cardSession, keepSession };
+  return { careerOptions, planArrangement, trainingOutlooks, awayNote, evaluate, mayQuit, weighStages, moved, reported, withExclusions, switchContext, recommend, recommendWith, outputOnlySearch, longerSession, newcomerGain, searchLonger, priceSets, retool, singleSwitches, cardSession, keepSession };
 })();
 if (typeof module !== 'undefined') module.exports = EmployeePlanner;

@@ -16,11 +16,13 @@ const HandBar = (() => {
     plan: [1, 'Planning assignments'], values: [1, 'Valuing trainings'], keep: [1, 'Valuing trainings'],
     hands: [2, 'Judging this hand', 'Comparing with new hands'],
     cards: [2, 'Judging this hand', 'Playing out careers'],
+    event: [2, 'Weighing the answers'],
   };
 
   /**
    * What a hand still being judged waits for: `at` is { stage (Employee
-   * Training's, 'hands' for candidates or 'cards' for training cards),
+   * Training's, 'hands' for candidates, 'cards' for training cards or
+   * 'event' for an event's answers),
    * done, of (new hands' candidates judged, or careers played) }, or null
    * before anything is known. { text, steps: [{ width, fill (0 to 1, or
    * null: under way, no telling how far) }], part (0 to 1, of the whole bar) }.
@@ -40,7 +42,7 @@ const HandBar = (() => {
     says.style.fontVariantNumeric = 'tabular-nums';
     bar.style.cssText = 'display:flex;gap:3px;margin-top:4px;';
     bar.setAttribute('role', 'progressbar');
-    bar.setAttribute('aria-label', 'Judging this hand');
+    bar.setAttribute('aria-label', 'Working it out');
     bar.setAttribute('aria-valuemin', '0');
     bar.setAttribute('aria-valuemax', '100');
     for (const width of STEPS) {
