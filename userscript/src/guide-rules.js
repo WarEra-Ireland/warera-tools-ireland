@@ -20,7 +20,8 @@
  *                                    `pick` what the marks say of the hand in the open window (HireRules' and
  *                                    TrainRules' pick), null while they are still being worked out,
  *                                    `wrong` when the plan counts a tool the player doesn't have,
- *                                    `held` how many of each item the player has by its code, null when not known:
+ *                                    `held` how many of each item the player has by its code, null when not known,
+ *                                    `behind` when the step waits for a new plan, the team having changed since this one:
  *      { key    the stage it is at, the same while the same thing is to be pressed
  *        text   what to do, in words
  *        at     the element to press, by place, or null
@@ -195,13 +196,14 @@ const GuideRules = (() => {
 
   const stage = (key, text, at = null, more = {}) => ({ key, text: text.replace(/\.\.(?=\s|$)/g, '.'), at, drop: null, reach: null, lost: null, tags: [], link: null, asks: false, wait: false, stuck: false, ...more });
 
-  function aim(step, team, seen, { path = LIST, pick = null, held = null, wrong = false, from = null, now = Date.now(), duration = ms => `${Math.ceil(ms / 6e4)} min` } = {}) {
+  function aim(step, team, seen, { path = LIST, pick = null, held = null, wrong = false, behind = false, from = null, now = Date.now(), duration = ms => `${Math.ceil(ms / 6e4)} min` } = {}) {
     const top = seen.windows.at(-1) || null, inTop = x => top && x.in === top.at;
     const button = text => seen.texts.find(t => inTop(t) && t.text === text);
     // The way out of the window on top: a question's Cancel, the window's own button, or the one in its corner.
     const wayOut = () => (top.kind === 'confirm' ? seen.cancel : (button('continue') || button('close'))?.at) ?? seen.closes.find(inTop)?.at ?? null;
     const shut = () => stage('shut', 'Close this window to go on.', wayOut());
     if (wrong && step.group === 'plan') return top ? stage('wrong', "This plan has a tool you don't have any more. Close this window for a new one.", wayOut()) : stage('replan', 'Making a new plan with the tools you have…', null, { wait: true });
+    if (behind) return top ? stage('behind', 'Your team has changed since this plan was made. Close this window for a new one.', wayOut()) : stage('replan', 'Making a new plan for your team as it is now…', null, { wait: true });
     // On the page itself: the element, or the way to it.
     const onPage = (el, company, text, key, more) => {
       if (el) return stage(key, text, el.at, more);
@@ -262,7 +264,7 @@ const GuideRules = (() => {
     const card = () => {
       if (seen.hands.some(h => inTop(h) && h.state === 'picked')) return stage('taken', 'Taking the card…', null, { wait: true });
       if (!pick) return stage('judging', 'Working out which card is best…', null, { wait: true });
-      if (pick.act === 'first') return stage('first', `Move ${pick.who} to ${pick.to} first: the card marked ✓ keeps them where they are.`);
+      if (pick.act === 'first') return stage('first', `Move ${pick.who} to ${pick.to} first: the card marked ✓ keeps them where they are. Close this window.`, wayOut());
       return pick.act === 'take' ? take('Pick the card marked ✓.', 'pick', 'Press Pick.') : stage('hand', 'Read the line under the cards.');
     };
 

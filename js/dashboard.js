@@ -720,8 +720,9 @@ const DashboardTool = (() => {
     const keys = sources.map(x =>
       `<a class="dash-tr-key" href="${x.href}"><i class="${x.key}"></i>${x.label}<b>${money(x.value)}</b></a>`).join('');
     const status = waiting ? `<div class="dash-tr-status" role="status"><span class="dash-spinner"></span>${waiting}…</div>` : '';
-    const plan = c.plan.steps ? `<a class="dash-tr-plan" href="${c.plan.more.href}">
-      <span>${plural(c.plan.steps, 'assignment step')}${c.plan.fewer ? ` to run ${c.plan.fewer.on} of ${c.plan.fewer.today} companies${c.plan.fewer.cost ? `, costs ₿${Figures.num(c.plan.fewer.cost, 2)} a day` : ''}` : ''}${c.plan.cancelled ? ' · search cut short' : ''}</span>Review plan →</a>` : '';
+    // To the Planner, which lists these same steps in the order to do them.
+    const plan = c.plan.steps ? `<a class="dash-tr-plan" href="${c.href()}">
+      <span>${c.plan.first ? `${plural(c.plan.first, 'training')} first, then ` : ''}${plural(c.plan.steps, 'assignment step')}${c.plan.fewer ? ` to run ${c.plan.fewer.on} of ${c.plan.fewer.today} companies${c.plan.fewer.cost ? `, costs ₿${Figures.num(c.plan.fewer.cost, 2)} a day` : ''}` : ''}${c.plan.cancelled ? ' · search cut short' : ''}</span>See steps →</a>` : '';
 
     v.setBody('training', `${missing}
       ${c.reload ? `<div class="dash-note"><span>A training choice was recorded on the Training page. <a href="${c.href()}">Reload your employees there</a> for fresh recommendations.</span></div>` : ''}

@@ -395,6 +395,10 @@ const EmployeePlanner = (() => {
   // Picking which companies run takes more of a search than the module's
   // default allows for (planner::RecommendInput).
   const projectionsFor = s => s.running ? 80000 : undefined;
+  // `companies` once those a plan enables are on and those it disables off.
+  const turned = (companies, { enabled = [], disabled = [] } = {}) => companies.map(c =>
+    enabled.includes(c.id) ? { ...c, disabled: false, bonus: c.onBonus ?? c.bonus, scoutValue: c.onScoutValue ?? c.scoutValue }
+      : disabled.includes(c.id) ? { ...c, disabled: true } : c);
   /* Three figures a plan is weighed with go by which companies run and who
    * works in them: what one more toolbox is worth, each learner's share of
    * a day's trainings, and the seats a Recruiter can scout for. They stay
@@ -408,9 +412,8 @@ const EmployeePlanner = (() => {
   function figuresOf(s, r) {
     const { enabled = [], disabled = [] } = r.running || {};
     if (!enabled.length && !disabled.length || s.running?.trainings == null) return null;
-    const on = new Set(enabled), off = new Set(disabled), at = new Map(r.arrangement.map(a => [a.employee, a.company]));
-    const companies = s.companies.map(c => on.has(c.id) ? { ...c, disabled: false, bonus: c.onBonus ?? c.bonus, scoutValue: c.onScoutValue ?? c.scoutValue }
-      : off.has(c.id) ? { ...c, disabled: true } : c);
+    const at = new Map(r.arrangement.map(a => [a.employee, a.company]));
+    const companies = turned(s.companies, r.running);
     const employees = s.employees.map(e => ({ ...e, company: at.get(e.id) ?? e.company }));
     const works = new Set(companies.filter(c => !c.disabled).map(c => c.id));
     const learners = employees.filter(e => e.potentialLeft > 0 && works.has(e.company)).length;
@@ -435,6 +438,31 @@ const EmployeePlanner = (() => {
       const own = dress(search.result());
       return { ...own, ...(figures ? { figures } : {}), search: { ...r.search, threshold: own.search.threshold, steps: own.search.steps, accepted: own.search.accepted } };
     } finally { search.free(); }
+  }
+  /* What a plan's people make part way through it, as its totals count them:
+   * for each of `stages`, { running, switched, arrangement } (the first two
+   * as in the plan, or left out), evaluate's { value, employees }. Null when
+   * the snapshot can't be planned. A product's concrete is in it; what a company
+   * makes whoever works there (its engine, a manager's pay) is not. */
+  function weighStages(snapshot, plan, stages) {
+    const { errors, s0, h0 } = opened(planning(snapshot));
+    if (errors) return null;
+    h0.free();
+    const sw = switchContext(snapshot.switches), out = [];
+    let shared = null, h = null;
+    try {
+      for (const { running, switched = [], arrangement } of stages) {
+        const key = JSON.stringify([running?.enabled, running?.disabled, switched]);
+        if (key !== shared) {
+          const goods = new Map(switched.map(x => [x.company, x.product]));
+          h?.free(); h = null;
+          h = decode({ ...withFigures(s0, plan.figures), companies: turned(s0.companies, running).map(c => goods.has(c.id) ? sw.retool(c, goods.get(c.id)) : c) });
+          shared = key;
+        }
+        out.push(api().evaluate(h, arrangement));
+      }
+    } finally { h?.free(); }
+    return out;
   }
   const sameCompanies = (a, b) => ['enabled', 'disabled'].every(k => [...a.running?.[k] || []].sort().join() === [...b.running?.[k] || []].sort().join());
   // A search's results as recommend gives them: `name` writes the changes'
@@ -957,6 +985,6 @@ const EmployeePlanner = (() => {
       tool: Object.hasOwn(equipment, e.id) ? equipment[e.id] : Object.hasOwn(assigned, e.id) ? assigned[e.id] : e.equipped?.id ?? null }));
   }
 
-  return { careerOptions, planArrangement, trainingOutlooks, awayNote, evaluate, moved, reported, withExclusions, switchContext, recommend, recommendWith, outputOnlySearch, longerSession, newcomerGain, searchLonger, priceSets, retool, singleSwitches, cardSession, keepSession };
+  return { careerOptions, planArrangement, trainingOutlooks, awayNote, evaluate, weighStages, moved, reported, withExclusions, switchContext, recommend, recommendWith, outputOnlySearch, longerSession, newcomerGain, searchLonger, priceSets, retool, singleSwitches, cardSession, keepSession };
 })();
 if (typeof module !== 'undefined') module.exports = EmployeePlanner;

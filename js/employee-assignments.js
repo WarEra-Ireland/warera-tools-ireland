@@ -644,6 +644,19 @@ const EmployeeAssignments = (() => {
   const toolIcon = t => `<img class="tr-asg-icon" src="images/tool${TOOL_TIERS[t.tier - 1] ? t.tier : 1}.webp" alt="" aria-hidden="true">`;
   // The name in its rarity's colour, as HTML, and with the bonus after it.
   const toolName = t => { const [name, rarity] = TOOL_TIERS[t.tier - 1] || ['Hammer', '']; return `<span class="tr-tool-name"${rarity ? ` data-rarity="${rarity}"` : ''}>${esc(name)}</span>`; };
+  // The hammer on its rarity's ground, over a bar of the capacity left. `t` as
+  // toolNames gives it, or null for bare hands; `bonus` to have its bonus on it.
+  const LOW_HOURS = TOOL_HOURS / 10;
+  const toolTile = (t, { bonus = false } = {}) => {
+    if (!t) return '<div class="trq-hammer is-bare" aria-hidden="true"></div>';
+    const known = t.hours != null && Number.isFinite(Number(t.hours));
+    return `<div class="trq-hammer${known && Number(t.hours) < LOW_HOURS ? ' is-low' : ''}" style="--tier:var(--tr-${TOOL_TIERS[t.tier - 1]?.[1] || 'common'})">${toolIcon(t)}${bonus ? `<b>+${esc(num(Number(t.bonus) || 0, 0))}%</b>` : ''}${known ? toolLife(t.hours) : ''}</div>`;
+  };
+  // What an employee holds, as toolNames words it, for before there is a plan.
+  const equippedTool = e => {
+    const hours = e.toolItem.state / (e.toolItem.maxState || 100) * TOOL_HOURS;
+    return { tier: toolTier(e.toolItem.code), bonus: e.toolStatus.bonusPercent, hours, life: Number.isFinite(hours) ? `${pctText(hours)}% left` : null };
+  };
   const toolHtml = t => `${toolName(t)} +${esc(num(Number(t.bonus) || 0, 0))}%${[t.life, t.owner].filter(Boolean).map(x => ` · ${esc(x)}`).join('')}`;
 
   /* Break-even margin ratio of a move or swap from product `up`'s company to
@@ -665,185 +678,41 @@ const EmployeeAssignments = (() => {
     return ratio >= NOTE_SHARE * now ? { up, down, ratio, now } : null;
   }
 
-  /* The plan's cards: one per move or swap, carrying the tool changes made
-   * together with it (an accepted change that also involves a step's people,
-   * such as a tool passing to someone joining the company), then one per
-   * other changed employee. A move or swap card has `price`, its break-even
-   * margin ratio, from what the plan would lose without it. `heldFor` lists the
-   * tools a card's people give up that go to an unchanged employee later,
-   * when that employee's own tool runs out ([{ tool, employee, from, to,
-   * counted }], hours); that employee's gain belongs to the card
-   * (`counted`), unless another card already has them. So everyone's gain is
-   * on one card, and with the coworkers on none the cards add up to the
-   * plan's.
-   * A swap of three or more people (`employees` in order) moves each to the
-   * next one's company and the last to the first's. */
-  /* A company disabled or enabled (step { kind: 'run', disable, enable })
-   * has a card of its own like a switch's: its people are those left idle
-   * in the one and those the other puts back to work, and it counts the
-   * engines and the managers' pay (the step's `base`). The moves, swaps and
-   * switches of those companies belong to it, as one step ({ kind: 'group',
-   * parts }) with its parts in an order the game accepts: who leaves the
-   * company to disable, off before on, since the game refuses one over the
-   * limit, then who goes to the enabled one. */
-  /* A product switch (step { kind: 'switch', company,
-   * from, to }) gets a card of its own. Its people are everyone who ends
-   * the plan in that company and is on no other card (a move in keeps its
-   * own card), its `cost` the switch's concrete, its `base` what the engine
-   * makes more on the new good, and it carries the tool changes accepted
-   * with it. */
-  function planCards(result, snapshot) {
-    const emp = new Map(snapshot.employees.map(e => [e.id, e]));
-    const changed = result.arrangement.filter(a => a.company !== emp.get(a.employee).company || a.tool !== (emp.get(a.employee).equipped?.id || null));
-    const changedIds = new Set(changed.map(a => a.employee)), accepted = result.search.accepted || [];
-    const cards = result.steps.map((s, i) => ({ ...s, people: [...s.employees], share: result.search.steps?.[i] }));
-    const cardOf = new Map(cards.flatMap(c => c.employees.map(id => [id, c])));
-    const switchCard = cards.filter(c => c.kind === 'switch').map(c => [c.company, c]);
-    const runCard = cards.filter(c => c.kind === 'run').flatMap(c => [c.disable, c.enable].filter(Boolean).map(id => [id, c]));
-    for (const [company, card] of [...switchCard, ...runCard]) {
-      card.cost = (card.kind === 'switch' && (result.switches || []).find(w => w.company === company)?.cost || 0);
-      for (const a of result.arrangement) if (a.company === company && !cardOf.has(a.employee)) { card.people.push(a.employee); cardOf.set(a.employee, card); }
-      // Those who end up here on a move or swap of their own: their gain
-      // on the new good is counted on that card.
-      card.joined = [...(card.joined || []), ...result.arrangement.filter(a => a.company === company && cardOf.get(a.employee) !== card).map(a => [a.employee, cardOf.get(a.employee)])]
-        .sort((x, y) => cards.indexOf(x[1]) - cards.indexOf(y[1]));
-    }
-    for (let grew = true; grew;) {
-      grew = false;
-      for (const a of accepted) {
-        const ids = a.changes.map(c => c[0]), card = ids.map(id => cardOf.get(id)).find(Boolean);
-        if (card) for (const id of ids) if (!cardOf.has(id) && changedIds.has(id)) { card.people.push(id); cardOf.set(id, card); grew = true; }
-      }
-    }
+  /* The changes the planner accepted (result.steps), as planTasks takes
+   * them: a move or swap with `price`, its break-even margin ratio from what
+   * the plan would lose without it (null when none is near), a product
+   * switch with `cost`, its concrete. A switch's own break-even is in its
+   * report (result.switches). */
+  function planParts(result, snapshot) {
+    const at = new Map(snapshot.employees.map(e => [e.id, e.company]));
     // Each company's good under the plan, which a step's money is on.
     const goodOf = new Map([...snapshot.companies.map(c => [c.id, c.product]), ...(result.switched || []).map(x => [x.company, x.product])]);
     const margins = { ...(snapshot.switches ? EP.priceSets(snapshot.switches.market).live : {}), ...Object.fromEntries(snapshot.companies.map(c => [c.product, c.margin])) };
-    const product = id => goodOf.get(id);
-    for (const card of cards) {
-      // A switch's break-even is in its report (result.switches).
-      const { gain = 0, byProduct: sum = {} } = card.share || {};
-      delete card.share;
-      if (card.kind === 'switch' || card.kind === 'run') { card.price = null; continue; }
-      // Between the good the card makes most more of and the one it makes most less of.
-      const goods = [...new Set([...card.employees.map(id => emp.get(id).company), ...(card.kind === 'move' ? [card.to] : [])].map(product))]
+    return result.steps.map((s, i) => {
+      if (s.kind === 'switch') return { ...s, cost: (result.switches || []).find(w => w.company === s.company)?.cost || 0 };
+      if (s.kind === 'run') return { ...s };
+      const { gain = 0, byProduct: sum = {} } = result.search.steps?.[i] || {};
+      // Between the good it makes most more of and the one it makes most less of.
+      const goods = [...new Set([...s.employees.map(id => at.get(id)), ...(s.kind === 'move' ? [s.to] : [])].map(id => goodOf.get(id)))]
         .sort((x, y) => (sum[y] || 0) - (sum[x] || 0));
-      card.price = breakEven(sum, gain, margins, [goods[0], goods.at(-1)]);
-    }
-    const all = [...cards, ...changed.filter(a => !cardOf.has(a.employee)).map(a => ({ kind: 'tool', employees: [a.employee], people: [a.employee], price: null }))];
-    const rows = list => new Map((list?.employees || []).map(r => [r.id, r]));
-    const before = rows(result.baseline), after = rows(result.proposed);
-    const final = new Map(result.arrangement.map(a => [a.employee, a]));
-    for (const card of all) {
-      card.heldFor = [];
-      for (const id of card.people) {
-        const tool = emp.get(id).equipped?.id;
-        if (!tool || final.get(id)?.tool === tool) continue;
-        for (const [other, r] of after) {
-          if (changedIds.has(other)) continue;
-          const h = (r.handoffs || []).find(x => x.tool === tool);
-          if (h && !(before.get(other)?.handoffs || []).some(x => x.tool === tool)) card.heldFor.push({ tool, employee: other, from: h.from, to: h.to });
-        }
-      }
-    }
-    const counted = new Set(all.flatMap(c => c.people));
-    for (const card of all) for (const x of card.heldFor) { x.counted = !counted.has(x.employee); counted.add(x.employee); }
-    // A card that loses on its own joins the card it serves, as one step
-    // ({ kind: 'group', parts }): a tool passes between their people, the
-    // search accepted changes to both together, one keeps a tool for someone
-    // on the other, or one is the switch of a company the other's people
-    // leave or join. Each person's gain is
-    // counted on their own card, so a swap that hands its tool to someone
-    // on another card shows the loss and not the gain.
-    const gain = id => (after.get(id)?.value ?? 0) - (before.get(id)?.value ?? 0);
-    const value = c => cardValue(c, gain);
-    const touches = (p, q) => {
-      const start = c => c.people.map(id => emp.get(id).equipped?.id).filter(Boolean), end = c => c.people.map(id => final.get(id)?.tool).filter(Boolean);
-      const meet = (x, y) => x.some(t => y.includes(t));
-      if (meet(start(p), end(q)) || meet(end(p), start(q))) return true;
-      if (accepted.some(a => a.changes.some(x => p.people.includes(x[0])) && a.changes.some(x => q.people.includes(x[0])))) return true;
-      const keeps = (x, y) => x.heldFor.some(h => y.people.includes(h.employee) || y.heldFor.some(o => o.employee === h.employee));
-      if (keeps(p, q) || keeps(q, p)) return true;
-      const placesOf = w => w.kind === 'switch' ? [w.company] : w.kind === 'run' ? [w.disable, w.enable] : [];
-      const at = (w, c) => c.people.some(id => placesOf(w).some(x => x && (emp.get(id).company === x || final.get(id)?.company === x)));
-      return at(p, q) || at(q, p);
-    };
-    const linked = (a, b) => partsOf(a).some(p => partsOf(b).some(q => touches(p, q)));
-    const isRun = c => partsOf(c).some(p => p.kind === 'run');
-    const groupOf = parts => ({ kind: 'group', parts, employees: parts.flatMap(x => x.employees), people: parts.flatMap(x => x.people),
-      heldFor: parts.flatMap(x => x.heldFor), cost: parts.reduce((v, x) => v + (x.cost || 0), 0), base: parts.reduce((v, x) => v + (x.base || 0), 0), price: null });
-    const place = id => id && snapshot.companies.find(c => c.id === id);
-    const enables = new Set(all.flatMap(c => c.kind === 'run' && c.enable ? [c.enable] : []));
-    // A company's cards, each on the first step that turns it on, or else off.
-    const about = (c, company) => !!company && (c.kind === 'switch' ? c.company === company
-      : ['move', 'swap'].includes(c.kind) && c.employees.some(id => emp.get(id).company === company || final.get(id)?.company === company));
-    const runs = all.filter(c => c.kind === 'run'), belongs = new Map(runs.map(r => [r, [r]]));
-    for (const c of all) {
-      const run = runs.find(r => about(c, r.enable)) || runs.find(r => about(c, r.disable));
-      if (run) belongs.get(run).push(c);
-    }
-    const taken = new Set([...belongs.values()].flat());
-    const list = [...runs.map(r => belongs.get(r).length > 1 ? groupOf(belongs.get(r)) : r), ...all.filter(c => !taken.has(c))];
-    // Fewer companies than run today cost money by design: disabling one
-    // stands as a step of its own.
-    const fewer = isFewer(result, snapshot);
-    for (let i = 0; i < list.length; i++) {
-      if (value(list[i]) >= -1e-9 || fewer && isRun(list[i])) continue;
-      const partner = list.filter(o => o !== list[i] && linked(list[i], o)).sort((x, y) => value(y) - value(x))[0];
-      if (!partner) continue;
-      const j = list.indexOf(partner);
-      // Switches first: the company icons elsewhere show the product after the plan.
-      const parts = [...partsOf(list[i]), ...partsOf(partner)].sort((x, y) => (y.kind === 'run') - (x.kind === 'run') || (y.kind === 'switch') - (x.kind === 'switch') || all.indexOf(x) - all.indexOf(y));
-      list.splice(Math.max(i, j), 1);
-      list.splice(Math.min(i, j), 1, groupOf(parts));
-      i = -1;
-    }
-    if (!runs.length) return list;
-
-    // The steps in an order the game accepts, those that turn companies on
-    // or off first. A move needs a free place in a company that is on.
-    const count = new Map(), on = new Set(snapshot.companies.filter(c => !c.disabled).map(c => c.id));
-    for (const e of snapshot.employees) count.set(e.company, (count.get(e.company) || 0) + 1);
-    const rank = p => p.kind === 'run' ? 1 : p.kind === 'switch' ? 2 : p.kind === 'tool' ? 4
-      : p.employees.some(id => enables.has(final.get(id).company) || enables.has(emp.get(id).company)) ? 3 : 0;
-    // A step's parts in order, from `at` ({ count, on }), and how it leaves them; null when it can't be done then.
-    const ordered = (card, at) => {
-      const count = new Map(at.count), on = new Set(at.on), out = [];
-      const left = isRun(card) ? partsOf(card).map((p, i) => [p, i]).sort((x, y) => rank(x[0]) - rank(y[0]) || x[1] - y[1]).map(x => x[0]) : [...partsOf(card)];
-      while (left.length) {
-        const i = left.findIndex(p => p.kind !== 'move' || on.has(p.to) && (count.get(p.to) || 0) < (place(p.to).capacity ?? Infinity));
-        if (i < 0) return null;
-        const [p] = left.splice(i, 1);
-        if (p.kind === 'move') {
-          const from = emp.get(p.employees.at(-1)).company;
-          count.set(from, count.get(from) - 1); count.set(p.to, (count.get(p.to) || 0) + 1);
-        } else if (p.kind === 'run') { on.delete(p.disable); if (p.enable) on.add(p.enable); }
-        out.push(p);
-      }
-      return { card: card.parts ? groupOf(out) : card, at: { count, on } };
-    };
-    const waiting = [...list.filter(isRun), ...list.filter(c => !isRun(c))], steps = [];
-    let at = { count, on };
-    while (waiting.length) {
-      let done = null, i = 0;
-      for (; i < waiting.length && !done; i++) done = ordered(waiting[i], at);
-      if (done) { waiting.splice(i - 1, 1); steps.push(done.card); at = done.at; }
-      // Two that wait for each other's places are one step.
-      else if (waiting.length > 1) waiting.splice(0, 2, groupOf([...partsOf(waiting[0]), ...partsOf(waiting[1])]));
-      else steps.push(waiting.pop());
-    }
-    return steps;
+      return { ...s, price: breakEven(sum, gain, margins, [goods[0], goods.at(-1)]) };
+    });
+  }
+  /* Tools given up under the plan that go to someone it leaves alone once
+   * their own runs out: [{ tool, employee, from, to }] in hours, the
+   * earliest first. */
+  function heldBack(result, snapshot, changedIds) {
+    const rows = list => new Map((list?.employees || []).map(r => [r.id, r])), before = rows(result.baseline), after = rows(result.proposed);
+    const final = new Map(result.arrangement.map(a => [a.employee, a.tool]));
+    const free = new Set(snapshot.employees.filter(e => changedIds.has(e.id) && e.equipped?.id && final.get(e.id) !== e.equipped.id).map(e => e.equipped.id));
+    return [...after].filter(([id]) => !changedIds.has(id)).flatMap(([employee, r]) => (r.handoffs || [])
+      .filter(h => free.has(h.tool) && !(before.get(employee)?.handoffs || []).some(x => x.tool === h.tool))
+      .map(h => ({ tool: h.tool, employee, from: h.from, to: h.to }))).sort((a, b) => a.from - b.from);
   }
 
-  const partsOf = card => card.parts || [card];
-  // The part a step is named after: a company turned on or off, else its first.
-  const leadOf = card => partsOf(card).find(p => p.kind === 'run') || partsOf(card)[0];
   // Whether the plan has to run fewer companies than run today.
   const isFewer = (result, snapshot) => !!result.running && snapshot.companies.filter(c => !c.disabled).length > result.running.limit;
 
-  // A card's value: what the plan adds (`gain(id)`) for everyone counted on it, with what
-  // its companies make whoever works there, less its concrete.
-  const cardValue = (card, gain) => card.people.reduce((v, id) => v + gain(id), 0)
-    + card.heldFor.reduce((v, x) => v + (x.counted ? gain(x.employee) : 0), 0) + (card.base || 0) - (card.cost || 0);
   /* The game swaps two people at a time. For a swap of more (`names` in the
    * step's order), the swaps that make it, one person going round: "Cleo
    * with Ben, then with Anna". Null for two. */
@@ -857,19 +726,18 @@ const EmployeeAssignments = (() => {
   const listText = names => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 
   /* A valid plan read against the snapshot it was made from: who and what
-   * its arrangement changes, and its steps as cards. emp(id), co0(id) and
+   * its arrangement changes, and its steps. emp(id), co0(id) and
    * co(id) look up an employee and a company before and after the plan (a
    * switched company is on its new product after, an enabled one no longer
    * disabled), tool(id) a tool,
    * row(rows, id) an employee's row in the baseline or the proposal;
    * `final` is the arrangement by employee, `changed` its entries that
    * differ from today (`moved`: to another company), delta(id) what the
-   * plan adds for an employee, newTool(id) the tool it hands them, `items`
-   * the cards (planCards) and valueOf(item) a card's value. arrivals(item)
-   * is who moves into a switched company in other steps than its own:
-   * [{ step, people }] in the order of the steps, numbered from 1. idle(id)
-   * says whether they end up in a disabled company, `fewer` whether the plan
-   * has to run fewer companies than today. */
+   * plan adds for an employee, `parts` its changes as the planner made them
+   * (planParts), `held` the tools kept for later (heldBack) and `tasks` its
+   * steps (planTasks), worked out when first asked for. `snapshot` is the one
+   * given. idle(id) says whether they end up in a disabled company, `fewer`
+   * whether the plan has to run fewer companies than today. */
   function planView(result, snapshot) {
     const { baseline, proposed } = result;
     const emp = id => snapshot.employees.find(e => e.id === id);
@@ -888,30 +756,109 @@ const EmployeeAssignments = (() => {
     // A retiring employee can still hold a tool or be listed on a switch,
     // but has no projected row in either arrangement.
     const delta = id => (row(proposed, id)?.value ?? 0) - (row(baseline, id)?.value ?? 0);
-    const newTool = id => { const a = final.get(id); return a.tool && a.tool !== (emp(id).equipped?.id || null) ? tool(a.tool) : null; };
-    const items = planCards(result, snapshot);
-    const valueOf = item => cardValue(item, delta);
-    const stepOf = card => items.findIndex(x => x === card || x.parts?.includes(card)) + 1;
-    const arrivals = item => {
-      const by = new Map();
-      for (const [id, card] of item.joined || []) by.set(stepOf(card), [...(by.get(stepOf(card)) || []), id]);
-      by.delete(stepOf(item));
-      return [...by].sort((x, y) => x[0] - y[0]).map(([step, people]) => ({ step, people }));
-    };
+    let tasks = null;
     const idle = id => !!co(final.get(id)?.company ?? emp(id).company).disabled;
-    return { emp, switchTo, finalCompanies, co0, co, tool, row, final, changed, changedIds, moved, delta, newTool, items, valueOf, arrivals, idle, fewer: isFewer(result, snapshot) };
+    return { snapshot, emp, switchTo, finalCompanies, co0, co, tool, row, final, changed, changedIds, moved, delta, idle, fewer: isFewer(result, snapshot),
+      parts: planParts(result, snapshot), held: heldBack(result, snapshot, changedIds), get tasks() { return tasks ??= planTasks(result, this); } };
+  }
+
+  /* A plan (`view`: planView's) as the changes to make in the game, in an
+   * order it accepts: [{ kind, value, … }]. These are the plan's steps
+   * wherever it is listed or counted: the Planner tab, the Full report, the
+   * Dashboard and the in-game guide.
+   *   run     { disable, enable, people, off, on }: companies turned off and
+   *           on, by id, who stays in them, and what that changes for those
+   *           of each
+   *   moves   { parts }: everyone who moves, since the game's Workforce takes
+   *           all moves at once; `parts` the plan's moves and swaps
+   *   switch  { company, from, to, cost, base }: one company's product
+   *   tool    { employee, tool, giver }: one tool to give, and who holds it
+   *           now; `tool` null: the one to take off, which nobody else gets.
+   *           `chain`: what the steps of its chain (toolChains) add together
+   * Whoever gives a tool up gets their own new one first, on the step before.
+   * `value` is what a step adds once those before it are done, so the values
+   * add up to the plan's gain. Companies turned on or off have what changes
+   * for those who stay there; the rest of it comes with the moves. */
+  function planTasks(result, view) {
+    const { emp, changed, moved, parts, snapshot } = view;
+    const of = kind => parts.filter(p => p.kind === kind);
+    const movers = new Set(moved.map(a => a.employee));
+    const runs = of('run').map(({ kind, disable, enable, base = 0 }) => ({ kind, disable, enable, base,
+      people: snapshot.employees.filter(e => !movers.has(e.id) && [disable, enable].includes(e.company)).map(e => e.id) }));
+    const moves = moved.length ? { kind: 'moves', parts: parts.filter(p => p.kind === 'move' || p.kind === 'swap') } : null;
+    const switches = of('switch').map(({ kind, company, from, to, cost, base = 0 }) => ({ kind, company, from, to, cost, base }));
+    let chains = toolChains(changed.filter(a => (a.tool ?? null) !== (emp(a.employee).equipped?.id ?? null)), snapshot);
+
+    // The plan part way: today, with its companies and moves, then a product more each time.
+    const today = snapshot.employees.map(e => ({ employee: e.id, company: e.company, tool: e.equipped?.id ?? null })), to = new Map(moved.map(a => [a.employee, a.company]));
+    const settled = today.map(a => ({ ...a, company: to.get(a.employee) ?? a.company })), { running } = result;
+    const goods = switches.map(w => ({ company: w.company, product: w.to }));
+    const worth = EP.weighStages(snapshot, result, [{ arrangement: today }, ...[0, ...goods.map((_, k) => k + 1)].map(n => ({ running, switched: goods.slice(0, n), arrangement: settled }))]);
+    const added = i => worth[i].value - worth[i - 1].value;
+    const rowOf = (r, id) => r.employees.find(x => x.id === id)?.value ?? 0;
+    let left = added(1) + runs.reduce((v, r) => v + r.base, 0);
+    for (const r of runs) {
+      const change = company => r.people.filter(id => emp(id).company === company).reduce((v, id) => v + rowOf(worth[1], id) - rowOf(worth[0], id), 0);
+      Object.assign(r, { off: change(r.disable), on: change(r.enable) });
+      r.value = r.off + r.on + r.base; left -= r.value;
+    }
+    if (moves) moves.value = left; else if (runs.length) runs.at(-1).value += left;
+    switches.forEach((w, k) => { w.value = added(2 + k) + w.base; });
+    // A chain can look like a loss while other tools are still where they were: those are counted last.
+    let best = null;
+    for (let pass = 0; pass < 5 && chains.length; pass++) {
+      priceTools(chains);
+      const late = chains.filter(c => c[0][0].chain < -5e-7), loss = late.reduce((v, c) => v - c[0][0].chain, 0);
+      if (!best || loss < best.loss) best = { chains, loss };
+      if (!late.length) break;
+      chains = [...chains.filter(c => !late.includes(c)), ...late];
+    }
+    if (best && best.chains !== chains) priceTools(chains = best.chains);
+    function priceTools(list) {
+      let arrangement = settled;
+      const batches = list.flat(), seen = EP.weighStages(snapshot, result, [settled, ...batches.map(batch => {
+        const gets = new Map(batch.map(t => [t.employee, t.tool])), given = new Set(batch.map(t => t.tool).filter(Boolean));
+        return arrangement = arrangement.map(a => gets.has(a.employee) ? { ...a, tool: gets.get(a.employee) } : given.has(a.tool) ? { ...a, tool: null } : a);
+      })].map(arrangement => ({ running, switched: goods, arrangement })));
+      batches.forEach((batch, k) => {
+        // Tools that go round between people: each step has what its own employee gains.
+        let rest = seen[k + 1].value - seen[k].value;
+        for (const t of batch.slice(1)) { t.value = rowOf(seen[k + 1], t.employee) - rowOf(seen[k], t.employee); rest -= t.value; }
+        batch[0].value = rest;
+      });
+      for (const chain of list) for (const t of chain.flat()) t.chain = chain.flat().reduce((v, x) => v + x.value, 0);
+    }
+    return [...runs, ...(moves ? [moves] : []), ...switches, ...chains.flat(2)];
+  }
+  /* The tools to give, then those to take off, as chains: Ann's goes to Ben
+   * once Ann has the spare. A chain is batches done one after another, a step
+   * each, but for tools that go round (Ann gets Ben's, Ben gets Ann's), where
+   * nobody can be first. `retooled`: the plan's entries for those who change
+   * tools. */
+  function toolChains(retooled, snapshot) {
+    const held = new Map(snapshot.employees.map(e => [e.id, e.equipped?.id ?? null])), holder = new Map([...held].filter(x => x[1]).map(([id, tool]) => [tool, id]));
+    const step = a => ({ kind: 'tool', employee: a.employee, tool: a.tool ?? null, giver: a.tool ? holder.get(a.tool) ?? null : null });
+    const gives = new Map(retooled.filter(a => a.tool).map(a => [a.employee, step(a)])), taken = new Set([...gives.values()].map(t => t.tool)), chains = [];
+    const back = t => { const way = []; for (; t; t = gives.get(t.giver)) { way.unshift(t); gives.delete(t.employee); } return way; };
+    // From whoever is last, back to whoever gets a spare.
+    for (const t of [...gives.values()]) if (!taken.has(held.get(t.employee))) chains.push(back(t).map(x => [x]));
+    while (gives.size) chains.push([back(gives.values().next().value)]);
+    // A tool someone else takes over needs no step to take it off.
+    return [...chains, ...retooled.filter(a => !a.tool && !taken.has(held.get(a.employee))).map(a => [[step(a)]])];
   }
 
   /* A valid plan in brief, for the page's Next actions, card values and any
    * summary outside the Assignments tab: { warnings, excluded, gain, days,
    * horizon, changes, cancelled, steps, moves, products, tools }.
-   * steps: each recommended step, [{ value, parts: [{ kind, who, employees,
+   * steps: planTasks' steps, [{ kind, value, parts: [{ kind, who, employees,
    * to, product, tool, swaps }] }]: per part, what to do, who it is about and
    * where they go, as plain text, and the ids of the employees it is about
    * (none for a switch); `swaps`, for a swap of three or more or a move of
    * several, is how to make it two at a time (swapsText, chainText). A
-   * company turned off or on is { kind: 'run', disable, enable }, by name,
-   * with the parts that belong to it in the order to do them. tools: the
+   * company turned off or on is { kind: 'run', disable, enable }, by name.
+   * A step names what it is about by id too: `off` and `on` the companies of
+   * a run, `company` and `product` of a switch, and `employee`, `tool` (null
+   * for one to take off) and `label` of a tool. tools: the
    * registered tools it gives out. companies: null when the plan takes the
    * companies as they are, else which it runs: { limit (how many it may),
    * most (how many the owner can run, runRange's as `range`), today, on (how
@@ -921,8 +868,8 @@ const EmployeeAssignments = (() => {
    * and productName(code) name things as the caller shows them; `tiers`
    * (toolTiers) names the tools by tier. */
   function planBrief(result, snapshot, { horizon, cancelled = false, companyName = () => null, productName = code => code, tiers = new Map(), range = null } = {}, view = planView(result, snapshot)) {
-    const { emp, switchTo, co, tool, changed, moved, newTool, items, valueOf } = view;
-    const names = toolNames(snapshot, tiers);
+    const { emp, switchTo, co, tool, changed, moved } = view;
+    const names = toolNames(snapshot, tiers), nameOf = t => toolLabel(names(t.tool ? tool(t.tool) : emp(t.employee).equipped, t.employee));
     const brief = p => {
       const name = id => emp(id).name, coText = id => companyName(id) || co(id).name;
       if (p.kind === 'run') return { kind: 'run', ...(p.disable ? { disable: coText(p.disable) } : {}), ...(p.enable ? { enable: coText(p.enable) } : {}) };
@@ -935,24 +882,21 @@ const EmployeeAssignments = (() => {
         const names = p.employees.map(name), swaps = chainText(names, coText(p.to));
         return { kind: 'move', who: listText(names), employees: p.employees, to: coText(p.to), product: co(p.to).product, ...(swaps ? { swaps } : {}) };
       }
-      const id = p.people[0], t = newTool(id) || emp(id).equipped;
-      return { kind: newTool(id) ? 'give' : 'remove', who: name(id), employees: [id], tool: t ? toolLabel(names(t, id)) : null };
+      return { kind: p.tool ? 'give' : 'remove', who: name(p.employee), employees: [p.employee], tool: nameOf(p) };
     };
+    const about = t => t.kind === 'run' ? { off: t.disable || null, on: t.enable || null } : t.kind === 'switch' ? { company: t.company, product: t.to }
+      : t.kind === 'tool' ? { employee: t.employee, tool: t.tool, label: nameOf(t) } : {};
+    let steps = null;
     return { warnings: result.warnings, excluded: result.excluded, gain: result.gain, days: snapshot.days, horizon, changes: changed.length + switchTo.size, cancelled,
-      steps: items.map(item => ({ value: valueOf(item), parts: (item.parts || [item]).map(brief) })),
+      // Weighed by the model, so only once somebody asks for them.
+      get steps() { return steps ??= view.tasks.map(t => ({ kind: t.kind, value: t.value, ...about(t), parts: (t.parts || [t]).map(brief) })); },
       moves: moved.map(a => ({ employee: a.employee, to: a.company })),
       companies: !result.running ? null : { limit: result.running.limit, most: range?.most ?? result.running.limit, today: snapshot.companies.filter(c => !c.disabled).length,
         on: result.running.on, fewer: view.fewer, enabled: result.running.enabled, disabled: result.running.disabled },
       // Product switches: null when the planner ran without them.
       products: snapshot.switches ? { switches: result.switches || [], holds: result.search.switchHolds || [] } : null,
       tools: result.arrangement.map(a => ({ employee: a.employee, tool: a.tool ? tool(a.tool) : null })),
-      // What it changes by id, beside its moves: the companies on a new product, and who ends with
-      // another tool than they hold (`tool` null: none), named as the steps name it.
-      switched: (result.switched || []).map(x => ({ company: x.company, product: x.product })),
-      gives: changed.filter(a => a.tool !== (emp(a.employee).equipped?.id || null)).map(a => {
-        const t = newTool(a.employee) || emp(a.employee).equipped;
-        return { employee: a.employee, tool: a.tool || null, label: t ? toolLabel(names(t, a.employee)) : null };
-      }) };
+    };
   }
 
   // Short reason tags for an employee's change.
@@ -1381,7 +1325,7 @@ const EmployeeAssignments = (() => {
       if (!result.valid) { onResult(null); hero.innerHTML = ''; out.innerHTML = `<ul class="tr-warn">${result.errors.map(e => `<li>${esc(e)}</li>`).join('')}</ul>`; return; }
       const { baseline, proposed } = result, days = snapshot.days;
       const view = planView(result, snapshot);
-      const { emp, switchTo, finalCompanies, co0, co, tool, row, final, changed, changedIds, moved, delta, newTool, items, valueOf, arrivals, idle, fewer } = view;
+      const { emp, switchTo, finalCompanies, co0, co, tool, row, final, changed, changedIds, moved, delta, idle, fewer, parts } = view;
       // Company names repeat (new companies share a default), so add the product.
       // The name links to the company in game, where names carry no number.
       const coName = id => companyLink(id) || esc(companyName(id) || co(id).name);
@@ -1392,13 +1336,8 @@ const EmployeeAssignments = (() => {
       const toolPic = t => toolIcon(tiered(t));
       const workDays = t => `about ${plural(Math.max(1, Math.round(t.hours / 24)), 'working day')}`;
 
-      /* One card per move or swap, with the tool changes that go with it;
-       * other tool-only changes follow. The card shows what to do in the game:
-       * a row per person (from → to, the tool to give or remove, their value
-       * when the card has several people). Reasons and notes the player does
-       * not act on (tool hours, later handoffs) fold into "Why and details".
-       * The cards are planView's `items`. */
-      const held = new Map(items.flatMap(c => c.heldFor.map(x => [x.tool, x])));
+      // A tool given up and kept for someone later, by its id: who needs it first.
+      const held = new Map([...view.held].reverse().map(x => [x.tool, x]));
       const ratioText = (v, other) => `${num(v * 100, Math.round(v * 100) === Math.round(other * 100) ? 1 : 0)}%`;
       const priceLine = ({ price: b }) => b ? `<span>Price-sensitive: loses money if ${esc(productName(b.up))} earns less than ${ratioText(b.ratio, b.now)} of ${esc(productName(b.down))} per PP (now ${ratioText(b.now, b.ratio)}).</span>` : '';
       const tags = id => {
@@ -1408,14 +1347,6 @@ const EmployeeAssignments = (() => {
       // What running fewer companies costs: the plan's loss, when it has to.
       const costs = fewer && result.gain <= 1e-7, running = result.running;
       const fewerText = running && `running ${plural(running.on, 'company', 'companies')} instead of ${snapshot.companies.filter(c => !c.disabled).length}`;
-      const removes = id => !newTool(id) && emp(id).equipped && !final.get(id).tool;
-      const action = id => {
-        const e = emp(id), to = final.get(id).company, t = newTool(id);
-        const where = to !== e.company ? `${place(e.company)}<span class="tr-muted">→</span>${place(to)}` : `in ${place(to)}`;
-        const keep = held.get(e.equipped?.id), until = keep && ` · keep it for ${esc(emp(keep.employee).name)}`;
-        const tl = t ? `· give ${toolPic(t)}<b>${toolText(t, id)}</b>` : removes(id) ? `· remove ${toolPic(e.equipped)}<b>${toolText(e.equipped, id)}</b>${until || ''}` : '';
-        return `<span class="tr-asg-line">${where}</span>${tl ? `<span class="tr-asg-line">${tl}</span>` : ''}`;
-      };
       // A tool given up now and handed on later: to whom, when, and why.
       const dayOf = h => Math.floor(h / 24) + 1;
       const heldText = (x, giver) => {
@@ -1424,36 +1355,9 @@ const EmployeeAssignments = (() => {
         const gone = held.hours <= x.from ? ` If ${esc(giver)} keeps it, it wears out on day ${dayOf(held.hours)}, before then.` : '';
         return `Held back for ${esc(e.name)}, whose ${own ? toolText(own, e.id) : 'tool'} runs out on day ${dayOf(x.from)}. The ${toolText(held, held.holder, true)} then lasts ${retires ? 'until they retire' : `until day ${dayOf(x.to)}`}${handy}, worth more than its +${esc(num(held.bonus, 0))}% to ${esc(giver)} now.${gone}`;
       };
-      const heldRow = x => {
-        const e = emp(x.employee), t = tool(x.tool);
-        return `<span class="tr-asg-who">${esc(e.name)}${awayTag(e)}</span><span class="tr-asg-what"><span class="tr-asg-line">in ${place(e.company)}</span><span class="tr-asg-line">· on day ${dayOf(x.from)}, give ${toolPic(t)}<b>${toolText(t, t.holder, true)}</b></span></span>
-          <span class="tr-asg-own${delta(x.employee) < 0 ? ' is-neg' : ''}">${x.counted ? signed(delta(x.employee)) : ''}</span>`;
-      };
-      const swapsLine = item => { const names = (item.employees || []).map(id => emp(id).name), text = item.kind === 'swap' ? swapsText(names) : item.kind === 'move' && chainText(names, companyName(item.to) || co(item.to).name); return text ? `<p class="tr-asg-swaps">In the game, swap ${esc(text)}.</p>` : ''; };
       // What a step changes in what a company makes whoever works there.
       const engineOn = p => Math.abs(p.base || 0) > 0.005;
       const baseRow = (label, v) => engineOn({ base: v }) ? `<span class="tr-asg-who tr-muted">${label}</span><span></span><span class="tr-asg-own${v < 0 ? ' is-neg' : ''}">${signed(v)}</span>` : '';
-      const notes = item => {
-        const into = arrivals(item), arriving = into.reduce((n, x) => n + x.people.length, 0);
-        const out = item.kind === 'run' ? [`${item.disable && item.enable ? 'Change both on the companies\' pages' : 'Change it on the company\'s page'}, for free. In a disabled company nobody works, trains or is paid, and everyone keeps their place.`] : item.kind === 'swap' ? (item.employees.length > 2 ? [] : ["Use the game's Swap option."]) : item.kind === 'switch'
-          ? [`Change ${poss(companyName(item.company) || co(item.company).name)} product on its company page${item.cost ? `, for ₿${esc(num(item.cost, 2))} of concrete` : ''}. The game keeps saved specialisation per good. Compare products shows the gains at today's and the game's prices.`,
-            ...(arriving ? [`${item.people.length || item.joined.length > arriving ? `This step counts ${engineOn(item) ? 'the engine and ' : ''}the staff who stay. ` : `This step counts only ${engineOn(item) ? 'the engine and the concrete' : 'the concrete'}, because everyone working here after the plan moves in on another step. `}${esc(into.map(x => `${listText(x.people.map(id => emp(id).name))} (step ${x.step})`).join(', '))} ${arriving === 1 ? 'moves' : 'move'} in, and ${into.length === 1 ? 'that step counts' : 'those steps count'} ${engineOn(item) ? 'what they gain' : 'the gain'} on ${esc(productName(item.to))}.`] : [])] : [];
-        for (const x of item.heldFor) { const giver = item.people.find(id => emp(id).equipped?.id === x.tool); out.push(heldText(x, emp(giver).name)); }
-        for (const id of item.people) {
-          if (idle(id)) continue;
-          const name = esc(emp(id).name), t = newTool(id), h = row(proposed, id)?.handoffs?.[0];
-          if (t) out.push(`The ${toolText(t, id)} given to ${name} lasts ${workDays(t)}.`);
-          if (h) out.push(`${name} gets the ${toolText(tool(h.tool), id, true)} on day ${dayOf(h.from)}.`);
-        }
-        return out;
-      };
-      // The products are on the from → to line, so the company name has no icon.
-      const switchRow = item => {
-        const into = arrivals(item), alone = into.length && !item.people.length && into.reduce((n, x) => n + x.people.length, 0) === item.joined.length;
-        return `<span class="tr-asg-who">${coName(item.company)}</span><span class="tr-asg-what"><span class="tr-asg-line">${productIcon(item.from)}<b>${esc(productName(item.from))}</b>
-          <span class="tr-muted">→</span>${productIcon(item.to)}<b>${esc(productName(item.to))}</b></span>${alone
-            ? `<span class="tr-asg-line tr-muted">Only the ${engineOn(item) ? 'engine and the concrete here. What people gain' : 'concrete here. The gain'} is on the ${into.length === 1 ? 'step that moves' : 'steps that move'} people in (${into.map(x => `step ${x.step}`).join(', ')})</span>` : ''}</span><span class="tr-asg-own"></span>${baseRow('Engine', item.base)}`;
-      };
       // Companies turned off and on, by name ("Disable Bakery, enable Steelworks") or counted.
       const coText = id => companyName(id) || co(id).name;
       const runText = (runs, named = true) => {
@@ -1462,161 +1366,120 @@ const EmployeeAssignments = (() => {
         return t[0].toUpperCase() + t.slice(1);
       };
       // Its people who stay: those of the company to disable stop working,
-      // those of the enabled one start. Anyone who also changes tools has a
-      // row of their own.
-      const stops = p => p.kind === 'run' ? p.people.filter(id => p.disable && emp(id).company === p.disable && idle(id)) : [];
-      const starts = p => p.kind === 'run' ? p.people.filter(id => p.enable && final.get(id).company === p.enable && !changedIds.has(id)) : [];
-      const total = ids => ids.reduce((v, id) => v + delta(id), 0);
+      // those of the enabled one start.
+      const stops = p => p.people.filter(id => emp(id).company === p.disable), starts = p => p.people.filter(id => emp(id).company === p.enable);
       const runRow = p => {
-        const line = (verb, id, ids, does) => `<span class="tr-asg-who">${verb} ${place(id)}</span><span class="tr-asg-what"><span class="tr-asg-line">${!ids.length ? [...final.values()].some(x => x.company === id) ? '' : verb === 'Disable' ? 'Nobody is left there' : 'Nobody works there'
-          : ids.length > 4 ? `${plural(ids.length, 'employee')} ${does}` : `${esc(listText(ids.map(x => emp(x).name)))} ${ids.length === 1 ? does.replace(/ /, 's ') : does}`}</span></span><span class="tr-asg-own${total(ids) < 0 ? ' is-neg' : ''}">${ids.length ? signed(total(ids)) : ''}</span>`;
+        const line = (verb, id, ids, does, value) => `<span class="tr-asg-who">${verb} ${place(id)}</span><span class="tr-asg-what"><span class="tr-asg-line">${!ids.length ? [...final.values()].some(x => x.company === id) ? '' : verb === 'Disable' ? 'Nobody is left there' : 'Nobody works there'
+          : ids.length > 4 ? `${plural(ids.length, 'employee')} ${does}` : `${esc(listText(ids.map(x => emp(x).name)))} ${ids.length === 1 ? does.replace(/ /, 's ') : does}`}</span></span><span class="tr-asg-own${value < 0 ? ' is-neg' : ''}">${ids.length ? signed(value) : ''}</span>`;
         // The game gives nobody a training card in a disabled company.
         const hands = stops(p).filter(id => emp(id).pendingTraining).map(id => emp(id).name);
-        const taken = stops(p).filter(removes).map(id => `<span class="tr-asg-who">${esc(emp(id).name)}</span><span class="tr-asg-what">${action(id)}</span><span></span>`).join('');
         return (hands.length ? `<p class="tr-asg-swaps">First pick ${esc(listText(hands))}'s waiting training card${hands.length === 1 ? '' : 's'}: you can't once the company is disabled.</p>` : '')
-          + (p.disable ? line('Disable', p.disable, stops(p), 'stop working') + taken : '') + (p.enable ? line('Enable', p.enable, starts(p), 'start working') : '')
+          + (p.disable ? line('Disable', p.disable, stops(p), 'stop working', p.off) : '') + (p.enable ? line('Enable', p.enable, starts(p), 'start working', p.on) : '')
           + baseRow('Engine and manager', p.base);
       };
-      const kindOf = item => {
-        const t = item.kind === 'tool' && newTool(item.people[0]);
-        return item.kind === 'run' ? runText([item], false) : item.kind === 'switch' ? 'Switch product' : item.kind === 'swap' ? 'Swap' : item.kind === 'move' ? 'Move' : t ? 'Give a tool' : item.heldFor.length ? 'Hold back a tool' : 'Remove a tool';
-      };
-      const glyphOf = item => { const t = item.kind === 'tool' && (newTool(item.people[0]) || emp(item.people[0]).equipped); return t ? toolPic(t) : icon(item.kind === 'tool' ? 'move' : item.kind); };
-
-      // A grouped step: which part loses on its own, and why they go together.
-      const groupNote = item => {
-        const names = p => esc(listText(p.people.map(id => emp(id).name)));
-        const run = item.parts.some(p => p.kind === 'run');
-        const what = p => p.kind === 'run' ? esc(runText([p]).replace(/^./, x => x.toLowerCase()).replace('disable ', 'disabling ').replace('enable ', 'enabling ')) : p.kind === 'switch' ? `switching ${esc(companyName(p.company) || co(p.company).name)} to ${esc(productName(p.to))}`
-          : p.kind === 'swap' ? `the swap of ${names(p)}` : p.kind === 'move' ? `moving ${names(p)}` : `the tool change for ${names(p)}`;
-        const losing = item.parts.filter(p => valueOf(p) < -1e-9);
-        if (!losing.length || run && valueOf(item) < 0) return run ? 'These changes are one step: who moves keeps working while the companies change.' : '';
-        return `These changes are one step, because ${losing.map(p => `${what(p)} (${signed(valueOf(p))} on its own)`).join(', ')} only pays together with the rest, ${losing.some(p => item.parts.some(q => q !== p && q.people.some(id => p.people.some(x => emp(x).equipped?.id && final.get(id)?.tool === emp(x).equipped.id)))) ? 'which gets the tool it gives up' : 'which it makes room for'}.`;
-      };
-      // A swap as one pair: names, the two companies, then tools and gains.
       const poss = n => `${esc(n)}${/s$/i.test(n) ? "'" : "'s"}`;
-      const toolBit = (id, name) => {
-        const e = emp(id), t = newTool(id), keep = held.get(e.equipped?.id), until = keep ? ` · keep it for ${esc(emp(keep.employee).name)}` : '';
-        return t ? `Give ${esc(name)} ${toolPic(t)}<b>${toolText(t, id)}</b>` : removes(id) ? `Remove ${poss(name)} ${toolPic(e.equipped)}<b>${toolText(e.equipped, id)}</b>${until}` : '';
+      // --- The steps, as the Planner tab and the report below both list them ---
+      const toolLine = (verb, glyph, person, t) => {
+        return `<div class="trq-instruction">
+          ${toolTile(t)}
+          <div><div class="trq-recipient">${employeeLink(person)} <strong class="is-${glyph}">${icon(glyph)}${verb}</strong></div>
+            <div class="trq-tool-info"><span>${toolName(t)} <b>+${esc(num(Number(t.bonus) || 0, 0))}%</b></span>${t.life ? `<span>${esc(t.life)}</span>` : ''}</div></div>
+        </div>`;
       };
-      const swapRow = (p, many) => {
-        const [x, y] = p.employees, first = id => emp(id).name.split(' ')[0];
-        const short = first(x) !== first(y) ? first : id => emp(id).name;
-        const gains = many ? [x, y].map(id => `${esc(short(id))} <span class="tr-asg-gain${delta(id) < 0 ? ' is-neg' : ''}">${signed(delta(id))}</span>`).join(', ') : '';
-        // One span per piece, the dot ending the piece before, so a wrap never starts a line with it.
-        const bits = [...[x, y].map(id => toolBit(id, short(id))).filter(Boolean), gains].filter(Boolean);
-        const last = bits.map((b, k) => `<span>${b}${k < bits.length - 1 ? ' ·' : ''}</span>`).join('');
-        return `<div class="tr-asg-swap"><div class="tr-asg-pair"><b>${esc(emp(x).name)}</b>${awayTag(emp(x))}<span class="tr-asg-x" aria-label="swaps with">⇄</span><b>${esc(emp(y).name)}</b>${awayTag(emp(y))}</div>
-          <div class="tr-asg-swap-sub">${place(emp(x).company)}<span aria-hidden="true">⇄</span>${place(emp(y).company)}</div>${last ? `<div class="tr-asg-swap-sub">${last}</div>` : ''}</div>`;
+      const goesTo = id => final.get(id).company;
+      /* A move or swap, a row per company and who is in it today: a swap's
+       * two sides, a longer swap going round, a move's company to go to
+       * (several people each take the place of the one below). */
+      const workforce = (company, id) => workforceRow(company, id, id && emp(id).equipped ? toolPic(emp(id).equipped) : '');
+      const way = (sign, text) => `<div class="trq-direction">${sign} ${text}</div>`;
+      const transfer = p => {
+        const ids = p.kind === 'move' ? [...p.employees].reverse() : p.employees, person = id => workforce(emp(id).company, id);
+        const rows = p.kind === 'swap' && ids.length === 2 ? [person(ids[0]), way('⇅', 'Swap with'), person(ids[1])]
+          : [...ids.flatMap((id, k) => k ? [way('↓', 'Takes the place of'), person(id)] : [person(id)]),
+            ...(p.kind === 'move' ? [way('↓', 'Move to'), workforce(p.to)] : [way('↺', `${esc(emp(ids.at(-1)).name)} takes ${poss(emp(ids[0]).name)} place`)])];
+        return `<div class="trq-transfer">${rows.join('')}</div>`;
       };
-      const cards = items.map((item, i) => {
-        // A switch's own value carries the concrete, so its people show theirs too.
-        const parts = partsOf(item), first = leadOf(item), runs = parts.filter(p => p.kind === 'run'), many = item.people.length + item.heldFor.length > 1 || parts.some(p => (p.kind === 'switch' || p.kind === 'run') && (p.cost || p.base));
-        const value = valueOf(item);
-        // The moves, swaps and switches of a company turned on or off, counted.
-        const others = !runs.length ? [] : [['move', 'move'], ['swap', 'swap'], ['switch', 'product switch', 'product switches'], ['tool', 'tool change']]
-          .map(([k, ...words]) => [parts.filter(p => p.kind === k).length, words]).filter(([n]) => n).map(([n, words]) => plural(n, ...words));
-        const kind = runs.length ? [runText(runs, false), ...others].join(' + ') : parts.map(kindOf).join(' + ');
-        const glyph = glyphOf(first);
-        const person = id => `<span class="tr-asg-who">${esc(emp(id).name)}${awayTag(emp(id))}</span><span class="tr-asg-what">${action(id)}</span>
-          <span class="tr-asg-own${delta(id) < 0 ? ' is-neg' : ''}">${many ? signed(delta(id)) : ''}</span>`;
-        // Who only stops or starts working, told in the company's own rows.
-        const settled = new Set(runs.flatMap(p => [...stops(p), ...starts(p)]));
-        const inOrder = runs.length && (parts.length > 1 || runs.some(p => p.disable && p.enable))
-          ? '<p class="tr-asg-swaps">Do these in order: the game refuses more companies than your limit, and moves nobody into a disabled one.</p>' : '';
-        const rows = inOrder + parts.map(p => (p.kind === 'switch' ? switchRow(p) : p.kind === 'run' ? runRow(p) : '') + (p.kind === 'swap' && p.employees.length === 2
-          ? swapRow(p, many) + p.people.filter(id => !p.employees.includes(id)).map(person).join('')
-          : p.people.filter(id => !settled.has(id)).map(person).join('')) + swapsLine(p)).join('') + item.heldFor.map(heldRow).join('');
-        const own = ids => ids.length > 1 ? `<div class="tr-asg-tags">${ids.map(id => `<span class="tr-asg-tag">${esc(emp(id).name)} ${signed(delta(id))}</span>`).join('')}</div>` : '';
-        const why = (item.parts ? `<p>${groupNote(item)}</p>` : '') + runs.map(p => own(stops(p)) + own(starts(p))).join('') + item.people.filter(id => !settled.has(id)).map(id => `<div class="tr-asg-tags">${many ? `<b>${esc(emp(id).name)}</b>` : ''}${tags(id)}</div>`).join('')
-          + [...new Set(parts.flatMap(notes))].map(n => `<p>${n}</p>`).join('');
-        const html = `<li class="tr-asg-step" data-emps="${esc([...item.people, ...item.heldFor.map(x => x.employee)].join(' '))}"><span class="tr-asg-n" aria-hidden="true">${i + 1}</span><span class="tr-asg-glyph">${glyph}</span>
-          <div><div class="tr-asg-step-head"><span>${kind}</span><span class="tr-asg-value${value < 0 ? ' is-neg' : ''}">${signed(value)}<small>${signed(value / days, 2)}/day</small></span></div>
-          <div class="tr-asg-rows">${rows}</div>
-          <div class="tr-asg-foot">${priceLine(item)}<details class="tr-asg-why"><summary>Why and details</summary><div>${why}</div></details></div></div></li>`;
-        const ids = [...new Set([...item.people, ...item.heldFor.map(x => x.employee)])];
-        const companies = new Set(parts.flatMap(p => p.kind === 'switch' ? [p.company] : p.kind === 'run' ? [p.disable, p.enable].filter(Boolean) : []));
-        for (const id of ids) {
-          companies.add(emp(id).company);
-          companies.add(final.get(id).company);
-        }
-        const from = first.kind === 'switch' ? first.company : first.kind === 'run' ? first.enable || first.disable : emp(ids[0]).company;
-        const product = first.kind === 'switch' ? first.to : co0(from).product;
-        // Two people swap places; more go round, each to the next one's company.
-        const round = first.kind === 'swap' && first.employees.length > 2;
-        const chain = first.kind === 'move' && first.employees.length > 1;
-        const title = first.kind === 'switch' ? companyName(from) : first.kind === 'run' ? runText(runs)
-          : round || chain ? listText(first.employees.map(id => emp(id).name)) : (first.employees || first.people).map(id => emp(id).name).join(' ⇄ ');
-        const subtitle = first.kind === 'run' ? [[runs.flatMap(stops), 'stop'], [runs.flatMap(starts), 'start']].filter(([ids]) => ids.length)
-            .map(([ids, verb]) => `${ids.length} ${verb}${ids.length === 1 ? 's' : ''} working`).join(', ') || others.join(', ') || 'Nobody works there'
-          : first.kind === 'switch' ? productName(first.from) + ' → ' + productName(first.to)
-          : first.kind === 'swap' ? first.employees.map(id => companyName(emp(id).company)).join(round ? ' → ' : ' ⇄ ')
-          : first.kind === 'move' ? companyName(from) + ' → ' + companyName(first.to) : companyName(from);
-        const heading = first.kind === 'run' ? title : first.kind === 'switch' ? `Switch ${title} to ${productName(first.to)}`
-          : first.kind === 'swap' ? 'Swap employees'
-          : first.kind === 'move' ? first.employees.length > 1 ? 'Move employees' : 'Move employee'
-          : `${kindOf(first)} · ${title}`;
-        /* What to do in the game, a row per company and who is in it today:
-         * a swap's two sides, a longer swap going round, a move's company
-         * to go to (several people each take the place of the one below). */
-        const workforce = (company, id) => {
-          const e = id && emp(id);
-          return workforceRow(company, id, e?.equipped ? toolPic(e.equipped) : '');
-        };
-        const way = (sign, text) => `<div class="trq-direction">${sign} ${text}</div>`;
-        const transfer = p => {
-          const ids = p.kind === 'move' ? [...p.employees].reverse() : p.employees, person = id => workforce(emp(id).company, id);
-          const rows = p.kind === 'swap' && ids.length === 2 ? [person(ids[0]), way('⇅', 'Swap with'), person(ids[1])]
-            : [...ids.flatMap((id, k) => k ? [way('↓', 'Takes the place of'), person(id)] : [person(id)]),
-              ...(p.kind === 'move' ? [way('↓', 'Move to'), workforce(p.to)] : [way('↺', `${esc(emp(ids.at(-1)).name)} takes ${poss(emp(ids[0]).name)} place`)])];
-          return `<div class="trq-transfer">${rows.join('')}</div>`;
-        };
-        const toolLine = (verb, glyph, person, t) => {
-          const rarity = TOOL_TIERS[t.tier - 1]?.[1];
-          return `<div class="trq-instruction">
-            <div class="trq-hammer" style="--tier:var(--tr-${rarity || 'common'})">${toolIcon(t)}${t.life ? toolLife(t.hours) : ''}</div>
-            <div><div class="trq-recipient">${employeeLink(person)} <strong class="is-${glyph}">${icon(glyph)}${verb}</strong></div>
-              <div class="trq-tool-info"><span>${toolName(t)} <b>+${esc(num(Number(t.bonus) || 0, 0))}%</b></span>${t.life ? `<span>${esc(t.life)}</span>` : ''}</div>
-              ${t.owner ? `<small class="tr-muted">${esc(t.owner)}</small>` : ''}</div>
-          </div>`;
-        };
-        const toolLines = id => {
-          const e = emp(id), t = newTool(id), reserved = held.get(e.equipped?.id);
-          return (t ? toolLine('Equip', 'plus', e, names(t, id))
-            : removes(id) ? toolLine('Remove', 'remove', e, names(e.equipped, id)) : '')
-            + (reserved ? toolLine('Save for', 'save', emp(reserved.employee), names(e.equipped, id)) : '');
-        };
-        const instructions = p => {
-          const tools = p.people.filter(id => !settled.has(id)).map(toolLines).join('');
-          return (p.kind === 'move' || p.kind === 'swap' ? transfer(p) : '') + swapsLine(p)
-            + (tools ? `<section class="trq-tool-changes"><h4>Tool changes</h4>${tools}</section>` : '');
-        };
-        const detail = () => {
-          const change = p => {
-            const sw = (result.switches || []).find(x => x.company === p.company);
-            const good = code => `<div>${productIcon(code)}<strong>${esc(productName(code))}</strong></div>`;
-            return `<div class="trq-products">${good(p.from)}<span>→</span>${good(p.to)}</div>
-              <div class="trq-cost">${coName(p.company)}${sw ? `<span>${sw.concrete} concrete</span>` : ''}
-              ${Number.isFinite(sw?.payback) ? `<span>Payback ${num(sw.payback, 1)} days</span>` : ''}${engineOn(p) ? `<span>Engine ${signed(p.base)}</span>` : ''}</div>`;
-          };
-          const disabled = item.people.filter(id => emp(id).company !== final.get(id).company && co(final.get(id).company).disabled);
-          return `${value < 0 && costs && runs.length ? `<div class="trq-loss"><strong>Costs ₿${num(-value / days, 2)} a day.</strong>
-              It is part of ${fewerText}.</div>` : value < 0 ? `<div class="trq-loss"><strong>This step loses ₿${num(-value, 2)} on its own.</strong>
-              Review it with the full plan before acting.${disabled.map(id =>
-                ` ${coName(final.get(id).company)} is disabled, so ${esc(emp(id).name)} would stop producing there.`).join('')}</div>` : ''}
-            ${inOrder}${parts.map(p => (p.kind === 'run' ? `<div class="tr-asg-rows">${runRow(p)}</div>` : p.kind === 'switch' ? change(p) : '') + instructions(p)).join('')}
-            ${item.heldFor.length ? `<div class="tr-asg-rows">${item.heldFor.map(heldRow).join('')}</div>` : ''}
-            ${priceLine(item)}`;
-        };
-        // Identity follows the actual changes, independent of price or list position.
-        const key = JSON.stringify([parts.map(p => [p.kind, p.company, p.from, p.to, ...(p.kind === 'run' ? [p.disable, p.enable] : [])]), ids.map(id => [id, emp(id).company, emp(id).equipped?.id, final.get(id).company, final.get(id).tool]), item.heldFor]);
-        return { key, title, heading, subtitle, kind, product, value, companies: [...companies],
-          html, detail };
+      const movesTask = ({ parts: moves }) => {
+        const one = moved.length === 1 && moved[0], title = one ? `Move ${emp(one.employee).name}` : `Move ${moved.length} employees`;
+        const counts = [['swap', 'swap'], ['move', 'move']].map(([kind, word]) => [moves.filter(p => p.kind === kind).length, word]).filter(([n]) => n);
+        return { title, heading: title, kind: 'Moves', icon: icon('move'),
+          subtitle: one ? `${coText(emp(one.employee).company)} → ${coText(one.company)}` : `${counts.map(([n, word]) => plural(n, word)).join(', ')} · all at once`,
+          key: ['moves', ...moved.map(m => `${m.employee}>${m.company}`).sort()],
+          detail: () => `<p>${one ? `In the game, open ${esc(emp(one.employee).name)} and press Move.`
+              : 'In the game, open <strong>Workforce</strong> on your Companies page. Under By Company, drag everyone to their new company, then press Save once.'}</p>
+            ${moves.map((p, i) => `${moves.length > 1 ? `<h4 class="trq-part">${i + 1}. ${p.kind === 'swap' ? 'Swap' : 'Move'}</h4>` : ''}${transfer(p)}`).join('')}
+            ${parts.filter(x => x.price).map(x => `<p class="tr-muted">${esc(listText(x.employees.map(id => emp(id).name)))}: ${priceLine(x)}</p>`).join('')}` };
+      };
+      const runTask = p => {
+        return { title: runText([p]), heading: runText([p]), kind: runText([p], false), icon: icon('run'), key: ['run', p.disable, p.enable],
+          subtitle: [[stops(p), 'stop'], [starts(p), 'start']].filter(([ids]) => ids.length)
+            .map(([ids, verb]) => `${ids.length} ${verb}${ids.length === 1 ? 's' : ''} working`).join(', ') || 'Nobody else affected',
+          detail: () => `${p.enable && moved.length ? '<p>Do this before the moves: the game moves nobody into a disabled company.</p>' : ''}
+            ${p.disable && p.enable ? '<p>Disable first: the game refuses more companies than your limit.</p>' : ''}
+            <div class="tr-asg-rows">${runRow(p)}</div>` };
+      };
+      const switchTask = p => {
+        const sw = (result.switches || []).find(x => x.company === p.company), joins = moved.filter(a => a.company === p.company).length;
+        const good = code => `<div>${productIcon(code)}<strong>${esc(productName(code))}</strong></div>`;
+        return { title: coText(p.company), heading: `Switch ${coText(p.company)} to ${productName(p.to)}`, kind: 'Switch product', product: p.to,
+          subtitle: `${productName(p.from)} → ${productName(p.to)}`, key: ['switch', p.company, p.from, p.to],
+          detail: () => `<div class="trq-products">${good(p.from)}<span>→</span>${good(p.to)}</div>
+            <div class="trq-cost">${coName(p.company)}${sw ? `<span>${sw.concrete} concrete</span>` : ''}
+            ${Number.isFinite(sw?.payback) ? `<span>Payback ${num(sw.payback, 1)} days</span>` : ''}${engineOn(p) ? `<span>Engine ${signed(p.base)}</span>` : ''}</div>
+            ${joins ? `<p class="tr-muted">Counts the ${plural(joins, 'employee')} who ${joins === 1 ? 'moves' : 'move'} in.</p>` : ''}` };
+      };
+      const toolTask = p => {
+        const e = emp(p.employee), t = p.tool ? tool(p.tool) : e.equipped, named = names(t, e.id), at = goesTo(e.id);
+        // Their own tool, kept for someone who needs it later.
+        const later = held.get(e.equipped?.id), giver = p.giver && emp(p.giver);
+        const taker = e.equipped && changed.find(a => a.tool === e.equipped.id && a.employee !== e.id);
+        const kind = p.tool ? 'Give a tool' : later ? 'Save a tool for later' : 'Remove a tool';
+        const own = () => `The ${toolName(names(e.equipped, e.id))} ${esc(e.name)} holds now`;
+        return { title: e.name, heading: `${kind} · ${e.name}`, kind, icon: toolPic(t), key: ['tool', e.id, p.tool, e.equipped?.id], taker: taker && emp(taker.employee).name,
+          subtitle: `${toolLabel({ ...named, life: null, owner: null })} · ${coText(at)}`,
+          detail: () => `<p>${place(at)}${at !== e.company ? ' <small class="tr-muted">after the moves</small>' : ''}</p>
+            ${p.tool ? toolLine('Equip', 'plus', e, named) : toolLine('Remove', 'remove', e, named)}
+            ${p.tool ? `<p class="tr-muted">${!giver ? 'A spare from your storage.' : `${esc(giver.name)} holds it now${final.get(giver.id).tool ? '' : ' and is left without one'}.`}</p>` : ''}
+            ${taker ? `<p class="tr-muted">${own()} goes to ${esc(emp(taker.employee).name)}.</p>` : ''}
+            ${!later ? '' : p.tool ? `<p class="tr-muted">${own()} goes back to your storage. Don't dismantle it: ${esc(emp(later.employee).name)} needs it on day ${dayOf(later.from)}.</p>` : `<p>${heldText(later, e.name)}</p>`}` };
+      };
+      const taskViews = { moves: movesTask, run: runTask, switch: switchTask, tool: toolTask };
+      // Who a step is about, for the report's reasons and the search for someone's step.
+      const peopleOf = p => p.kind === 'moves' ? moved.map(a => a.employee) : p.kind === 'run' ? p.people : p.kind === 'tool' ? [p.employee]
+        : [...final.values()].filter(a => a.company === p.company).map(a => a.employee);
+      const tasks = view.tasks.map(p => {
+        const { key, detail, taker, ...row } = taskViews[p.kind](p);
+        const loss = !(p.value < -5e-7) ? '' : `<div class="trq-loss">${costs ? `<strong>Costs ₿${num(-p.value / days, 2)} a day.</strong> It is part of ${fewerText}.`
+          : `<strong>Loses ₿${num(-p.value, 2)} by itself.</strong> ${p.chain > 0.005 ? `${taker ? `It frees their old tool for ${esc(taker)}, and the exchange` : 'The exchange of tools it is part of'} gains ₿${num(p.chain, 2)} in all.` : `The whole plan gains ₿${num(result.gain, 2)}.`}`}</div>`;
+        // Identity follows the change itself, whatever its price or place in the list.
+        return { ...row, key: JSON.stringify(key), value: p.value, detail: () => loss + detail() };
       });
-      const brief = planBrief(result, snapshot, { horizon: settings.horizon, cancelled, companyName, productName, tiers, range: runRange(getTeam()) }, view);
-      onResult(since ? { ...brief, since } : brief, { cards, switchTo, toolText, assigned: new Set(final.keys()), toolChanges: changed.filter(a => a.tool !== (emp(a.employee).equipped?.id || null)).length });
 
-      const onCards = new Set([...changedIds, ...items.flatMap(c => c.people), ...[...held.values()].map(x => x.employee)]);
+      // The report's list: each step as above, with why under it. What the plan
+      // changes for someone is told once, on their first step.
+      const told = new Set();
+      const notes = p => {
+        if (p.kind === 'run') return [`${p.disable && p.enable ? 'Change both on the companies\' pages' : 'Change it on the company\'s page'}, for free. In a disabled company nobody works, trains or is paid, and everyone keeps their place.`];
+        if (p.kind === 'switch') return [`Change ${poss(coText(p.company))} product on its company page${p.cost ? `, for ₿${esc(num(p.cost, 2))} of concrete` : ''}. The game keeps saved specialisation per good. Compare products shows the gains at today's and the game's prices.`];
+        return peopleOf(p).filter(id => !idle(id)).flatMap(id => {
+          const name = esc(emp(id).name), t = p.tool && tool(p.tool), h = !told.has(id) && row(proposed, id)?.handoffs?.[0];
+          return [...(t ? [`The ${toolText(t, id)} given to ${name} lasts ${workDays(t)}.`] : []), ...(h ? [`${name} gets the ${toolText(tool(h.tool), id, true)} on day ${dayOf(h.from)}.`] : [])];
+        });
+      };
+      const stepHtml = (p, i) => {
+        const { heading, icon, product, value, detail } = tasks[i], people = peopleOf(p), said = notes(p), fresh = people.filter(id => !told.has(id));
+        fresh.forEach(id => told.add(id));
+        const why = said.map(n => `<p>${n}</p>`).join('') + (fresh.length ? `<p>What the whole plan changes for ${fresh.length > 1 ? 'each of them' : 'them'}:</p>` : '')
+          + fresh.map(id => `<div class="tr-asg-tags"><b>${esc(emp(id).name)}</b><span class="tr-asg-own${delta(id) < 0 ? ' is-neg' : ''}">${signed(delta(id))}</span>${tags(id)}</div>`).join('');
+        return `<li class="tr-asg-step" data-emps="${esc(people.join(' '))}"><span class="tr-asg-n" aria-hidden="true">${i + 1}</span><span class="tr-asg-glyph">${product ? productIcon(product) : icon}</span>
+          <div><div class="tr-asg-step-head"><span>${esc(heading)}</span><span class="tr-asg-value${value < 0 ? ' is-neg' : ''}">${signed(value)}<small>${signed(value / days, 2)}/day</small></span></div>
+          <div class="tr-asg-body">${detail()}</div>
+          ${why ? `<details class="tr-asg-why"><summary>Why and details</summary><div>${why}</div></details>` : ''}</div></li>`;
+      };
+      const brief = planBrief(result, snapshot, { horizon: settings.horizon, cancelled, companyName, productName, tiers, range: runRange(getTeam()) }, view);
+      onResult(since ? { ...brief, since } : brief, { tasks, switchTo, toolText, toolOf: names, assigned: new Set(final.keys()), toolChanges: changed.filter(a => a.tool !== (emp(a.employee).equipped?.id || null)).length });
+
+      const onCards = new Set([...changedIds, ...view.tasks.flatMap(peopleOf), ...view.held.map(x => x.employee)]);
       const coworkers = proposed.employees.filter(r => !onCards.has(r.id)).map(r => ({ r, b: row(baseline, r.id) }))
         .filter(({ r, b }) => Math.abs(r.value - b.value) > 0.005);
       const coworkerHtml = ({ r, b }) => {
@@ -1671,8 +1534,8 @@ const EmployeeAssignments = (() => {
       const statesHtml = !running ? '' : `<section class="tr-asg-box" aria-labelledby="plan-runs-heading"><h4 id="plan-runs-heading">Companies <span class="tr-muted">· ${finalCompanies.filter(c => !c.disabled).length} of ${finalCompanies.length} run under the plan</span></h4>
         <ul class="tr-asg-states">${states.flatMap(([label, is, cls]) => snapshot.companies.filter(is).map(c => `<li class="${cls}">${place(c.id)}<small>${label}</small></li>`)).join('')}</ul></section>`;
       out.innerHTML = `${head}${statesHtml}${drawn ? `<section class="tr-asg-box">${drawn.html}</section>` : ''}
-        <section class="tr-asg-box" aria-labelledby="plan-steps-heading"><h4 id="plan-steps-heading">${items.length ? `Recommended ${items.some(x => leadOf(x).kind === 'run') ? 'steps, in this order' : `${switchTo.size ? 'product switches, ' : ''}moves and tool assignments`}` + ' <span class="tr-muted">· then reload employees</span>' : 'No changes'}</h4>
-          ${items.length ? `<ol class="tr-asg-steps">${cards.map(card => card.html).join('')}</ol>` : `<p class="tr-muted">${dropped ? `No change clears the minimum gain ${over(days)}` : `No profitable change found ${over(days)}`}. Tools can remain unused.</p>`}
+        <section class="tr-asg-box" aria-labelledby="plan-steps-heading"><h4 id="plan-steps-heading">${tasks.length ? 'Recommended steps, in this order <span class="tr-muted">· then reload employees</span>' : 'No changes'}</h4>
+          ${tasks.length ? `<ol class="tr-asg-steps">${view.tasks.map(stepHtml).join('')}</ol>` : `<p class="tr-muted">${dropped ? `No change clears the minimum gain ${over(days)}` : `No profitable change found ${over(days)}`}. Tools can remain unused.</p>`}
           ${dropped ? `<p class="tr-muted">The plan leaves out ${esc(left)}. A change must gain at least ${signed(bar.floor)}, or ${signed(bar.recentFactor * bar.floor)} for someone moved in the last ${bar.recentHours / 24} days, after a margin for price changes.</p>` : ''}
           ${coworkers.length ? `<details class="tr-more"><summary>${plural(coworkers.length, 'coworker')} ${coworkers.length === 1 ? 'is' : 'are'} affected <em>· ${signed(coworkers.reduce((v, { r, b }) => v + r.value - b.value, 0))}, included above</em></summary>
             <p class="tr-muted">They stay where they are, but who joins or leaves changes their traits, happiness or pay comparisons.</p><ul class="tr-asg-coworkers">${coworkers.map(coworkerHtml).join('')}</ul></details>` : ''}
@@ -2112,6 +1975,6 @@ const EmployeeAssignments = (() => {
     return { reset, request, reprioritize, cancel, get generation() { return generation; },
       dispose() { generation++; stopAll(); batches.clear(); } };
   }
-  return { mount, busyBar, timedBar, plannerWorker, judgeScripts, plannerWorkers: cardWorkers, searchLonger, sanitize, savedSettings, loadedSettings, correctionsLeft, isWhole, snapshotOf, snapshotSteps, inSteps, nextTask, turnedOn, runRange, picksRunning, teamAfter, selfWorkIn, selfWorkPrice, savedSpecializations, dailyTrainings, trainingsADay, careerDays, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planCards, planView, planBrief, toolTiers, toolItems, toolNames, toolLabel };
+  return { mount, busyBar, timedBar, plannerWorker, judgeScripts, plannerWorkers: cardWorkers, searchLonger, sanitize, savedSettings, loadedSettings, correctionsLeft, isWhole, snapshotOf, snapshotSteps, inSteps, nextTask, turnedOn, runRange, picksRunning, teamAfter, selfWorkIn, selfWorkPrice, savedSpecializations, dailyTrainings, trainingsADay, careerDays, createCardPricer, toolLogOf, sparesOf, observeEquipped, breakEven, planView, planTasks, planBrief, toolTiers, toolItems, toolNames, toolLabel, equippedTool, toolTile, toolHtml };
 })();
 if (typeof module !== 'undefined') module.exports = EmployeeAssignments;

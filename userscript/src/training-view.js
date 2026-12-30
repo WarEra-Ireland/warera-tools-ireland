@@ -50,7 +50,7 @@ const TrainingView = (() => {
 
   async function load({ hurry = false } = {}) {
     hurried = hurry;
-    const token = ++loadToken, began = performance.now(), mine = () => token === loadToken;
+    const token = ++loadToken, began = performance.now(), from = Date.now(), mine = () => token === loadToken;
     const at = (stage, note = '') => { if (mine()) { busy = { stage, note }; render(); tell(); } };
     const { _id, username } = Player.me();
     asked = username;
@@ -77,8 +77,8 @@ const TrainingView = (() => {
         onProgress: p => at('plan', p.longer ? 'trying other ways' : p.round ? `round ${p.round}` : ''),
         onUpdate: (s, steps) => {
           if (!mine()) return;
-          // While the first summary grows the list grows with it; a newer one replaces it once it is whole.
-          if (!s.pending || !whole) Guide.take(steps);
+          // While the first summary grows the list grows with it; a newer one replaces it once it is whole, or as soon as the guide can go on with it.
+          if (!s.pending || !whole || Guide.waits(from)) Guide.take(steps, from);
           if (s.pending !== 'plan') planned ??= performance.now() - began;
           coming = { summary: s, at: readAt, username };
           at(s.pending || 'keep');

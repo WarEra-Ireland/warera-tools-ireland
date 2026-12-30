@@ -31,7 +31,7 @@ const EmployeeHireForm = (() => {
   const { STAT } = node ? require('./employee-hand-view.js') : EmployeeHandView;
   const { num: figure } = node ? require('./figures.js') : Figures;
   const { RARITY_NAME, NEW_HIRE_HAPPINESS, respHappiness, candResponsibility, numOrNull, tierOf, stat, maxStat, candMissing,
-    traitName, namesOf, todayUtc, objectId, canAct, headcountCap, plural, signedPP, keepVerdict, keepWhy, overDays, nextPrice } = Summary;
+    traitName, namesOf, todayUtc, objectId, canAct, headcountCap, plural, signedPP, keepVerdict, lockOf, keepWhy, overDays, nextPrice } = Summary;
 
   // Typed cards are kept for the browser session only: a hand is decided on
   // within the day, and an old draft read back later would look like game data.
@@ -453,10 +453,11 @@ const EmployeeHireForm = (() => {
         </${isFull(p.entry) ? 'div' : 'button'}>`).join('');
       const keep = keepRows();
       const fullRows = host.team.companies.filter(x => !x.rosterMissing && isFull(x) && !places.some(p => p.entry === x)).map(x => {
-        const rows = keep.filter(r => r.entry === x && actsHere(r) && ['fire', 'replace'].includes(keepVerdict(r)));
+        const flagged = keep.filter(r => r.entry === x && actsHere(r) && ['fire', 'replace'].includes(keepVerdict(r)));
+        const rows = flagged.filter(r => !lockOf(r.emp));
         const pick = rows.find(r => keepVerdict(r) === 'fire') || rows.reduce((a, r) => !a || r.gain > a.gain ? r : a, null);
         const act = pick ? `<button type="button" class="tr-link" data-go-tab="keep" data-go-emp="${pick.emp._id}">Replace ${esc(pick.emp.name)} →</button>`
-          : `<span class="tr-muted">${keep.pending ? 'Working out…' : 'nobody worth replacing'}</span>`;
+          : `<span class="tr-muted">${keep.pending ? 'Working out…' : flagged.length ? 'nobody you can fire yet' : 'nobody worth replacing'}</span>`;
         return `<div class="tr-into-row tr-into-full"><span class="tr-into-rank"></span><span class="tr-into-who">${intoName(x)}${intoSub(x, false)}</span><span class="tr-into-bar"></span><span class="tr-into-num tr-into-note">${act}</span></div>`;
       }).join('');
       return `<div class="tr-into" aria-labelledby="tr-into-l">${head}

@@ -13,9 +13,10 @@
  *
  *  After a step that changes what the rest is worth (a card, a hire, a
  *  firing, the last of the plan) the employees are read again in the
- *  background (TrainingView gives refresh), once no window is open.
+ *  background (TrainingView gives refresh), once no window is open. The
+ *  plan's steps wait for that: a new card can change where people work best.
  *
- *  take(list)           a new list of steps, from the summary
+ *  take(list, from)     a new list of steps, from the summary; from: when the reading behind it began
  *  listHtml()           the list as Employee Training shows it, '' without one
  *  press(event)         a press in it
  *  onChange(fn), onStale(fn)   the list changed; the team should be read again
@@ -41,10 +42,14 @@ const Guide = (() => {
   // looks this often whether it still is.
   const SETTLE_MS = 4000, OPEN_MS = 500;
   const KEPT = 'guide';
-  const GROUPS = { now: 'Do now', plan: 'Assignments', energy: 'Spend energy' };
+  const GROUPS = { now: 'Do now', train: 'Train first', plan: 'Assignments', energy: 'Spend energy' };
   const esc = escapeHtml;
 
   let list = null, team = null, facts = [], current = null, on = false, skipped = new Set();
+  // When a step was last done that has the team read again, and when the list's reading began: one from before it has an old plan.
+  let changedAt = -Infinity, readFrom = -Infinity;
+  // Hands whose best card keeps someone the plan moves: to be picked after the plan's steps. By step id.
+  let later = new Set();
   // What was done since the guide's list first came, by step id: its title, kept once a new list no longer has it.
   let finished = new Map();
   // The player's tools with some use left, as the game last listed them: { at, ids }; and those its tool window didn't have, by when.
@@ -101,7 +106,13 @@ const Guide = (() => {
   }
 
   const isDone = step => GuideRules.done(step, team);
-  const open = () => list ? list.steps.filter(s => !isDone(s) && !skipped.has(s.id)) : [];
+  function open() {
+    const left = list ? list.steps.filter(s => !isDone(s) && !skipped.has(s.id)) : [], last = left.findLastIndex(s => s.group === 'plan');
+    const put = s => later.has(s.id) && last >= 0;
+    return [...left.slice(0, last + 1).filter(s => !put(s)), ...left.filter(put), ...left.slice(last + 1).filter(s => !put(s))];
+  }
+  // Whether the team has changed since the list was read. After a failed read the old plan is all there is.
+  const behind = () => !!list && changedAt > readFrom && !TrainingView.failed();
 
   // Ticks off what is done, and moves on from it.
   function settle() {
@@ -113,7 +124,7 @@ const Guide = (() => {
       // The plan was made as a whole: it is read again after the last of it.
       if (step.group !== 'plan' || !open().some(s => s.group === 'plan')) fresh = true;
     }
-    if (fresh) readAgain(SETTLE_MS);
+    if (fresh) { changedAt = Date.now(); readAgain(SETTLE_MS); }
     const left = open();
     if (!left.some(s => s.id === current)) current = left[0]?.id ?? null;
     if (on && !left.length && list.whole) stop({ finished: true });
@@ -122,11 +133,13 @@ const Guide = (() => {
     tell(changes);
   }
 
-  function take(next) {
+  function take(next, from = next.at) {
     // A plan being made again: the steps without it are not followed meanwhile.
     if (on && !next.ready) return;
     if (wrong()) for (const id of list.steps.map(s => s.tool).filter(id => id && missing(id))) planned.add(id);
     list = next;
+    readFrom = from;
+    later = new Set();
     team = GuideRules.follow(list, facts);
     // What was done stays ticked while the guide is on: under a name of its
     // own once the new list has the same step to do again, or not at all.
@@ -151,7 +164,7 @@ const Guide = (() => {
   function start(id = null, { quiet = false } = {}) {
     if (!list) return;
     if (quiet) skipped = new Set(resumes()?.skipped || []);
-    if (id) skipped.delete(id);
+    if (id) { skipped.delete(id); later.delete(id); }
     const left = open();
     if (!left.length) return;
     current = left.some(s => s.id === id) ? id : left[0].id;
@@ -256,10 +269,15 @@ const Guide = (() => {
         const other = step && !about(step) && !(step.kind === 'replace' && step.company === top.company) && open().find(about);
         if (other) { current = other.id; tell(changes); }
       }
+      // A hand put off is gone on from once its window is closed.
+      const next = later.has(current) && top?.kind !== 'train' && open()[0]?.id;
+      if (next && next !== current) { current = next; tell(changes); }
       const step = list.steps.find(s => s.id === current);
       if (!step) { target = drop = far = null; draw(); return; }
       const stage = aimed?.key;
-      aimed = GuideRules.aim(step, team, data, { path: location.pathname.replace(/(.)\/$/, '$1'), from: aimed, duration: formatDuration, pick: pickOf(top), held: Player.inventory()?.items.basics ?? null, wrong: wrong() });
+      aimed = GuideRules.aim(step, team, data, { path: location.pathname.replace(/(.)\/$/, '$1'), from: aimed, duration: formatDuration, pick: pickOf(top), held: Player.inventory()?.items.basics ?? null, wrong: wrong(),
+        behind: (step.group === 'plan' || later.has(step.id)) && behind() });
+      if (aimed.key === 'first' && list.steps.some(s => s.kind === 'moves' && GuideRules.pending(s, team).some(m => m.emp === step.emp))) later.add(step.id);
       if (aimed.lost && !lost.has(aimed.lost)) { lost.set(aimed.lost, Date.now()); ToolHistory.gone(aimed.lost); check(); }
       target = drawn(els[aimed.at]);
       drop = drawn(els[aimed.drop]);
@@ -678,5 +696,8 @@ const Guide = (() => {
   const report = () => `${!list ? 'no steps yet' : `${list.steps.length} steps, ${finished.size} done, ${skipped.size} skipped`}${on ? `, at ${current?.split(':')[0]} (${aimed?.key ?? 'not looked'}, ${target ? 'marked' : 'nothing marked'})` : ', off'}, ${told(whole)} at the whole page, ${told(quick)} after a change${trouble ? `, can't look: ${trouble}` : ''}`;
 
   return { css: LIST_CSS, mount, take, listHtml, press, keep, report, start, stop, skip,
-    active: () => on, onChange(fn) { changes.add(fn); }, onStale(fn) { stale.add(fn); } };
+    active: () => on,
+    /** Whether a step waits for a list whose reading began at `from`, or later: that one is to be given as soon as it is ready. */
+    waits: from => on && behind() && from > changedAt,
+    onChange(fn) { changes.add(fn); }, onStale(fn) { stale.add(fn); } };
 })();

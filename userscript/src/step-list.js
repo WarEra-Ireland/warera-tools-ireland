@@ -4,15 +4,18 @@
  *  game: each step with the ids of the people, companies, products and
  *  tools it is about, so that the page can find them (Guide) and see when a
  *  step is done (GuideRules). The rows and their order are the summary's
- *  own (EmployeeSummary's energyActions, the planner's plan).
+ *  own (EmployeeSummary's energyActions, and the plan's steps as
+ *  EmployeeAssignments.planTasks makes them, the Planner tab's).
  *
- *  The order: hands already dealt, then firing, then the planner's changes
- *  (free, and what the trainings are valued with), then what energy buys,
- *  best first, then the player's own work.
+ *  The order: hands already dealt, then firing, then the trainings the
+ *  energy on hand pays for, then the planner's changes, then what else
+ *  energy buys, best first, then the player's own work. Trainings come
+ *  before the moves because a card can change where someone works best. One
+ *  the energy doesn't pay for yet holds no move up.
  *
  *  of({ actions, team, plan, summary }) gives {
  *    at          when the team was read
- *    ready       whether the plan is in, so that the first steps are the first
+ *    ready       whether the plan and the trainings' values are in, so that the first steps are the first
  *    whole       whether everything in it has been worked out
  *    energy      { value, max, regen (an hour), at } or null
  *    people      { id: { name, company, tool (id or null), hand (whether one
@@ -20,7 +23,7 @@
  *    companies   { id: { name, number, item, off, cap, staff } }, `number`
  *                its place in the player's list, from 1
  *    plan        { perDay, cost: whether it costs money } or null
- *    steps       [{ id, group ('now', 'plan', 'energy'), kind, … }]:
+ *    steps       [{ id, group ('now', 'train', 'plan', 'energy'), kind, … }]:
  *      hand      { emp, sub }                 a hand to pick from
  *      fire      { emp, sub }
  *      disable, enable   { company }
@@ -56,33 +59,41 @@ const StepList = (() => {
     for (const a of summary.now) if (a.kind === 'hand') add('now', 'hand', a.emp, { emp: a.emp, sub: a.detail });
     for (const r of fire) add('now', 'fire', r.emp._id, { emp: r.emp._id, sub: EmployeeSummary.fireWhy(r) });
 
+    const pays = summary.actions ?? ready.length, first = actions.trainTagged();
+    const spend = (group, r) => {
+      const worth = { sub: actions.actionDetail(r), perDay: actions.actionPerDay(r), pp: r.value }, company = r.entry.company._id;
+      if (r.kind === 'train') add(group, 'train', r.emp._id, { emp: r.emp._id, ...worth });
+      else if (r.kind === 'replace') add(group, 'replace', r.emp._id, { emp: r.emp._id, company, ...worth });
+      else add(group, 'recruit', company, { company, ...worth });
+    };
+    const listed = ready.slice(0, Math.min(MOST, pays + AHEAD)), early = r => r.kind === 'train' && first.has(r.emp._id);
+    for (const r of listed.filter(early)) spend('train', r);
+
     const shown = summary.plan && !summary.plan.running ? plan : null;
     if (shown) {
-      for (const company of shown.companies?.disabled || []) add('plan', 'disable', company, { company });
-      for (const company of shown.companies?.enabled || []) add('plan', 'enable', company, { company });
-      const moves = (shown.moves || []).filter(m => people[m.employee] && people[m.employee].company !== m.to).map(m => ({ emp: m.employee, to: m.to }));
-      if (moves.length) add('plan', 'moves', moves.map(m => `${m.emp}>${m.to}`).sort().join(), { moves });
-      for (const x of shown.switched || []) add('plan', 'switch', x.company, { company: x.company, product: x.product });
-      // Given first: a tool taken over from someone leaves them without one.
-      const tools = (shown.gives || []).filter(x => people[x.employee]).map(x => ({ ...x, tool: gameTool(x.tool) }));
-      const given = new Set(tools.map(x => x.tool));
-      for (const x of tools) if (x.tool) add('plan', 'give', `${x.employee}>${x.tool}`, { emp: x.employee, tool: x.tool, label: x.label });
-      for (const x of tools) if (!x.tool && !given.has(people[x.employee].tool)) add('plan', 'take', x.employee, { emp: x.employee, tool: people[x.employee].tool, label: x.label });
+      // The plan's own steps, a company turned off and one turned on each by themselves.
+      for (const x of shown.steps) {
+        if (x.off) add('plan', 'disable', x.off, { company: x.off });
+        if (x.on) add('plan', 'enable', x.on, { company: x.on });
+        if (x.kind === 'switch') add('plan', 'switch', x.company, { company: x.company, product: x.product });
+        if (x.kind === 'moves') {
+          const moves = shown.moves.filter(m => people[m.employee] && people[m.employee].company !== m.to).map(m => ({ emp: m.employee, to: m.to }));
+          if (moves.length) add('plan', 'moves', moves.map(m => `${m.emp}>${m.to}`).sort().join(), { moves });
+        }
+        if (x.kind !== 'tool' || !people[x.employee]) continue;
+        const tool = x.tool ? gameTool(x.tool) : people[x.employee].tool;
+        if (x.tool && tool) add('plan', 'give', `${x.employee}>${tool}`, { emp: x.employee, tool, label: x.label });
+        else if (!x.tool) add('plan', 'take', x.employee, { emp: x.employee, tool, label: x.label });
+      }
     }
 
-    const pays = summary.actions ?? ready.length;
-    for (const r of ready.slice(0, Math.min(MOST, pays + AHEAD))) {
-      const worth = { sub: actions.actionDetail(r), perDay: actions.actionPerDay(r), pp: r.value }, company = r.entry.company._id;
-      if (r.kind === 'train') add('energy', 'train', r.emp._id, { emp: r.emp._id, ...worth });
-      else if (r.kind === 'replace') add('energy', 'replace', r.emp._id, { emp: r.emp._id, company, ...worth });
-      else add('energy', 'recruit', company, { company, ...worth });
-    }
+    for (const r of listed) if (!early(r)) spend('energy', r);
     const work = summary.selfWork && team.companies.find(({ company }) => actions.companyName(company) === summary.selfWork.company && company.itemCode === summary.selfWork.itemCode);
     // What energy is left for once nothing better is found: known only when everything is valued.
     if (work && !summary.pending) add('energy', 'work', work.company._id, { company: work.company._id, times: summary.selfWork.times });
 
     const bar = team.energyBar;
-    return { at: bar?.at ?? Date.now(), ready: summary.pending !== 'plan', whole: !summary.pending, energy: bar?.value == null ? null : { value: bar.value, max: bar.max ?? null, regen: bar.regen || 0, at: bar.at },
+    return { at: bar?.at ?? Date.now(), ready: !['plan', 'values'].includes(summary.pending), whole: !summary.pending, energy: bar?.value == null ? null : { value: bar.value, max: bar.max ?? null, regen: bar.regen || 0, at: bar.at },
       people, companies, steps, plan: shown && summary.plan ? { perDay: Math.abs(summary.plan.gain / summary.plan.days), cost: summary.plan.gain < 0 } : null };
   }
 

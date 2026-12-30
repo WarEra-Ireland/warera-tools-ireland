@@ -40,8 +40,8 @@ const EmployeeTrainingTool = (() => {
   const { STAT, STAT_SHORT, statGainText, effectText } = EmployeeHandView;
   const { inSteps, nextTask } = EmployeeAssignments;
   const statShown = (k, n) => k === 'responsibility' ? respHappiness(n) : n;
-  const { RARITY_NAME, words, employeeProfit, canAct, trainedToday, headcountCap, doneToday, untilReset, plural,
-    keepVerdict, harmText, fireOnly, odds, rankText, keepWhy, runText, countedText, respHappiness, fmtPP, signedPP, gainLabel,
+  const { RARITY_NAME, words, companyIdle, employeeProfit, canAct, trainedToday, headcountCap, doneToday, untilReset, plural,
+    keepVerdict, lockOf, harmText, fireOnly, odds, rankText, keepWhy, runText, countedText, respHappiness, fmtPP, signedPP, gainLabel,
     pendingHand, cardTitle, heldOf, mayQuit, CAREER_AUTO } = EmployeeSummary;
   const productName = code => ITEMS[code]?.name || words(code);
 
@@ -229,10 +229,18 @@ const EmployeeTrainingTool = (() => {
     rehabAll: 'M19.36,2.72L20.78,4.14L15.06,9.85C16.13,11.39 16.28,13.24 15.38,14.44L9.06,8.12C10.26,7.22 12.11,7.37 13.65,8.44L19.36,2.72M5.93,17.57C3.92,15.56 2.69,13.16 2.35,10.92L7.23,8.83L14.67,16.27L12.58,21.15C10.34,20.81 7.94,19.58 5.93,17.57Z',
     question: 'M10,19H13V22H10V19M12,2C17.35,2.22 19.68,7.62 16.5,11.67C15.67,12.67 14.33,13.33 13.67,14.17C13,15 13,16 13,17H10C10,15.33 10,13.92 10.67,12.92C11.33,11.92 12.67,11.33 13.5,10.67C15.92,8.43 15.32,5.26 12,5A3,3 0 0,0 9,8H6A6,6 0 0,1 12,2Z',
     arrow: 'M14 16.94V12.94H5.08L5.05 10.93H14V6.94L19 11.94Z',
+    morale: 'M12,21.35L10.55,20.03C5.4,15.36 2,12.27 2,8.5C2,5.41 4.42,3 7.5,3C9.24,3 10.91,3.81 12,5.08C13.09,3.81 14.76,3 16.5,3C19.58,3 22,5.41 22,8.5C22,12.27 18.6,15.36 13.45,20.03L12,21.35Z',
+    energy: 'M7,2V13H10V22L17,10H13L17,2H7Z',
+    career: 'M12,20A8,8 0 0,0 20,12A8,8 0 0,0 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20M12,2A10,10 0 0,1 22,12A10,10 0 0,1 12,22C6.47,22 2,17.5 2,12A10,10 0 0,1 12,2M12.5,7V12.25L17,14.92L16.25,16.15L11,13V7H12.5Z',
     // Card faces: wage (Negotiation) and training potential (Second wind).
     wage: 'M12 5C7.031 5 2 6.546 2 9.5S7.031 14 12 14c4.97 0 10-1.546 10-4.5S16.97 5 12 5zm-5 9.938v3c1.237.299 2.605.482 4 .541v-3a21.166 21.166 0 0 1-4-.541zm6 .54v3a20.994 20.994 0 0 0 4-.541v-3a20.994 20.994 0 0 1-4 .541zm6-1.181v3c1.801-.755 3-1.857 3-3.297v-3c0 1.44-1.199 2.542-3 3.297zm-14 3v-3C3.2 13.542 2 12.439 2 11v3c0 1.439 1.2 2.542 3 3.297z',
     potential: 'M21.33,12.91C21.42,14.46 20.71,15.95 19.44,16.86L20.21,18.35C20.44,18.8 20.47,19.33 20.27,19.8C20.08,20.27 19.69,20.64 19.21,20.8L18.42,21.05C18.25,21.11 18.06,21.14 17.88,21.14C17.37,21.14 16.89,20.91 16.56,20.5L14.44,18C13.55,17.85 12.71,17.47 12,16.9C11.5,17.05 11,17.13 10.5,17.13C9.62,17.13 8.74,16.86 8,16.34C7.47,16.5 6.93,16.57 6.38,16.56C5.59,16.57 4.81,16.41 4.08,16.11C2.65,15.47 1.7,14.07 1.65,12.5C1.57,11.78 1.69,11.05 2,10.39C1.71,9.64 1.68,8.82 1.93,8.06C2.3,7.11 3,6.32 3.87,5.82C4.45,4.13 6.08,3 7.87,3.12C9.47,1.62 11.92,1.46 13.7,2.75C14.12,2.64 14.56,2.58 15,2.58C16.36,2.55 17.65,3.15 18.5,4.22C20.54,4.75 22,6.57 22.08,8.69C22.13,9.8 21.83,10.89 21.22,11.82C21.29,12.18 21.33,12.54 21.33,12.91M16.33,11.5C16.9,11.57 17.35,12 17.35,12.57A1,1 0 0,1 16.35,13.57H15.72C15.4,14.47 14.84,15.26 14.1,15.86C14.35,15.95 14.61,16 14.87,16.07C20,16 19.4,12.87 19.4,12.82C19.34,11.39 18.14,10.27 16.71,10.33A1,1 0 0,1 15.71,9.33A1,1 0 0,1 16.71,8.33C17.94,8.36 19.12,8.82 20.04,9.63C20.09,9.34 20.12,9.04 20.12,8.74C20.06,7.5 19.5,6.42 17.25,6.21C16,3.25 12.85,4.89 12.85,5.81V5.81C12.82,6.04 13.06,6.53 13.1,6.56A1,1 0 0,1 14.1,7.56C14.1,8.11 13.65,8.56 13.1,8.56V8.56C12.57,8.54 12.07,8.34 11.67,8C11.19,8.31 10.64,8.5 10.07,8.56V8.56C9.5,8.61 9.03,8.21 9,7.66C8.92,7.1 9.33,6.61 9.88,6.56C10.04,6.54 10.82,6.42 10.82,5.79V5.79C10.82,5.13 11.07,4.5 11.5,4C10.58,3.75 9.59,4.08 8.59,5.29C6.75,5 6,5.25 5.45,7.2C4.5,7.67 4,8 3.78,9C4.86,8.78 5.97,8.87 7,9.25C7.5,9.44 7.78,10 7.59,10.54C7.4,11.06 6.82,11.32 6.3,11.13C5.57,10.81 4.75,10.79 4,11.07C3.68,11.34 3.68,11.9 3.68,12.34C3.68,13.08 4.05,13.77 4.68,14.17C5.21,14.44 5.8,14.58 6.39,14.57C6.24,14.31 6.11,14.04 6,13.76C5.81,13.22 6.1,12.63 6.64,12.44C7.18,12.25 7.77,12.54 7.96,13.08C8.36,14.22 9.38,15 10.58,15.13C11.95,15.06 13.17,14.25 13.77,13C14,11.62 15.11,11.5 16.33,11.5M18.33,18.97L17.71,17.67L17,17.83L18,19.08L18.33,18.97M13.68,10.36C13.7,9.83 13.3,9.38 12.77,9.33C12.06,9.29 11.37,9.53 10.84,10C10.27,10.58 9.97,11.38 10,12.19A1,1 0 0,0 11,13.19C11.57,13.19 12,12.74 12,12.19C12,11.92 12.07,11.65 12.23,11.43C12.35,11.33 12.5,11.28 12.66,11.28C13.21,11.31 13.68,10.9 13.68,10.36Z',
   };
+  // Not on the cards: a hand to recruit from, someone leaving, someone hired and an open slot.
+  GAME_ICON.recruit = 'M15,14C12.33,14 7,15.33 7,18V20H23V18C23,15.33 17.67,14 15,14M6,10V7H4V10H1V12H4V15H6V12H9V10M15,12A4,4 0 0,0 19,8A4,4 0 0,0 15,4A4,4 0 0,0 11,8A4,4 0 0,0 15,12Z';
+  GAME_ICON.dismiss = 'M15,14C12.33,14 7,15.33 7,18V20H23V18C23,15.33 17.67,14 15,14M1,10V12H9V10M15,12A4,4 0 0,0 19,8A4,4 0 0,0 15,4A4,4 0 0,0 11,8A4,4 0 0,0 15,12Z';
+  GAME_ICON.hired = 'M21.1,12.5L22.5,13.91L15.97,20.5L12.5,17L13.9,15.59L15.97,17.67L21.1,12.5M10,17L13,20H3V18C3,15.79 6.58,14 11,14L12.89,14.11L10,17M11,4A4,4 0 0,1 15,8A4,4 0 0,1 11,12A4,4 0 0,1 7,8A4,4 0 0,1 11,4Z';
+  GAME_ICON.slot = 'M12,4A4,4 0 0,1 16,8A4,4 0 0,1 12,12A4,4 0 0,1 8,8A4,4 0 0,1 12,4M12,6A2,2 0 0,0 10,8A2,2 0 0,0 12,10A2,2 0 0,0 14,8A2,2 0 0,0 12,6M12,13C14.67,13 20,14.33 20,17V20H4V17C4,14.33 9.33,13 12,13M12,14.9C9.03,14.9 5.9,16.36 5.9,17V18.1H18.1V17C18.1,16.36 14.97,14.9 12,14.9Z';
   GAME_ICON.habitPair = GAME_ICON.habit;
   const gameIcon = (name, cls = '') => GAME_ICON[name]
     ? `<svg class="tr-gi${cls ? ` ${cls}` : ''}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${GAME_ICON[name]}"/></svg>` : '';
@@ -251,11 +259,11 @@ const EmployeeTrainingTool = (() => {
     emerald: ['circle', '#0A3D28', '#66BA91'], amber: ['triangle', '#403111', '#BFA269'],
     blue: ['hexagon', '#173065', '#76A4FF'], red: ['losange', '#581B1D', '#F37E7D'], gray: ['circle', '#23373B', '#89AEB5'],
   };
-  function traitBadge(code, size = 30) {
+  function traitBadge(code, size = 30, label = 'Random trait') {
     const [colour, icon] = EMPLOYEE_TRAIT_ICONS[code] || ['gray', GAME_ICON.question];
     const [shape, body, ink] = BADGE_COLOUR[colour];
     const d = BADGE_SHAPE[shape], edge = 200 / size, grad = `tr-badge-${colour}`, iconBox = 100 * (size > 24 ? 16 : 12) / size;
-    const name = code ? escapeHtml(traitName(code)) : 'Random trait';
+    const name = code ? escapeHtml(traitName(code)) : label;
     return `<svg class="tr-trait-badge" width="${size}" height="${size}" viewBox="0 0 100 100" role="img" aria-label="${name}"><title>${name}</title>
       <linearGradient id="${grad}" gradientUnits="userSpaceOnUse" x1="0" y1="100" x2="100" y2="0"><stop offset="0" stop-color="${body}"/><stop offset="1" stop-color="#121C1E"/></linearGradient>
       <path d="${d}" fill="#090E0F" stroke="#090E0F" stroke-width="${edge}" transform="translate(0 ${100 / size})"/><path d="${d}" fill="#090E0F" stroke="#090E0F" stroke-width="${edge}"/><path d="${d}" fill="url(#${grad})"/>
@@ -392,6 +400,20 @@ const EmployeeTrainingTool = (() => {
   // it, then a caption and the before → after line.
   const heroIcon = (name, cls) => `<span class="tr-gc-hero-icon ${cls}">${gameIcon(name)}</span>`;
   const crossed = html => `<span class="tr-gc-crossed">${html}</span>`;
+  // What a card is about, as one picture: its stat, its traits, the wage or the potential.
+  function cardHero(c) {
+    if (c.card === 'retrain') return `${heroIcon(c.stat, `tr-stat-${c.stat}`)}${gameIcon('arrow', 'tr-gc-arrow')}${heroIcon(c.to, `tr-stat-${c.to}`)}`;
+    if (c.stat) return heroIcon(c.stat, `tr-stat-${c.stat}`);
+    if (c.card === 'negotiation' || c.card === 'longContract') return heroIcon('wage', 'tr-gc-good');
+    if (c.card === 'secondWind' || c.card === 'healthKick') return heroIcon('potential', 'tr-gc-grey');
+    if (c.card === 'reroll' || c.card === 'doubleDown') return heroIcon('reroll', 'tr-tier');
+    if (c.card === 'mentoring') return c.code && c.to
+      ? `<span class="tr-gc-from">${traitBadge(c.code, 20)}</span>${gameIcon('arrow', 'tr-gc-arrow')}${traitBadge(c.to)}` : heroIcon('mentoring', 'tr-tier');
+    if (c.card === 'rehab') return crossed(traitBadge(c.code));
+    if (c.card === 'rehabAll') return crossed(traitBadge(null));
+    if (c.card === 'habitPair') return c.codes.map(code => traitBadge(code)).join('');
+    return traitBadge(c.card === 'wildCard' ? null : c.code);
+  }
   const beforeAfter = (a, b) => `<div class="tr-gc-change">${a}${gameIcon('arrow', 'tr-gc-arrow')}${b}</div>`;
   // The wage a card leaves the employee with, or null where theirs isn't known.
   function wageAfter(c) {
@@ -402,31 +424,31 @@ const EmployeeTrainingTool = (() => {
     const face = (hero, caption, { gain = '', detail = '' } = {}) => `<div class="tr-gc-hero">${hero}${gain ? `<span class="tr-gc-gain">${gain}</span>` : ''}</div>
       <div class="tr-gc-divider"><i></i></div>
       <div class="tr-gc-caption">${caption}</div>${detail ? `<div class="tr-gc-detail">${detail}</div>` : ''}`;
-    if (c.card === 'reroll') return face(heroIcon('reroll', 'tr-tier'), 'New hand', { detail: 'Rolls the rarity again. Uses no energy or potential.' });
+    if (c.card === 'reroll') return face(cardHero(c), 'New hand', { detail: 'Rolls the rarity again. Uses no energy or potential.' });
     if (c.card === 'drill') {
       const stat = v => `<span class="tr-stat-${c.stat}">${gameIcon(c.stat)}${v}</span>`;
       const gain = n => `<span class="tr-stat-${c.stat}">+${n}</span>`;
       if (c.stat === 'responsibility') {
         // The game shows the employee's happiness now and after, capped at 100.
         const now = Number.isFinite(input.happiness) ? Math.round(input.happiness) : null;
-        return face(heroIcon('responsibility', 'tr-stat-responsibility'), 'Happiness', { gain: gain(respHappiness(c.delta)),
+        return face(cardHero(c), 'Happiness', { gain: gain(respHappiness(c.delta)),
           detail: now == null ? '' : beforeAfter(stat(now), stat(Math.min(100, now + respHappiness(c.delta)))) });
       }
       const now = c.stat === 'production' ? input.production + input.traitProduction + input.extraProduction : input[c.stat];
-      return face(heroIcon(c.stat, `tr-stat-${c.stat}`), STAT[c.stat], { gain: gain(c.delta),
+      return face(cardHero(c), STAT[c.stat], { gain: gain(c.delta),
         detail: Number.isFinite(now) ? beforeAfter(stat(now), stat(now + c.delta)) : '' });
     }
     if (c.card === 'negotiation' || c.card === 'longContract') {
       const after = wageAfter(c);
       const wage = n => `<span class="tr-gc-wage">${gameIcon('wage')}${Figures.num(n, 4)}</span>`;
       const [caption, drop] = c.card === 'negotiation' ? ['Expected wage', `${Math.round(c.drop * 100)}%`] : [`Locked in for ${EmployeeModel.CFG.cards.longContractDays} days`, c.drop];
-      return face(heroIcon('wage', 'tr-gc-good'), caption, { gain: `<span class="tr-gc-good">−${drop}</span>`,
+      return face(cardHero(c), caption, { gain: `<span class="tr-gc-good">−${drop}</span>`,
         detail: Number.isFinite(after) ? beforeAfter(wage(findEmployee(input.pick).emp.wage), wage(after)) : '' });
     }
     if (c.card === 'secondWind') {
       const emp = findEmployee(input.pick)?.emp;
       const pot = max => `<span class="tr-gc-pot">${gameIcon('potential')}${emp.potential || 0}/${max}</span>`;
-      return face(heroIcon('potential', 'tr-gc-grey'), 'Training potential', { gain: `<span class="tr-gc-grey">+${c.gain}</span>`,
+      return face(cardHero(c), 'Training potential', { gain: `<span class="tr-gc-grey">+${c.gain}</span>`,
         detail: Number.isFinite(emp?.potentialMax) ? beforeAfter(pot(emp.potentialMax), pot(emp.potentialMax + c.gain)) : '' });
     }
     if (['cram', 'longShot', 'cutCorners', 'studyBuddy'].includes(c.card)) {
@@ -435,27 +457,25 @@ const EmployeeTrainingTool = (() => {
       const detail = { cram: 'One training session less', longShot: `${EmployeeHandView.longShotPct(employee())}% chance, nothing on a miss`,
         cutCorners: c.code ? `${traitBadge(c.code, 20)} ${escapeHtml(traitName(c.code))}` : '',
         studyBuddy: `+${shown} for ${escapeHtml(coworkerName(c.coworker))} too` }[c.card];
-      return face(heroIcon(c.stat, `tr-stat-${c.stat}`), STAT[c.stat], { gain, detail });
+      return face(cardHero(c), STAT[c.stat], { gain, detail });
     }
-    if (c.card === 'retrain') return face(`${heroIcon(c.stat, `tr-stat-${c.stat}`)}${gameIcon('arrow', 'tr-gc-arrow')}${heroIcon(c.to, `tr-stat-${c.to}`)}`,
+    if (c.card === 'retrain') return face(cardHero(c),
       `${STAT[c.stat]} to ${STAT[c.to]}`, { detail: `${c.delta} points move` });
     if (c.card === 'healthKick') {
       const emp = findEmployee(input.pick)?.emp;
-      return face(heroIcon('potential', 'tr-gc-grey'), 'One year younger', { gain: `<span class="tr-gc-good">−${c.delta}</span>`,
+      return face(cardHero(c), 'One year younger', { gain: `<span class="tr-gc-good">−${c.delta}</span>`,
         detail: Number.isFinite(emp?.age) ? `Age ${emp.age} → ${emp.age - c.delta}, a day more before retiring` : '' });
     }
-    if (c.card === 'doubleDown') return face(heroIcon('reroll', 'tr-tier'), 'Next hand is never Common', { detail: 'Nothing now' });
-    if (c.card === 'mentoring') return c.code && c.to
-      ? face(`<span class="tr-gc-from">${traitBadge(c.code, 20)}</span>${gameIcon('arrow', 'tr-gc-arrow')}${traitBadge(c.to)}`, escapeHtml(traitName(c.to)))
-      : face(heroIcon('mentoring', 'tr-tier'), 'Moves a trait one step up its ladder');
+    if (c.card === 'doubleDown') return face(cardHero(c), 'Next hand is never Common', { detail: 'Nothing now' });
+    if (c.card === 'mentoring') return face(cardHero(c), c.code && c.to ? escapeHtml(traitName(c.to)) : 'Moves a trait one step up its ladder');
     if (c.card === 'wildCard') {
       const risk = EC.wildCardRisk(input.traits.map(t => t.code), input.gender);
-      return face(traitBadge(null), `Random trait, +${EmployeeModel.CFG.wildCardStatGain} to a random stat`, { detail: risk == null ? '' : `${Math.round(100 * risk)}% chance of a bad trait` });
+      return face(cardHero(c), `Random trait, +${EmployeeModel.CFG.wildCardStatGain} to a random stat`, { detail: risk == null ? '' : `${Math.round(100 * risk)}% chance of a bad trait` });
     }
-    if (c.card === 'rehab') return face(crossed(traitBadge(c.code)), `Remove ${escapeHtml(traitName(c.code))}`);
-    if (c.card === 'rehabAll') return face(crossed(traitBadge(null)), 'Remove every bad trait');
-    if (c.card === 'habitPair') return face(c.codes.map(code => traitBadge(code)).join(''), c.codes.map(code => escapeHtml(traitName(code))).join(' and '));
-    return face(traitBadge(c.code), escapeHtml(traitName(c.code)));
+    if (c.card === 'rehab') return face(cardHero(c), `Remove ${escapeHtml(traitName(c.code))}`);
+    if (c.card === 'rehabAll') return face(cardHero(c), 'Remove every bad trait');
+    if (c.card === 'habitPair') return face(cardHero(c), c.codes.map(code => escapeHtml(traitName(code))).join(' and '));
+    return face(cardHero(c), escapeHtml(traitName(c.code)));
   }
 
   function cardWage(c) {
@@ -818,15 +838,18 @@ const EmployeeTrainingTool = (() => {
   // hand waiting, one of the top trainings, trained today.
   // Verdicts by employee, for their badges and tables: none for someone the
   // plan leaves in a disabled company, where there is nothing to do.
-  const verdictsOf = () => new Map(keepRows().filter(r => !benched(r.emp._id)).map(r => [r.emp._id, { v: keepVerdict(r), once: onceText(r), opens: r.once?.opens }]));
+  const verdictsOf = () => new Map(keepRows().filter(r => !benched(r.emp._id)).map(r => [r.emp._id, { v: keepVerdict(r), once: onceText(r), opens: r.once?.opens, lock: lockFor(r) }]));
+  // What keeps someone marked Fire or Replace where they work now from being fired yet, else null.
+  const lockFor = r => !r.once && ['fire', 'replace'].includes(keepVerdict(r)) ? lockOf(r.emp) : null;
+  const lockText = lock => `${lock.contract ? 'On a Long contract' : 'Just hired'}, so you can fire them from ${utcDay(lock.until)}.`;
   // When a verdict holds, for someone who works only once the plan is
   // carried out, as text; '' for anyone who works now.
   const onceText = r => !r.once ? '' : r.once.opens ? `once ${nameOf(r.once.company)} is on` : `once they are in ${nameOf(r.once.company)}`;
   const nameOf = id => companyName(team.companies.find(x => x.company._id === id)?.company || {});
   function flagsOf(emp, entry, verdicts, topTrain) {
-    const { v, once, opens: on } = verdicts.get(emp._id) || {};
+    const { v, once, opens: on, lock } = verdicts.get(emp._id) || {};
     return [
-      v && v !== 'keep' ? `<span class="tr-badge tr-badge-${v}"${once ? ` title="${escapeHtml(capitalised(once))}"` : ''}>${VERDICT[v]}${once ? on ? ' once on' : ' once moved' : ''}</span>` : '',
+      v && v !== 'keep' ? `<span class="tr-badge tr-badge-${lock ? v === 'fire' ? 'later' : 'replace-later' : v}"${once || lock ? ` title="${escapeHtml(lock ? lockText(lock) : capitalised(once))}"` : ''}>${VERDICT[v]}${lock ? ' later' : once ? on ? ' once on' : ' once moved' : ''}</span>` : '',
       mismatchOf(emp, entry.company) ? `<span class="tr-badge tr-badge-mismatch" title="${escapeHtml(mismatchOf(emp, entry.company))}">Mismatch</span>` : '',
       awayTag(emp),
       pendingHand(emp) ? '<span class="tr-badge tr-badge-hand">Hand</span>'
@@ -936,7 +959,7 @@ const EmployeeTrainingTool = (() => {
     if (sel && !r && !canAct(sel.emp, sel.entry)) { $fire.innerHTML = idleNote(sel, 'Keep or replace compares them'); return; }
     // Whom a verdict asks anything about: not those the plan leaves in a disabled company, nor before it is carried out.
     const asked = rows.filter(x => !x.once && !benched(x.emp._id));
-    const act = asked.filter(x => ['fire', 'replace'].includes(keepVerdict(x)));
+    const flagged = asked.filter(x => ['fire', 'replace'].includes(keepVerdict(x))), act = flagged.filter(x => !lockOf(x.emp));
     if (!r && rows.pending) { $fire.innerHTML = `<div class="tr-refine" role="status"><span>Working out who is worth keeping…</span>${EmployeeAssignments.busyBar()}</div>`; return; }
     if (!r) { $fire.innerHTML = `<p class="tr-muted">${escapeHtml(actions.keepReasons.get(input.pick) || 'Choose an employee with a complete roster and verified stats.')}</p>`; return; }
     const { emp } = r;
@@ -944,6 +967,9 @@ const EmployeeTrainingTool = (() => {
     const entry = team.companies.find(x => x.company._id === r.place) || r.entry;
     const planned = !actsHere(r), once = onceText(r), bench = benchedWhy(emp._id);
     const v = keepVerdict(r);
+    // Told only where it holds them past the day they'd be fired anyway.
+    const lock = lockOf(emp), held = lock && !(v === 'later' && lock.until <= r.leave.at) ? lock : null, later = lockFor(r) ? ' later' : '';
+    const fireAt = held ? ` <span class="tr-warn">(from ${escapeHtml(utcDay(held.until))}, ${held.contract ? "when their Long contract ends" : 'as they were hired under 12 hours ago'})</span>` : '';
     const name = escapeHtml(emp.name);
     const lose = r.run.energy - r.run.gross;
     const part = (label, x, note = '') => Math.abs(x) < 0.5 && !note ? '' : `<li><span>${label}${note ? ` <em>${escapeHtml(note)}</em>` : ''}</span><strong>${signedPP(x)}</strong></li>`;
@@ -962,10 +988,10 @@ const EmployeeTrainingTool = (() => {
     ];
     const harmAfter = fireOnly(r) && !(planned && !bench) ? hire.typicalHireHarm(entry, emp) : [];
     const steps = v === 'keep' ? '' : fireOnly(r) ? `<ol class="tr-keep-steps">
-        <li>Fire ${name} in the game${r.from ? ` <span class="tr-warn">(from ${utcTime(r.from)}, as they were hired under 12 hours ago)</span>` : ''}.</li>
+        <li>Fire ${name} in the game${fireAt}.</li>
         <li>Leave the slot empty: a new hire there would lose about ${signedPP(lose)} PP, even rerolling to the bar${harmAfter.length ? `, holding back ${escapeHtml(harmAfter.join(', '))} too` : ''}.</li>
       </ol>` : `<ol class="tr-keep-steps">
-        <li>${v === 'later' ? `Keep ${name} until ${when}, then fire them` : `Fire ${name}`} in the game${r.from ? ` <span class="tr-warn">(from ${utcTime(r.from)}, as they were hired under 12 hours ago)</span>` : ''}. A full company can't hire, so the slot has to be free first.</li>
+        <li>${v === 'later' ? `Keep ${name} until ${when}, then fire them` : `Fire ${name}`} in the game${fireAt}. A full company can't hire, so the slot has to be free first.</li>
         <li><button type="button" class="tr-link" data-reload>Reload</button>. ${companyLinkHtml(entry.company)} then shows a free slot.</li>
         <li>Recruit there (10 energy for a hand of 3; hiring from it is free) and type the candidates into <button type="button" class="tr-link" data-go-tab="hire" data-go-company="${entry.company._id}">Hire</button>. Reroll all until one clears the bar: ${escapeHtml(runText(r.run).replace(/^Recruit and /, ''))}.</li>
       </ol>`;
@@ -982,18 +1008,19 @@ const EmployeeTrainingTool = (() => {
     const prefs = v === 'keep' || fireOnly(r) || planned && !bench ? '' : hire.prefsHtml(hire.hirePrefs(entry, emp), 'When you hire their replacement, look for');
     const team_ = act.length
       ? `${plural(act.length, 'employee')} marked Fire or Replace.${act[0] !== r ? ` Most worth ${fireOnly(act[0]) ? 'firing' : 'replacing'}: <button type="button" class="tr-link" data-go-tab="keep" data-go-emp="${act[0].emp._id}">${escapeHtml(act[0].emp.name)}</button> (${escapeHtml(keepWhy(act[0]))}).` : ''}`
+      : flagged.length ? `Nobody you can fire or replace yet: ${flagged.map(x => `${escapeHtml(x.emp.name)} from ${escapeHtml(utcDay(lockOf(x.emp).until))}`).join(', ')}.`
       : asked.length ? `Nobody needs replacing. The closest is ${asked[0] === r ? 'this employee' : `<button type="button" class="tr-link" data-go-tab="keep" data-go-emp="${asked[0].emp._id}">${escapeHtml(asked[0].emp.name)}</button>`}: ${rankText(asked[0])}.`
       : '';
     const counts = bench ? '' : countedText(countedNames(emp._id), emp.name);
-    const verdict = `<div class="tr-verdict tr-keep-${v}"><span class="tr-verdict-take">${VERDICT[v]}${v === 'close' ? ' call' : ''}${once ? ` ${escapeHtml(once)}` : ''}</span><small>${why}</small>
-        ${r.from ? `<small class="tr-warn">Just hired, so you can fire them from ${utcTime(r.from)}.</small>` : ''}</div>`;
+    const verdict = `<div class="tr-verdict tr-keep-${v}"><span class="tr-verdict-take">${VERDICT[v]}${v === 'close' ? ' call' : later}${once ? ` ${escapeHtml(once)}` : ''}</span><small>${why}</small>
+        ${held ? `<small class="tr-warn">${escapeHtml(lockText(held))}</small>` : ''}</div>`;
     // Someone the plan leaves in a disabled company: nothing to do, with today's verdict folded under it.
     const off = bench && escapeHtml(nameOf(bench === 'plan' ? m?.to : entry.company._id));
     const head = !bench ? verdict : `<div class="tr-verdict muted"><span class="tr-verdict-take">Nothing to do</span>
         <small>${bench === 'plan' ? `The plan moves ${name} into ${off}, which ${closes(m?.to) ? 'it disables' : 'is disabled'}` : `The plan disables ${off}`}, so they won't work there and cost nothing.</small></div>`;
-    const folded = body => !bench ? body : `<details class="tr-keep-if"><summary>${bench === 'plan' ? `If ${name} stays in ${escapeHtml(nameOf(entry.company._id))}` : `If you keep ${off} on`}: ${VERDICT[v]}</summary>${verdict}${body}</details>`;
+    const folded = body => !bench ? body : `<details class="tr-keep-if"><summary>${bench === 'plan' ? `If ${name} stays in ${escapeHtml(nameOf(entry.company._id))}` : `If you keep ${off} on`}: ${VERDICT[v]}${later}</summary>${verdict}${body}</details>`;
     $fire.innerHTML = `
-      ${help('How this is worked out', `<p><strong>Keeping</strong> counts what the employee will still earn you before retirement: their work after wages, the toolboxes they find, their traits, their trainings left, and what their traits do for coworkers. ${toolboxHelp()}</p><p><strong>Replacing</strong> counts Recruit in this company (10 energy for a hand of 3, and hiring from it is free), then Reroll all until a candidate clears the bar, as Hire advises: the candidate you'd likely hire, less the energy, each 10 priced at what it would earn otherwise, and less the days the slot stands empty when the rerolls go on past today (cheaper than giving up trainings when your spare energy runs out). Firing costs nothing else. The replacement is valued in this company; once you type the real hand, Hire also checks moving them to another company or swapping them into one.</p><p>Both sides allow for how long each person holds the slot, at what a slot earns rerolling to the bar. Someone who retires sooner frees it sooner for the next hire, so a long career is only worth what it earns above that. So with rerolls priced at today's value of energy a new hire comes to about 0 over the slot's earnings, and less once rerolls cost more, as the day's energy runs out; keeping someone gains what they earn above the slot's earnings.</p><p><strong>Replace</strong>: they're below the bar for a new hire here by more than one reroll's price (what its 10 energy would earn otherwise). <strong>Close</strong>: within one reroll's price of the bar, either side. <strong>Fire</strong>: they cost more than they earn. <strong>Fire later</strong>: they earn more than they cost until a set day, often when a coworker retires, and less after it, so firing them that day beats both firing them now and keeping them.</p>`)}
+      ${help('How this is worked out', `<p><strong>Keeping</strong> counts what the employee will still earn you before retirement: their work after wages, the toolboxes they find, their traits, their trainings left, and what their traits do for coworkers. ${toolboxHelp()}</p><p><strong>Replacing</strong> counts Recruit in this company (10 energy for a hand of 3, and hiring from it is free), then Reroll all until a candidate clears the bar, as Hire advises: the candidate you'd likely hire, less the energy, each 10 priced at what it would earn otherwise, and less the days the slot stands empty when the rerolls go on past today (cheaper than giving up trainings when your spare energy runs out). Firing costs nothing else. The replacement is valued in this company; once you type the real hand, Hire also checks moving them to another company or swapping them into one.</p><p>Both sides allow for how long each person holds the slot, at what a slot earns rerolling to the bar. Someone who retires sooner frees it sooner for the next hire, so a long career is only worth what it earns above that. So with rerolls priced at today's value of energy a new hire comes to about 0 over the slot's earnings, and less once rerolls cost more, as the day's energy runs out; keeping someone gains what they earn above the slot's earnings.</p><p><strong>Replace</strong>: they're below the bar for a new hire here by more than one reroll's price (what its 10 energy would earn otherwise). <strong>Close</strong>: within one reroll's price of the bar, either side. <strong>Fire</strong>: they cost more than they earn. <strong>Fire later</strong>: they earn more than they cost until a set day, often when a coworker retires, and less after it, so firing them that day beats both firing them now and keeping them. Someone on a Long contract, or hired under 12 hours ago, can't be fired yet: they are marked <strong>Fire later</strong> or <strong>Replace later</strong>, and the Planner leaves them out until they can be.</p>`)}
       ${rows.pending ? `<div class="tr-refine" role="status"><span>Updating for your latest change…</span>${EmployeeAssignments.busyBar()}</div>`
         : '<div class="tr-refine is-done" role="status"><span>Up to date.</span><div class="tr-refine-bar" aria-hidden="true"></div></div>'}
       ${awayNote(emp)}
@@ -1305,6 +1332,77 @@ const EmployeeTrainingTool = (() => {
     return '';
   }
 
+  // --- A company's manager, drawn ---
+  const managerFace = (user, name) => user ? avatarHtml('trq-face', name, user.avatarUrl) : '<span class="trq-face is-empty" aria-hidden="true"></span>';
+  // What a point of Management may be paid here: green up to break-even, red
+  // past it, thick over the rates the market allows, with the rate paid or to post.
+  function payGauge(breakEven, rate, label) {
+    const band = market?.managerRates;
+    if (!band || !(breakEven > 0)) return '';
+    const top = Math.max(band.max, rate ?? 0), all = [band.min, top, breakEven, rate ?? breakEven];
+    const low = Math.min(...all), high = Math.max(...all), pad = (high - low) * .08 || 1e-4;
+    const at = v => (100 * (v - low + pad) / (high - low + 2 * pad)).toFixed(2);
+    const says = `${rate == null ? '' : `${label} ${rateExact(rate)}. `}Break-even ${rateFmt(breakEven)}. The market allows ${rateFmt(band.min)} to ${rateFmt(band.max)} a point an hour.`;
+    const mark = (cls, v, text) => `<span class="trq-gauge-mark ${cls}" style="--at:${at(v)}%"><b>${text}</b></span>`;
+    return `<div class="trq-gauge" role="img" aria-label="${says}" title="${says}">
+      ${rate == null ? '' : mark('is-rate', rate, `${label} ${rateFmt(rate)}`)}
+      <div class="trq-gauge-track" style="--even:${at(breakEven)}%;--from:${at(band.min)}%;--to:${at(top)}%"><i></i><i></i>${rate == null ? '' : `<i class="${rate >= breakEven ? 'is-over' : ''}" style="left:${at(rate)}%"></i>`}</div>
+      ${mark('is-even', breakEven, `Break-even ${rateFmt(breakEven)}`)}</div>`;
+  }
+  // One thing to do: a badge, what it is about, what it earns, and small print.
+  const deed = (badge, what, gain, note = '') => `<div class="trq-deed">${badge}<span class="trq-deed-what">${what}</span>
+    ${gain == null ? '' : `<b class="${tone(gain)}">${perDay(gain)}</b>`}${note ? `<small>${note}</small>` : ''}</div>`;
+  const deedBadge = (cls, text, title) => `<span class="tr-badge ${cls}" title="${title}">${text}</span>`;
+  const companyTile = company => `<span class="trq-tile" style="--tier:${companyColour(company)}">${productIcon(company.itemCode)}</span>`;
+  function managerDeeds(r) {
+    const { action, move, afterMove, row } = r, out = [];
+    const personOf = id => { const user = team.companies.find(x => x.manager?.user === id)?.managerUser; return `<span class="trq-chip">${managerFace(user || {}, user?.username || 'Unknown')}${managerName(id)}</span>`; };
+    if (move) {
+      const title = 'Each keeps their own pay. A move works during the 24 h lock, and anyone moved can resign straight afterwards';
+      const steps = move.steps.map(s => s.action === 'swap' ? `${personOf(s.a)}<i class="trq-way" role="img" aria-label="with">⇄</i>${personOf(s.b)}`
+        : `${personOf(s.manager)}<i class="trq-way" role="img" aria-label="to">→</i><span class="trq-chip">${companyTile(team.companies.find(x => x.company._id === s.to).company)}${escapeHtml(nameOf(s.to))}</span>`);
+      out.push(...steps.map((step, i) => deed(deedBadge('tr-badge-train', move.steps[i].action === 'swap' ? 'Swap' : 'Move', title), step, i ? null : move.gain)));
+    }
+    if (afterMove) {
+      const a = afterMove, post = a.rate != null && a.worth;
+      out.push(deed(post ? HIRE_BADGE[a.verdict] : a.rate != null ? SMALL_BADGE : HIRE_BADGE[a.verdict],
+        `<span class="trq-chip">${managerFace()}${post ? `Then post ${rateExact(a.rate)}, min ${plural(a.minPoints, 'point')}` : 'Then leave it empty'}</span>`, post ? a.profitMin : null));
+    }
+    if (!ownChange(r)) return out.join('');
+    const { cut, replace, fire } = action;
+    if (action.verdict === 'cut') out.push(deed(deedBadge('tr-badge-close', 'Cut pay', 'Change the rate in the game. The manager has to accept, and may quit instead'),
+      `${rateFmt(row.rate)}<i class="trq-way" role="img" aria-label="to">→</i>${rateExact(cut.rate)}`, cut.gain, 'They may refuse or quit'));
+    if (action.verdict === 'replace') out.push(deed(deedBadge('tr-badge-replace', 'Replace', `A market hire at ${plural(replace.minPoints, 'point')} earns ${perDay(replace.profit)}, against ${perDay(row.profitDay)} now`),
+      `Post ${rateExact(replace.rate)}, min ${plural(replace.minPoints, 'point')}`, replace.gain, `${replace.availableAt ? `From ${escapeHtml(utcDay(replace.availableAt))} · ` : ''}about ${replace.gapHours} h empty`));
+    if (action.verdict === 'fire') out.push(deed(deedBadge('tr-badge-fire', 'Fire', 'No rate the market allows makes a manager pay here'),
+      'Leave the slot empty', fire.gain, fire.availableAt ? `From ${escapeHtml(utcDay(fire.availableAt))}` : ''));
+    return out.join('');
+  }
+  // `r`: the company's of managerRows.
+  function managerCard(r) {
+    const { entry, contract, row, advice, offer } = r;
+    if (contract === undefined) return '<p class="tr-warn">Manager unavailable.</p>';
+    if (contract) {
+      const name = entry.managerUser?.username || 'Unknown';
+      const points = row?.points ?? ManagerCore.pointsFromLevel(contract.managementLevel, market?.managementLevels || undefined);
+      return `<div class="trq-manager">${managerFace(entry.managerUser || {}, name)}
+          <div><a class="trq-name" href="${GAME_BASE}/user/${encodeURIComponent(contract.user)}" target="_blank" rel="noopener">${escapeHtml(name)}</a>
+            <span class="trq-metrics"><span title="Production bonus">${gameIcon('production')}+${Figures.num(contract.productionBonusPercent)}%</span><small>${plural(points, 'point')}</small></span>
+            <span class="tr-badges">${managerFlags(r)}</span></div>
+          ${row ? `<div class="trq-figure"><b class="${tone(row.profitDay)}">${perDay(row.profitDay)}</b><small>after pay</small></div>` : ''}</div>
+        ${row ? payGauge(row.breakEvenRate, row.rate, 'Pay') : ''}${market ? managerDeeds(r) : ''}`;
+    }
+    const post = offer || (advice?.rate != null && advice.worth ? advice : null);
+    const badges = offer ? OFFER_BADGE[offer.status] + (offer.lowMin ? '<span class="tr-badge tr-badge-close" title="A manager with fewer points can take it first, and earns you less">Low minimum</span>' : '')
+      : advice ? advice.rate != null && !advice.worth ? SMALL_BADGE : HIRE_BADGE[advice.verdict] : '';
+    return `<div class="trq-manager">${managerFace()}
+        <div><span class="trq-name tr-muted">No manager</span>
+          ${post ? `<small>${offer ? 'Offer open' : 'Post'} ${rateExact(post.rate)}, min ${plural(post.minPoints, 'point')}${offer?.citizenship ? citizensOnly(offer.citizenship) : ''}</small>` : ''}
+          <span class="tr-badges">${badges}</span></div>
+        ${post?.profitMin != null ? `<div class="trq-figure"><b class="${tone(post.profitMin)}">${perDay(post.profitMin)}</b><small>at ${plural(post.minPoints, 'point')}</small></div>` : ''}</div>
+      ${row ? payGauge(row.breakEvenRate, post?.rate, offer ? 'Offer' : 'Post') : ''}`;
+  }
+
   function managerFlags({ contract, row }) {
     if (!contract) return '';
     const locked = Date.parse(contract.lockedUntil) > Date.now();
@@ -1373,7 +1471,8 @@ const EmployeeTrainingTool = (() => {
         <tbody>${body}</tbody></table></div>`;
   }
 
-  // Overview: the ordered assignment steps and the same priorities as Next actions.
+  // Overview: the ordered assignment steps, after the hands and trainings
+  // to do before them, and the same priorities as Next actions.
   let drawPlan, planDisplay;
   const openTool = (tab, text, target = '') =>
     `<button type="button" class="tr-link" data-go-tab="${tab}" ${target}>${text} →</button>`;
@@ -1387,6 +1486,12 @@ const EmployeeTrainingTool = (() => {
   const dayMoney = hourly => hourly == null ? '—' : gainLabel(hourly * 24);
   const employeeLink = e => `<button type="button" class="tr-link" data-profile="employees" data-id="${escapeHtml(e._id)}">${escapeHtml(e.name)}</button>`;
 
+  // The working tool an employee holds, for EmployeeAssignments' toolTile and toolHtml.
+  function heldTool(emp) {
+    if (!emp.toolItem || emp.toolStatus?.isBroken || !emp.toolStatus?.isUsable) return null;
+    return planDisplay ? planDisplay.toolOf({ id: 'equipped:' + emp._id, bonus: emp.toolStatus.bonusPercent }, emp._id) : EmployeeAssignments.equippedTool(emp);
+  }
+
   function equippedLabel(emp) {
     if (emp.toolStatus?.isBroken) return 'Broken tool';
     if (!emp.toolItem) return 'No tool';
@@ -1398,32 +1503,40 @@ const EmployeeTrainingTool = (() => {
     return `Tool +${Figures.num(bonus)}%${Number.isFinite(left) ? ` · ${Figures.num(left, 0, 1)}% left` : ''}`;
   }
 
-  function employeeProfile(emp, entry, profit, days) {
+  // An employee's tool on their own card: its hammer, bonus and what is left of
+  // it. `next` is the one the plan gives them, null for none; undefined for theirs.
+  function toolSlot(emp, next) {
+    const tool = next === undefined ? heldTool(emp) : next && planDisplay.toolOf(next, emp._id);
+    if (!tool) return `<div class="trp-tool"><small>${next === undefined ? equippedLabel(emp) : 'No tool'}</small>${EmployeeAssignments.toolTile(null)}</div>`;
+    const label = escapeHtml(EmployeeAssignments.toolLabel(tool));
+    return `<div class="trp-tool" role="group" aria-label="${label}" title="${label}">
+      <span><b>+${Figures.num(Number(tool.bonus) || 0, 0)}%</b><small>${escapeHtml([tool.life, tool.owner].filter(Boolean).join(' · '))}</small></span>${EmployeeAssignments.toolTile(tool)}</div>`;
+  }
+
+  const profile = EmployeeProfile.create({ esc: escapeHtml, gameIcon, traitBadge, cardHero, productIcon, productName, companyLink, argText, happinessCause, pickText,
+    toolSlot, traitText: traitDescription,
+    companyTags: company => disabledTag(company) + (currentPlan() ? planTag(company) : '') });
+
+  function employeeProfile(emp, entry, days) {
     const target = `data-go-emp="${escapeHtml(emp._id)}"`;
-    const stat = k => emp.breakdown?.[k]?.total ?? emp.base?.[k];
     const dest = plannedMove(emp._id)?.to;
     const move = dest && team.companies.find(x => x.company._id === dest);
-    const nextProduct = planDisplay?.switchTo.get(dest || entry.company._id);
+    const to = move || entry, product = to.company.itemCode;
+    const nextProduct = planDisplay?.switchTo.get(to.company._id);
     const next = currentPlan() && planDisplay?.assigned.has(emp._id) ? plannedTool(emp._id) : undefined;
     const toolChange = next !== undefined && next?.id !== (emp.toolItem ? 'equipped:' + emp._id : undefined);
-    const history = (emp.trainingHistory || []).filter(h => h.pickedAt).sort((a, b) => b.pickedAt.localeCompare(a.pickedAt));
-    const remaining = Math.max(0, (emp.potentialMax || 0) - (emp.potential || 0));
-    const hand = pendingHand(emp);
+    const planned = move || nextProduct || toolChange
+      ? { company: to.company, product: nextProduct || product, from: nextProduct ? product : null, tool: toolChange ? next : undefined } : null;
     const keep = market && !taken.size && keepRows().find(r => r.emp._id === emp._id);
-    return `<div class="trq-meta">${productIcon(entry.company.itemCode)} ${companyLink(entry.company)} ${disabledTag(entry.company)}${awayTag(emp)} <span>Age ${emp.age} · ${plural(days, 'working day')} left</span></div>
-      ${facts([['Profit / day', dayMoney(profit)], ['Wage / hour', emp.wage == null ? null : '₿' + moneyFmt(emp.wage)],
-        ['Happiness', emp.happinessBreakdown == null ? null : fmtNum(emp.happinessBreakdown.value)], ['Production', stat('production')], ['Responsibility', stat('responsibility')], ['Luck', stat('luck')]])}
-      <div class="trq-actions">${openTool('train', hand ? 'Compare waiting hand' : 'Training cards', target)}
-        ${openTool('keep', 'Keep or replace', target)}</div>
-      <h4>Assignment</h4>
-      <p>${move ? `Move to ${companyLink(move.company)} · ` : ''}${escapeHtml(productName(move?.company.itemCode || entry.company.itemCode))}
-        ${nextProduct ? ' → ' + escapeHtml(productName(nextProduct)) : ''}${currentPlan() ? planTag(move?.company || entry.company) : ''}</p>
-      <p>${equippedLabel(emp)}${toolChange ? ' → ' + (next ? planDisplay.toolText(next, emp._id) : 'Remove tool') : ''}</p>
-      ${keep && !move && actsHere(keep) && ['replace', 'fire'].includes(keepVerdict(keep)) ? `<p class="tr-warn">${escapeHtml(capitalised(keepWhy(keep)))}</p>` : ''}
-      <h4>Traits</h4>${traitList(emp)}
-      <details class="trq-history"><summary>Training history · ${remaining} of ${emp.potentialMax || 0} left</summary>
-        ${history.length ? history.map(h => `<div><small>${Figures.day(h.pickedAt, { year: 'numeric', timeZone: 'UTC' })}</small> ${escapeHtml(pickText(h))}</div>`).join('') : '<p>No training recorded.</p>'}
-      </details>`;
+    const advised = keep && !move && actsHere(keep) && ['replace', 'fire'].includes(keepVerdict(keep)) && !lockOf(emp);
+    const go = (tab, icon, text, cls = '') => `<button type="button" class="trp-go${cls}" data-go-tab="${tab}" ${target}>${gameIcon(icon)}${text}</button>`;
+    return `${profile.assignment(emp, { company: entry.company, product: entry.company.itemCode }, planned)}
+      ${profile.sheet(emp, { days, wage: emp.wage, money: companyIdle(emp, entry) ? null : EmployeeProfile.earnings(emp, productFor(entry.company.itemCode)) })}
+      <div class="trp-actions">${pendingHand(emp) ? go('train', 'drill', 'Compare waiting hand', ' is-ready') : go('train', 'drill', 'Training cards')}
+        ${go('keep', 'reroll', 'Keep or replace', advised ? ' is-advised' : '')}</div>
+      ${advised ? `<p class="tr-warn">${escapeHtml(capitalised(keepWhy(keep)))}</p>` : ''}
+      <h4>Traits</h4>${profile.traits(emp)}
+      ${profile.history(emp)}`;
   }
 
   function employeeDirectory() {
@@ -1436,7 +1549,8 @@ const EmployeeTrainingTool = (() => {
         subtitle: companyName(company) + ' · ' + plural(days, 'day') + ' left',
         search: searchText(emp.name, companyName(company), productName(company.itemCode), ...traits),
         amount: dayMoney(profit), negative: profit < 0, kind: pendingHand(emp) ? 'Hand waiting' : awayNow(emp)?.text || 'per day',
-        companies: [], detail: () => employeeProfile(emp, entry, profit, days),
+        headingHtml: `${countryFlag(emp.nationality)} ${escapeHtml(emp.name)} <small>${genderSign(emp)}</small>${awayTag(emp)}`, careerGain: dayMoney(profit), daily: 'Profit a day',
+        companies: [], detail: () => employeeProfile(emp, entry, days),
       };
     }));
   }
@@ -1446,32 +1560,77 @@ const EmployeeTrainingTool = (() => {
     return p && estimate ? (estimate.production || 0) * p.perPP - (estimate.wageCost || 0) - (estimate.managerCost || 0) : null;
   }
 
+  const PERSON = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12,4A4,4 0 0,1 16,8A4,4 0 0,1 12,12A4,4 0 0,1 8,8A4,4 0 0,1 12,4M12,14C16.42,14 20,15.79 20,18V20H4V18C4,15.79 7.58,14 12,14Z"/></svg>';
+  function companyHead({ company: c, employees, rosterMissing }) {
+    const cap = headcountCap(c), n = employees.length, text = `${n} of ${plural(cap, 'slot')} filled`;
+    return {
+      picture: companyTile(c),
+      under: `<div class="trq-meta" data-company-focus="${escapeHtml(c._id)}">${escapeHtml(productName(c.itemCode))}
+        ${rosterMissing ? '' : `<span class="trq-slots" role="img" aria-label="${text}" title="${text}">${Array.from({ length: Math.max(cap, n) }, (_, i) => `<i${i < n ? '' : ' class="is-open"'}>${PERSON}</i>`).join('')}</span>`}
+        ${disabledTag(c)}${planTag(c)}</div>`,
+      corner: `<div class="trq-corner">${gameLink(c, 'Open in game ↗')}</div>`,
+    };
+  }
+
+  // Where a day's output goes: wages, the manager's pay and what is left.
+  function moneyFlow({ company: c, estimate: est }, profit) {
+    const margin = productFor(c.itemCode)?.perPP;
+    if (!est) return '<p class="tr-warn">Output unavailable.</p>';
+    const output = `<span title="Production an hour">${gameIcon('production')}<b>${fmtNum(est.production || 0)}</b> PP/hour</span>`;
+    const wages = (est.wageCost || 0) * 24, pay = (est.managerCost || 0) * 24, day = v => '₿' + Figures.num(v, 2);
+    const part = (cls, label, value, note = '') => `<div class="${cls}"><dt>${label}</dt><dd>${value}</dd>${note}</div>`;
+    const costs = part('is-wages', 'Wages', day(wages)) + (pay ? part('is-pay', 'Manager', day(pay)) : '');
+    if (profit == null) return `<div class="trq-flow"><div class="trq-flow-top">${output}</div><dl>${costs}${part('is-profit', 'Profit / day', '—')}</dl></div>`;
+    const left = profit * 24, made = (est.production || 0) * margin * 24;
+    // At a loss the costs fill the bar, and what the output doesn't cover is red.
+    const parts = left < 0 ? [['is-wages', Math.max(0, wages + pay + left)], ['is-loss', -left]] : [['is-wages', wages], ['is-pay', pay], ['is-profit', left]];
+    return `<div class="trq-flow">
+      <div class="trq-flow-top">${output}<span title="Margin per production point">${productIcon(c.itemCode)}<b>₿${Figures.num(margin, 4)}</b> / PP</span>
+        <span class="trq-flow-made"><b>${day(made)}</b> output / day</span></div>
+      <div class="trq-flow-bar" aria-hidden="true">${parts.filter(([, v]) => v > 0).map(([cls, v]) => `<i class="${cls}" style="flex-grow:${v.toFixed(4)}"></i>`).join('')}</div>
+      <dl>${costs}${part(left < 0 ? 'is-loss' : 'is-profit', left < 0 ? 'Loss / day' : 'Profit / day', gainLabel(left))}</dl></div>`;
+  }
+
+  // Each good's margin per PP against the company's own, as bars either side of it.
+  function marginBars(row) {
+    const now = row.now.live;
+    if (!(now > 0)) return '';
+    const goods = [{ ...row.now, own: true }, ...row.alternatives].filter(g => g.live != null).map(g => ({ ...g, by: g.live / now - 1 }));
+    if (goods.length < 2) return '';
+    // At least 5% to each side in use, so that near ties look it.
+    const over = Math.max(0, ...goods.map(g => g.by)), under = Math.max(0, ...goods.map(g => -g.by));
+    const right = over ? Math.max(.05, over) : .004, left = under ? Math.max(.05, under) : .004;
+    const at = v => 100 * (v + left) / (left + right), zero = at(0);
+    const target = row.report?.to || row.hold?.to;
+    return `<ul class="trq-margins" style="--zero:${zero.toFixed(2)}%" aria-label="Margin per PP at today's prices">${goods.sort((a, b) => b.live - a.live).map(g => {
+      const from = Math.min(zero, at(g.by)), wide = Math.abs(at(g.by) - zero);
+      return `<li class="${g.own ? 'is-own' : g.by < 0 ? 'is-under' : 'is-over'}${g.code === target ? ' is-target' : ''}">
+        <span class="trq-good">${productIcon(g.code)}<span>${escapeHtml(productName(g.code))}</span>${g.spike ? '<span class="tr-badge tr-badge-spike" title="Far above the game\'s average price">Spike</span>' : ''}</span>
+        <span class="trq-margin-bar" aria-hidden="true"><i style="left:${from.toFixed(2)}%;width:${wide.toFixed(2)}%"></i></span>
+        <b>₿${Figures.num(g.live, 4)}</b><small>${g.own ? 'now' : `${g.by < 0 ? '−' : '+'}${Figures.num(Math.abs(g.by) * 100, 1)}%`}</small></li>`;
+    }).join('')}</ul>`;
+  }
+
+  // The product: the switch the plan makes, if any, then the margins.
+  function productCard(row, days) {
+    if (!row) return planRunning() ? `<div class="tr-refine" role="status"><span>Comparing products…</span>${EmployeeAssignments.busyBar()}</div>` : '<p class="tr-muted">No comparison available.</p>';
+    const w = row.report, good = (code, title) => `<div class="trq-switch-good"><span class="trq-tile" style="--tier:${rarityColour(market.rarity?.[code])}">${productIcon(code)}</span><span><small>${title}</small><strong>${escapeHtml(productName(code))}</strong></span></div>`;
+    const back = w && Number.isFinite(w.payback) ? Math.max(0, w.payback) : null;
+    return `${w ? `<div class="trq-switch">${good(w.from, 'Now')}<i class="trq-way" role="img" aria-label="to">→</i>${good(w.to, 'Switch to')}
+        <div class="trq-figure"><b class="${tone(w.gain.live)}">${perDay(w.gain.live)}</b><small class="trq-price">${productIcon('concrete')}${Figures.num(w.concrete)} concrete</small></div>
+        ${back == null ? '' : `<div class="trq-payback" title="The concrete is earned back in ${fmtNum(back)} of the plan's ${plural(days, 'day')}"><span aria-hidden="true"><i style="width:${Math.min(100, 100 * back / days).toFixed(2)}%"></i></span><small>Pays back in ${fmtNum(back)} of ${plural(days, 'day')}</small></div>`}</div>` : ''}
+      ${row.excluded ? `<p class="tr-warn">${escapeHtml(row.excluded.reason)}</p>` : ''}${marginBars(row)}`;
+  }
+
   function companyProfile(entry, profit, manager) {
-    const { company: c, estimate: est } = entry;
-    const id = c._id, product = c.itemCode, name = code => escapeHtml(productName(code));
-    const plan = currentPlan();
-    const row = plan?.products && market && EmployeeProducts.rows([{ id, product, disabled: !!c.disabledAt }], plan, market)[0];
-    const target = row?.report?.to;
-    const margin = v => v == null ? '—' : '₿' + Figures.num(v, 4);
-    const managerName = entry.manager === undefined ? 'Unavailable' : entry.manager ? entry.managerUser?.username || 'Unknown' : 'Vacant';
-    const vacancy = !entry.rosterMissing && !isOff(id) && !c.disabledAt && entry.employees.length < headcountCap(c);
-    return `<div class="trq-meta" data-company-focus="${escapeHtml(id)}">${productIcon(product)} ${name(product)} · ${entry.employees.length} / ${headcountCap(c)} slots
-        ${disabledTag(c)}${planTag(c)} · ${gameLink(c, 'Open in game ↗')}</div>
-      ${facts([['Profit / day', dayMoney(profit)], ['Output / hour', est ? fmtNum(est.production || 0) : null],
-        ['Payroll / day', est ? '₿' + moneyFmt(((est.wageCost || 0) + (est.managerCost || 0)) * 24) : null]])}
-      <div class="trq-actions">${openTool('products', 'Compare products')}${openTool('managers', 'Managers')}
-        ${vacancy ? openTool('hire', 'Compare candidates', `data-go-company="${escapeHtml(id)}"`) : ''}</div>
-      <h4>Product</h4>
-      ${target ? `<p>${name(product)} → ${productIcon(target)} <strong>${name(target)}</strong> · <b class="trq-gain">${perDay(row.report.gain.live)}</b></p>
-        <small>${row.report.concrete} concrete${Number.isFinite(row.report.payback) ? ' · Payback in ' + fmtNum(row.report.payback) + ' days' : ''}</small>`
-        : `<p>${row ? escapeHtml(EmployeeProducts.VERDICT[row.verdict][0]) : planRunning() ? 'Comparing products…' : 'No comparison available'} · ${name(product)}</p>`}
-      ${row?.excluded ? `<p class="tr-warn">${escapeHtml(row.excluded.reason)}</p>` : ''}
-      ${row?.alternatives.length ? `<details class="trq-history"><summary>Margin per PP · ${margin(row.now.live)} now</summary>
-        ${row.alternatives.map(a => `<div>${productIcon(a.code)} ${name(a.code)} <b>${margin(a.live)}</b> ${a.spike ? 'Price spike' : ''}</div>`).join('')}</details>` : ''}
-      <h4>Manager</h4><p>${escapeHtml(managerName)}${entry.manager ? ` · +${Figures.num(entry.manager.productionBonusPercent)}%` : ''}
-        ${manager?.row && entry.manager ? ' · ' + perDay(manager.row.profitDay) : ''}</p>
-      ${manager && market ? entry.manager ? actionNote(manager) : vacancyNote(manager) : ''}
-      ${entry.rosterMissing ? '<p class="tr-warn">Employee list unavailable.</p>' : ''}`;
+    const { company: c } = entry, plan = currentPlan();
+    const row = plan?.products && market && EmployeeProducts.rows([{ id: c._id, product: c.itemCode, disabled: !!c.disabledAt }], plan, market)[0];
+    const [verdict, cls] = row ? EmployeeProducts.VERDICT[row.verdict] : [];
+    const section = (title, badge, link, body) => `<section class="trq-section"><div class="trq-section-head"><h4>${title}</h4>${badge}${link}</div>${body}</section>`;
+    return moneyFlow(entry, profit)
+      + section('Product', verdict ? `<span class="tr-badge ${cls}">${verdict}</span>` : '', openTool('products', 'Compare products'), productCard(row, plan?.days))
+      + section('Manager', '', openTool('managers', 'Managers'), manager ? managerCard(manager) : '')
+      + (entry.rosterMissing ? '<p class="tr-warn">Employee list unavailable.</p>' : '');
   }
 
   function companyDirectory() {
@@ -1482,10 +1641,16 @@ const EmployeeTrainingTool = (() => {
         subtitle: productName(c.itemCode) + ' · ' + employees.length + '/' + headcountCap(c) + ' slots',
         search: searchText(companyName(c), productName(c.itemCode), entry.managerUser?.username, ...employees.map(e => e.name)),
         amount: dayMoney(profit), negative: profit < 0, kind: closes(c._id) ? 'Plan disables it' : opens(c._id) ? 'Plan enables it' : c.disabledAt ? 'Disabled' : 'per day',
-        companies: entry.rosterMissing ? [] : [c._id], detail: () => companyProfile(entry, profit, managerRows().find(r => r.entry === entry)),
+        companies: entry.rosterMissing ? [] : [c._id], head: () => companyHead(entry), detail: () => companyProfile(entry, profit, managerRows().find(r => r.entry === entry)),
       };
     });
   }
+
+  const countryFlag = id => {
+    const country = countries?.find(c => c._id === id);
+    return country?.code ? `<span title="${escapeHtml(country.name)}">${flag(country.code)}</span>` : '';
+  };
+  const genderSign = e => e.gender === 'female' ? '♀' : e.gender === 'male' ? '♂' : '';
 
   // Match the current workforce, before any moves or equipment changes.
   function workforceRow(companyId, employeeId, tool) {
@@ -1493,10 +1658,6 @@ const EmployeeTrainingTool = (() => {
     const entry = team.companies[index];
     if (!entry) return '';
     const { company, employees } = entry;
-    const countryFlag = id => {
-      const country = countries?.find(c => c._id === id);
-      return country?.code ? `<span title="${escapeHtml(country.name)}">${flag(country.code)}</span>` : '';
-    };
     const header = `<div class="trq-workplace"><span>#${index + 1}</span>${productIcon(company.itemCode)}
       ${countryFlag(entry.region?.country)}${companyLink(company)}
       <small>${employees.length}/${headcountCap(company)}</small></div>`;
@@ -1515,7 +1676,7 @@ const EmployeeTrainingTool = (() => {
     return header + paused + `<div class="trq-worker">
       <div><div class="trq-identity">${countryFlag(e.nationality)}
         <button type="button" class="tr-link" data-profile="employees" data-id="${escapeHtml(e._id)}" title="${escapeHtml(e.name)}">${escapeHtml(short)}</button>
-        <span>${e.gender === 'female' ? '♀' : e.gender === 'male' ? '♂' : ''} ${e.age}</span>${awayTag(e)}
+        <span>${genderSign(e)} ${e.age}</span>${awayTag(e)}
         ${stat('wage', profit == null ? null : (profit >= 0 ? '+' : '') + Figures.num(profit * 24, 2), 'Estimated daily profit', profit < 0 ? 'trq-negative' : 'trq-positive')}</div>
         <div class="trq-metrics">${stat('production', e.breakdown?.production?.total, 'Production')}
           ${stat('luck', e.breakdown?.luck?.total ?? e.base?.luck, 'Luck', 'trq-positive')}${stat('responsibility', Math.round(e.happinessBreakdown.value), 'Happiness', 'trq-positive')}
@@ -1525,6 +1686,10 @@ const EmployeeTrainingTool = (() => {
         ${e.toolStatus?.isBroken ? '<strong>Broken</strong>' : ''}${tool}</div></div>`;
   }
 
+  const traitBadges = emp => (emp.traits || []).map(t => traitBadge(t.revealed === false ? null : t.code, 22, 'Hidden trait')).join('');
+
+  // A company's slots as seats: who sits in each, with their tool, traits and
+  // today's profit, and the free ones, which open its candidates.
   function companyLineup(ids, after, profile, employeeId) {
     return ids.map(id => {
       const entry = team.companies.find(x => x.company._id === id);
@@ -1533,41 +1698,63 @@ const EmployeeTrainingTool = (() => {
       const product = (after && planDisplay.switchTo.get(id)) || company.itemCode;
       const staff = after ? team.companies.flatMap(x => x.employees.filter(e =>
         (plannedMove(e._id)?.to || x.company._id) === id)) : entry.employees;
+      const earns = e => { const home = team.companies.find(x => x.employees.includes(e)); return employeeProfit(e, home, productFor(home.company.itemCode)); };
       const list = staff.map(e => {
         const next = after && planDisplay.assigned.has(e._id) ? plannedTool(e._id) : undefined;
-        const label = next === undefined ? equippedLabel(e) : next ? planDisplay.toolText(next, e._id) : 'No tool';
+        const tool = next === undefined ? heldTool(e) : next && planDisplay.toolOf(next, e._id);
+        const changed = next !== undefined && next?.id !== (e.toolItem ? 'equipped:' + e._id : undefined);
         const source = after && plannedMove(e._id) && team.companies.find(x => x.employees.includes(e));
-        return `<li${e._id === employeeId ? ' class="trq-subject"' : ''}>
-          <span>${employeeLink(e)} · ${e.age}${source ? ` <small>← ${companyLink(source.company)}</small>` : ''}${awayTag(e)}</span>
-          <span>${label}</span></li>`;
+        // Today's profit is theirs where they work now, so the plan's line-up goes without.
+        const profit = after ? null : earns(e);
+        const held = tool ? EmployeeAssignments.toolLabel(tool) : next !== undefined ? 'No tool' : equippedLabel(e), broken = next === undefined && e.toolStatus?.isBroken;
+        return `<li class="trq-seat${e._id === employeeId ? ' trq-subject' : ''}">
+          <span class="trq-held${broken ? ' is-broken' : ''}" role="img" aria-label="${escapeHtml(held)}" title="${escapeHtml(held)}">${EmployeeAssignments.toolTile(tool, { bonus: true })}</span>
+          <div>${employeeLink(e)}
+            <div class="trq-who">${countryFlag(e.nationality)}<span>${genderSign(e)} <span title="Age">${e.age}</span></span>${awayTag(e)}
+              ${profit == null ? '' : `<b class="trq-earns${profit < 0 ? ' is-loss' : ''}" title="Estimated daily profit">${gainLabel(profit * 24)}<small>/day</small></b>`}</div>
+            ${e.traits?.length ? `<div class="trq-has">${traitBadges(e)}</div>` : ''}
+            ${source || changed && next ? `<small>${source ? `← ${companyLink(source.company)}` : ''}${changed && next ? ' <span class="tr-badge tr-badge-train">New tool</span>' : ''}</small>` : ''}</div></li>`;
       }).join('');
-      return `<h4>${productIcon(product)} ${profile ? '' : companyLink(company)} <small>${escapeHtml(productName(product))}</small> ${after ? isOff(id) ? ` ${DISABLED_BADGE}` : '' : disabledTag(company)}
-        <small>${staff.length} / ${headcountCap(company)} slots</small></h4>
-        <ul>${list || '<li>Empty</li>'}</ul>`;
+      const cap = headcountCap(company), open = entry.rosterMissing || (after ? isOff(id) : company.disabledAt) ? 0 : Math.max(0, cap - staff.length);
+      const free = `${EmployeeAssignments.toolTile(null)}<span>Open slot</span>`;
+      const vacant = (after || isOff(id) ? `<li class="trq-seat is-open">${free}</li>`
+        : `<li><button type="button" class="trq-seat is-open" data-go-tab="hire" data-go-company="${escapeHtml(id)}" aria-label="Open slot: compare candidates">${free}</button></li>`).repeat(open);
+      // On the company's own page its name and product are above, unless the plan changes them.
+      const title = profile && product === company.itemCode && !(after && isOff(id)) ? '' : `<h4>${productIcon(product)} ${profile ? '' : companyLink(company)} <small>${escapeHtml(productName(product))}</small> ${after ? isOff(id) ? ` ${DISABLED_BADGE}` : '' : disabledTag(company)}
+        <small class="trq-count">${cap <= 12 ? `<span class="trq-pips" aria-hidden="true">${Array.from({ length: Math.max(cap, staff.length) }, (_, i) => `<i${i < staff.length ? ' class="is-on"' : ''}></i>`).join('')}</span>` : ''}${staff.length} / ${cap}<span class="trq-sr"> slots</span></small></h4>`;
+      return `${title}<ul class="trq-seats">${list}${vacant || (list ? '' : '<li>Empty</li>')}</ul>`;
     }).join('');
   }
 
   const priorities = EmployeePriorities.create({ actions, preview: handCareers.preview, coworker: coworkerName,
     get market() { return market; },
     planRunning,
-    ui: { esc: escapeHtml, employeeLink, companyLink, companyLinkHtml, argText, pricesNote, openTool, facts, utcTime, capitalised, awayTag },
+    ui: { esc: escapeHtml, employeeLink, companyLink, argText, pricesNote, openTool, capitalised, awayTag, productIcon, traitBadge, gameIcon, cardHero, companyTile },
   });
   const priorityRow = priorities.row;
 
   function renderPlan({ all, profit, priced, energy, bar, breakdown }) {
     const result = currentPlan(), display = result && planDisplay;
     const blocked = taken.size > 0;
-    const steps = !blocked && display ? display.cards.map(card => ({
-      ...card, amount: gainLabel(card.value), negative: card.value < 0,
-      context: `${card.kind} · ${plural(result.days, 'day')}`, careerGain: gainLabel(card.value),
-      daily: gainLabel(card.value / result.days) + '/day',
+    const steps = !blocked && display ? display.tasks.map(task => ({
+      ...task, amount: gainLabel(task.value), negative: task.value < 0,
+      context: `${task.kind} · ${plural(result.days, 'day')}`, careerGain: gainLabel(task.value),
+      daily: gainLabel(task.value / result.days) + '/day',
     })) : [];
+    // What to train before the plan's steps, since a new card can change
+    // where someone works best: the waiting hands, and the trainings the
+    // energy on hand pays for.
+    const first = [];
+    const trainFirst = (row, title) => { first.push({ ...row, title }); return row; };
     const train = [], hire = [];
     if (!blocked && market) {
-      for (const { emp, entry } of waitingHands()) train.push(priorityRow({ kind: 'hand', emp, entry, hand: pendingHand(emp) }));
-      const { ready, fire, losing } = energyActions();
+      for (const { emp, entry } of waitingHands()) train.push(trainFirst(priorityRow({ kind: 'hand', emp, entry, hand: pendingHand(emp) }), `Pick a card for ${emp.name}`));
+      const { ready, fire, losing } = energyActions(), early = trainTagged();
       for (const keep of fire) hire.push(priorityRow({ ...keep, keep, kind: 'fire' }));
-      for (const row of ready) (row.kind === 'train' ? train : hire).push(priorityRow(row));
+      for (const r of ready) {
+        const row = priorityRow(r);
+        (r.kind === 'train' ? train : hire).push(r.kind === 'train' && early.has(r.emp._id) ? trainFirst(row, row.heading) : row);
+      }
       for (const row of losing) hire.push(priorityRow(row));
     }
     // Which companies the plan runs, when it picks them, and whether running fewer costs money.
@@ -1614,10 +1801,11 @@ const EmployeeTrainingTool = (() => {
       ${since ? `<p class="tr-calc-sub">Nothing changed in your companies since ${since}, so this is what was worked out then. <button type="button" class="tr-link" data-reload>Work it out again</button></p>` : ''}
       ${runs && runs.limit < runs.most ? `<p class="tr-calc-sub">Planning for ${plural(runs.limit, 'company', 'companies')}; you can run ${runs.most}. ${openTool('assignments', 'Change')}</p>` : ''}
       ${away ? `<p class="tr-calc-sub">${escapeHtml(away)}</p>` : ''}
+      ${first.length && steps.length ? '<p class="tr-calc-sub">Train first: a new card can change the best moves. Then <button type="button" class="tr-link" data-reload>reload your employees</button> for a new plan.</p>' : ''}
       ${warnings.length ? `<p class="tr-warn">${escapeHtml(warnings.join(' · '))} · ${settings}</p>` : ''}`;
     const pause = blocked ? 'A training choice is awaiting confirmation. <button type="button" class="tr-link" data-reload>Reload employees</button>' : '';
     drawPlan({
-      player: team.username, groups: [steps, train, hire, staff, companies], metrics, planned: !!display, pending, waiting, stats, notice, breakdown,
+      player: team.username, groups: [[...first, ...steps], train, hire, staff, companies], metrics, planned: !!display, pending, waiting, stats, notice, breakdown,
       empty: pause ? [pause, pause, pause] : [
         planRunning() ? 'Comparing company assignments and tools…' : `${display ? 'No changes recommended.' : 'No plan available.'} ${settings}`,
         pending ? 'Checking training priorities…' : `No pending hands or recommended trainings. ${openTool('train', 'Training cards')}`,

@@ -90,7 +90,7 @@ const EmployeePlanView = (() => {
         ${directory() ? filters(items.length) : `<div class="trq-bar"><h3>${titles[state.mode]}</h3><small>${count} / ${items.length} reviewed</small></div>
         <div class="trq-progress"><i style="width:${100 * count / items.length}%"></i></div>`}
         <div class="trq-list">${!items.length ? '<p class="trq-body">No matches. Try a different search.</p>' : items.map((r, i) => action('row-' + i,
-          `<small>${page().reviewed.has(r.key) ? '✓' : i + 1}</small>${productIcon(r.product)}
+          `<small>${page().reviewed.has(r.key) ? '✓' : i + 1}</small>${r.icon || productIcon(r.product)}
            <span><strong>${esc(r.title)}</strong><small>${esc(r.subtitle)}</small></span>
            <span><strong class="${r.negative ? 'tr-warn' : 'trq-gain'}">${esc(r.amount)}</strong><small>${esc(r.kind)}</small></span>`,
           `aria-current="${i === at}"`)).join('')}</div>
@@ -101,15 +101,17 @@ const EmployeePlanView = (() => {
       const reviewed = page().reviewed.has(row.key);
       const planned = data.planned && state.after;
       const roster = directory() ? 'Employees & tools' : planned ? 'Planned staff' : 'Current staff';
+      // A picture beside the title, a line under it and links in the corner, for an entry that has them.
+      const head = row.head?.();
       return `<section class="trq-box trq-detail" tabindex="-1">
         <div class="trq-bar">${action('back', '‹ List')}<small>${at + 1} of ${rows().length}</small>
           ${action('prev', '← Previous', at ? '' : 'disabled')}
           ${action('next', 'Next →', at + 1 === rows().length ? 'disabled' : '')}</div>
         <div class="trq-body">
-          <div class="trq-heading">
-            <div>${row.context ? `<small>${esc(row.context)}</small>` : ''}<h3>${esc(row.heading || row.title)}</h3></div>
+          <div class="trq-heading${head ? ' has-picture' : ''}">${head?.picture || ''}
+            <div>${row.context ? `<small>${esc(row.context)}</small>` : ''}<h3>${row.headingHtml || esc(row.heading || row.title)}</h3>${head?.under || ''}</div>${head?.corner || ''}
             ${row.careerGain ? `<div class="trq-head-gain"><strong class="${row.negative ? 'trq-negative' : 'trq-gain'}">${esc(row.careerGain)}</strong>
-              <small>${esc(row.daily || 'Estimated career gain')}</small></div>` : ''}
+              ${row.gainOf ? `<small>${esc(row.gainOf)}</small> ` : ''}<small>${esc(row.daily || 'Estimated career gain')}</small></div>` : ''}
           </div>
           ${row.detail()}
           ${state.mode !== 0 && row.companies.length ? `<details class="trq-lineup" open><summary>${roster}</summary>
@@ -118,7 +120,7 @@ const EmployeePlanView = (() => {
             ${lineup(row.companies, planned, directory(), row.employeeId)}
           </details>` : ''}
         </div>
-        ${directory() ? '' : `<div class="trq-bar">${action('review', reviewed ? '✓ Reviewed' : 'Mark reviewed', `aria-pressed="${reviewed}"`)}
+        ${directory() ? '' : `<div class="trq-bar">${action('review', reviewed ? 'Reviewed' : 'Mark reviewed', `class="trq-check" aria-pressed="${reviewed}"`)}
           <small>This visit only</small></div>`}
       </section>`;
     }

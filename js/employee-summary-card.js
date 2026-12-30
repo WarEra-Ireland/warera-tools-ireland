@@ -27,7 +27,9 @@
  *              'self', … }); covers: { actions, of } the energy on hand
  *              pays for, or null
  *    plan      { running } while the planner searches, else { rows, more,
- *              steps, gain, days, horizon, cancelled, fewer: when the plan
+ *              steps, first (how many trainings come before them, 0 when
+ *              none do or it isn't known yet), gain, days, horizon,
+ *              cancelled, fewer: when the plan
  *              has to run fewer companies than today, { on, today (how many
  *              run under it and now), cost (what that costs a day, 0 when
  *              it earns more all the same) }, else null }
@@ -120,7 +122,7 @@ const EmployeeSummaryCard = (() => {
     const plan = s.plan?.running ? { running: true, rows: [], more: { n: 0, href: href('&tab=assignments') }, steps: 0 } : {
       running: false, rows: steps.slice(0, ROWS).map(x => ({ ...x, href: href('&tab=assignments') })),
       more: { n: Math.max(0, steps.length - ROWS), href: href('&tab=assignments') },
-      steps: steps.length, gain: s.plan?.gain ?? null, days: s.plan?.days ?? null, horizon: s.plan?.horizon ?? null, cancelled: !!s.plan?.cancelled,
+      steps: steps.length, first: s.plan?.first || 0, gain: s.plan?.gain ?? null, days: s.plan?.days ?? null, horizon: s.plan?.horizon ?? null, cancelled: !!s.plan?.cancelled,
       fewer: s.plan?.companies?.fewer ? { on: s.plan.companies.on, today: s.plan.companies.today, cost: Math.max(0, -s.plan.gain / s.plan.days) } : null };
 
     const check = listed(s.check, a => a.kind === 'nohire' ? '&tab=hire' : '&tab=assignments');

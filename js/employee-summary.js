@@ -121,11 +121,13 @@ const EmployeeSummary = (() => {
     const does = [enabled.length && `enables ${namesOf(enabled)}`, disabled.length && `disables ${namesOf(disabled)}`, place && `moves ${who} to ${place}`].filter(Boolean);
     return `These count your companies once you follow the plan, which ${namesOf(does)}.`;
   }
-  // The later of the 12-hour hire lock and a Long contract's end.
-  const fireFrom = emp => {
-    const t = Date.parse(emp.createdAt), contract = Date.parse(emp.contractUntil);
-    const ends = [Number.isFinite(t) ? t + HIRE_LOCK_MS : NaN, contract].filter(x => Number.isFinite(x) && x > Date.now());
-    return ends.length ? new Date(Math.max(...ends)) : null;
+  // What keeps someone from being fired now: { until (a date), contract
+  // (whether it is a Long contract, else the 12-hour hire lock) }, the later
+  // of the two; null when they can be.
+  const lockOf = emp => {
+    const hired = Date.parse(emp.createdAt) + HIRE_LOCK_MS || 0, contract = Date.parse(emp.contractUntil) || 0;
+    const until = Math.max(hired, contract);
+    return until > Date.now() ? { until: new Date(until), contract: contract >= hired } : null;
   };
   // Fire whoever costs more than they earn, whatever a new set holds,
   // unless firing them on a later day gains more (leave): then fire them
@@ -1665,7 +1667,7 @@ const EmployeeSummary = (() => {
       const keep = { value: r.keep, output: r.own, potential: r.potential, unpriced: projection.unpriced, warnings: projection.warnings, coverage: projection.coverage };
       const { fresh, run, slots, stay, days, held, surplus, bar, left, gain, chance, cleared, reroll, harm } = r;
       const leave = r.leave ? { ...r.leave, at: new Date(at + r.leave.day * 864e5) } : null;
-      return { emp, entry, keep, leaving: r.leaving, fresh, run, slots, stay, days, held, surplus, bar, left, gain, chance, cleared, reroll, leave, harm, from: fireFrom(emp), place, once };
+      return { emp, entry, keep, leaving: r.leaving, fresh, run, slots, stay, days, held, surplus, bar, left, gain, chance, cleared, reroll, leave, harm, place, once };
     }
 
     // Whether a keep row's verdict is about someone where they work now, to
@@ -2136,6 +2138,9 @@ const EmployeeSummary = (() => {
     // can cost more than the newcomer earns (Talks to Machines, Loner).
     // Nor is replacing someone marked Fire when their replacement would lose
     // money too: firing them (fire) costs no energy, and the slot stays empty.
+    // Someone who can't be fired yet (lockOf) is in neither until they can.
+    // A replacement that outranks their training still rules it out: they
+    // would be gone before it pays.
     // Nor is training someone the plan leaves in a disabled company, or
     // hiring in one it disables or into a slot it fills, or firing or replacing anyone it leaves in
     // one: the energy goes to people who will work. Someone who works only
@@ -2144,7 +2149,7 @@ const EmployeeSummary = (() => {
       const flagged = keepRows().filter(r => ['fire', 'replace'].includes(keepVerdict(r)) && !r.once && !benched(r.emp._id));
       const moved = new Set(flagged.filter(r => plannedMove(r.emp._id)).map(r => r.emp._id));
       const acting = flagged.filter(r => !moved.has(r.emp._id) && !handRarity(r.emp));
-      const fire = acting.filter(fireOnly);
+      const fire = acting.filter(r => fireOnly(r) && !lockOf(r.emp));
       const replace = acting.filter(r => !fireOnly(r))
         .map(r => ({ kind: 'replace', value: (r.gain + r.run.energy) / r.run.hands, total: r.gain + r.run.energy, energy: 10 * r.run.today,
           emp: r.emp, entry: r.entry, keep: r, ready: true }));
@@ -2153,7 +2158,8 @@ const EmployeeSummary = (() => {
       const losing = feed.filter(r => r.kind === 'hire' && !(r.net > 0));
       const ready = [...feed.filter(r => r.ready && !(r.kind === 'train' && (handRarity(r.emp) || benched(r.emp._id))) && !losing.includes(r)), ...replace]
         .sort((a, b) => b.value - a.value)
-        .filter(r => r.kind === 'hire' || (!seen.has(r.emp._id) && seen.add(r.emp._id)));
+        .filter(r => r.kind === 'hire' || (!seen.has(r.emp._id) && seen.add(r.emp._id)))
+        .filter(r => r.kind !== 'replace' || !lockOf(r.emp));
       return { moved, ready, losing, fire };
     }
     // Who gets the Train tag, by id: the trainings among the actions the
@@ -2225,6 +2231,9 @@ const EmployeeSummary = (() => {
     //           with the companies it runs when it picks them (`companies`,
     //           planBrief's). A plan that has to run fewer costs money: its
     //           gain is below 0, and no part of `gain`;
+    //           `first`: how many trainings come before it, hands waiting and
+    //           those the energy on hand pays for, as a new card can change
+    //           where someone works best; null until they are valued;
     //           a part with someone away in it has `people`, who it is about
     //           one by one ({ emp, name, away })
     //   check   disabled companies (`enabling`: how many of them the plan turns on), companies not to hire into, mismatches
@@ -2306,6 +2315,7 @@ const EmployeeSummary = (() => {
         selfWork: work?.times > 0 ? { times: work.times, energy: work.energy, company: companyName(work.company), itemCode: work.company.itemCode } : null,
         plan: host.plan?.running ? { running: true } : planned ? {
           gain: planned.gain, days: planned.days, horizon: planned.horizon, cancelled: planned.cancelled, ...(planned.companies ? { companies: planned.companies } : {}),
+          first: host.taken.size || refining() === 'values' ? null : hand.length + trainTagged().size,
           steps: (planned.steps || []).map(x => ({ parts: x.parts.map(partOf), perDay: x.value / planned.days })),
         } : null,
         check,
@@ -2365,8 +2375,8 @@ const EmployeeSummary = (() => {
     };
   }
 
-  return { create, companyOff, marketOf, handRarity, heldOf, slotCard, pendingHand, liveHand, cardTitle, handPick, handFigures, aboutNothing, careerPlans, careerArms: armsOf, stayingFigures, contractMove, decisive, CAREER_SEED, CAREER_AUTO, RARITY_NAME, words, traitName, todayUtc, objectId, employeeProfit, canAct, trainedToday, headcountCap, doneToday, mayQuit,
-    untilReset, plural, fmtPP, signedPP, gainLabel, NEW_HIRE_HAPPINESS, respHappiness, candResponsibility, numOrNull, hourlyWage, tierOf, stat, maxStat, candMissing, candFormOf, benchPlan, judgeDealt, judgeTyped, judges, benchShelf, BENCH_DEALT, namesOf, countedText, keepVerdict, harmText, fireWhy, fireOnly, odds, rankText, keepWhy, overDays, runText, affordable, nextPrice };
+  return { create, companyOff, marketOf, handRarity, heldOf, slotCard, pendingHand, liveHand, cardTitle, handPick, handFigures, aboutNothing, careerPlans, careerArms: armsOf, stayingFigures, contractMove, decisive, CAREER_SEED, CAREER_AUTO, RARITY_NAME, words, traitName, todayUtc, objectId, companyIdle, employeeProfit, canAct, trainedToday, headcountCap, doneToday, mayQuit,
+    untilReset, plural, fmtPP, signedPP, gainLabel, NEW_HIRE_HAPPINESS, respHappiness, candResponsibility, numOrNull, hourlyWage, tierOf, stat, maxStat, candMissing, candFormOf, benchPlan, judgeDealt, judgeTyped, judges, benchShelf, BENCH_DEALT, namesOf, countedText, keepVerdict, lockOf, harmText, fireWhy, fireOnly, odds, rankText, keepWhy, overDays, runText, affordable, nextPrice };
 })();
 
 if (typeof module !== 'undefined') module.exports = EmployeeSummary;
