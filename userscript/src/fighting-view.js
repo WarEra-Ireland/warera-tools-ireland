@@ -37,7 +37,7 @@ const FightingView = (() => {
   const PHASE = { buff: 'On the pill', debuff: 'After the pill' };
   // Each pick's rule, in a few words: what the search held it to.
   const RULE = {
-    saver: s => `Most damage that still banks ${coins(s.savingsTarget, 0)} a day`,
+    saver: () => 'Most money a day, cases and other loot included',
     selfFunding: () => 'Most damage without a daily loss',
     moderate: s => `Most damage losing up to ${coins(s.lossAllowance / 2, 0)} a day`,
     full: s => `Most damage losing up to ${coins(s.lossAllowance, 0)} a day`,
@@ -212,7 +212,7 @@ const FightingView = (() => {
       <div class="tags">${!mine.priced ? tag('Some prices unavailable', 'warn') : mine.estimated ? tag('Similar roll pricing') : ''}
         ${mine.unread.map(name => tag(`${name} prize not counted: it couldn't be read`, 'warn')).join('')}
         ${dailyFigures(f)}
-        ${f.costPer1000Damage == null ? '' : tag(`${coins(f.costPer1000Damage)} per 1,000 damage`)}</div>
+        ${f.costPer1000Damage == null ? '' : tag(`${coins(f.costPer1000Damage * 1000, 0)} per 1M damage`)}</div>
       ${mine.leftOut.length ? `<p class="note warn">${esc(EmployeeSummaryCard.leftOutText(mine.leftOut))}</p>` : ''}
       ${mine.issues.map(text => `<p class="note warn">${esc(text)}</p>`).join('')}
     </section>`;

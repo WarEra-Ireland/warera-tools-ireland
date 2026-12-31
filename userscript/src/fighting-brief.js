@@ -90,7 +90,7 @@ const FightingBrief = (() => {
               food: mine.strategy.food ?? null, pill: mine.strategy.pill ?? null },
       picks,
       options: { foods: offered(options.foods), pills: offered(options.pills) },
-      settings: { savingsTarget: snapshot.settings.savingsTarget, lossAllowance: snapshot.settings.lossAllowance },
+      settings: { lossAllowance: snapshot.settings.lossAllowance },
       searched: report ? { rounds: report.metadata.depth, builds: report.metadata.evaluated } : null,
       infeasible: report ? report.infeasible : [],
     };

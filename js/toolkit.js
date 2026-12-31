@@ -245,9 +245,34 @@ const ToolkitShell = (() => {
   // doesn't activate twice.
   const MODEL_TOOLS = new Set(['training', 'products', 'sp-advisor', 'fighting-build']);
   let activation = 0;
+  // Only a visit counts: the dashboard can preload a tool without showing it,
+  // and Back and Forward within a tool leave its notice as it is.
+  let noticeFor = null;
+  const NOTICE_KEY = { training: 'tr-experiment-seen', 'fighting-build': 'fb-experiment-seen' };
+  function showExperiment(tool) {
+    if (tool === noticeFor) return;
+    noticeFor = tool;
+    const view = VIEW[tool]?.el;
+    if (!view?.hasAttribute('data-experimental')) return;
+    let notice = view.querySelector('.experiment-notice');
+    if (!notice) {
+      notice = document.createElement('details');
+      notice.className = 'experiment-notice';
+      notice.innerHTML = '<summary>Experimental</summary><p></p>';
+      notice.querySelector('p').textContent = `${TOOL_INFO[tool].title} is still in development. Check close calls in the game before acting on them.`;
+      view.prepend(notice);
+    }
+    const key = NOTICE_KEY[tool] || `${tool}-experiment-seen`;
+    try {
+      notice.open = !localStorage.getItem(key);
+      localStorage.setItem(key, '1');
+    } catch { notice.open = true; }
+  }
+
   function driveActive(refresh = false) {
     const tool = state.active;
     const mod = MODULES[tool]();
+    showExperiment(tool);
     const params = new URLSearchParams(state.params);
     const name = NAME_OPTIONAL.has(tool) ? state.routeName : state.username;
     if (USERNAME_DRIVEN.has(tool) && name) params.set('u', name);

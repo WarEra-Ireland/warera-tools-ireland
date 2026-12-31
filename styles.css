@@ -1498,19 +1498,11 @@ table.dp-table th.dp-sortable .dp-sort-arrow { margin-left: 3px; opacity: .7; }
 
 /* Fighting Build card */
 #dash-body-fighting { container-type: inline-size; font-variant-numeric: tabular-nums; }
-#dash-body-fighting .dash-seg { width: 100%; margin-bottom: 12px; }
 #dash-body-fighting button { flex: auto; padding: 7px 3px; }
 @container (width < 290px) {
   #dash-body-fighting button { font-size: 11px; }
 }
-.dash-fight-row, .dash-fight-stats { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; flex-wrap: wrap; font-size: 13px; }
-.dash-fight-row b, .dash-fight-stats b { display: block; font-size: 15px; }
-.dash-fight-row small, .dash-fight-stats { font-size: 12px; color: var(--muted); font-weight: 400; }
-.dash-fight-track { height: 7px; background: var(--border); border-radius: 4px; margin: 5px 0 11px; overflow: hidden; }
-.dash-fight-track div { height: 100%; border-radius: inherit; }
-.dash-fight-stats { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 13px; }
-.dash-fight-stats b:not(.dash-pos, .dash-neg) { color: var(--text); }
-.dash-fight-stats div:last-child { text-align: right; }
+
 
 /* Military Unit card */
 .dash-mu-unit, .dash-mu-stats { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
@@ -2501,13 +2493,7 @@ table.rs-table {
 }
 
 /* ── Employee Training (#training) ───────────────────────────────── */
-.wip-banner {
-  margin: 0 0 16px; padding: 10px 14px;
-  border: 1px solid var(--warn); border-radius: 8px;
-  background: var(--panel);
-  color: var(--muted); font-size: 13px; line-height: 1.5;
-}
-.wip-banner strong { color: var(--warn); }
+/* One row of ranked cards per rarity; the rarity colour tops each card. */
 :root {
   --tr-common: #9aacb5; --tr-uncommon: #4ade80; --tr-rare: #60a5fa; --tr-epic: #c084fc; --tr-legendary: #fbbf24; --tr-mythic: #f87171;
   --tr-prod: #e0a458; --tr-resp: #f2c94c; --tr-luck: #6fd39b; --tr-good: #4ade80; --tr-grey: #a3adb8;
@@ -3203,7 +3189,6 @@ html[data-theme="light"] #site-footer { --footer-former-1: #8995a5; --footer-for
 .fb-tile { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
 .fb-tile-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 .fb-tile-value { font-size: 24px; font-weight: 600; margin: 4px 0; font-variant-numeric: tabular-nums; }
-.fb-tile-sub { color: var(--muted); font-size: 12px; }
 .fb-h { font-size: 15px; margin: 20px 0 4px; }
 .fb-table { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
 .fb-table th, .fb-table td { padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left; }
@@ -3224,8 +3209,6 @@ html[data-theme="light"] #site-footer { --footer-former-1: #8995a5; --footer-for
 .fb-staff-tile small { display: block; color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
 .fb-staff-tile span { font-weight: 600; }
 .fb-staff-neg span { color: var(--danger); }
-.fb-sustainable .fb-tile-value { color: var(--accent); }
-.fb-unsustainable .fb-tile-value { color: var(--danger); }
 .fb-detail { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .fb-toggle { cursor: pointer; display: inline-flex; align-items: center; }
 .fb-tag { color: var(--muted); font-size: 11px; border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; }
@@ -3268,8 +3251,16 @@ html[data-theme="light"] #site-footer { --footer-former-1: #8995a5; --footer-for
 /* Fighting setup stays readable while its editors are closed. */
 .fb-setup { margin: 16px 0 8px; }
 .fb-setup-card { background: var(--panel); border: 1px solid var(--border); padding: 0 16px; }
-.fb-setup-card:first-child { border-radius: 10px 10px 0 0; }
-.fb-setup-card + .fb-setup-card { border-top: 0; border-radius: 0 0 10px 10px; }
+.fb-setup-card { border-radius: 10px; }
+@media (min-width: 900px) {
+  .fb-setup { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10px; }
+  .fb-setup-active { grid-column: 1 / -1; }
+}
+@media (max-width: 899px) {
+  .fb-setup-card:first-child { border-radius: 10px 10px 0 0; }
+  .fb-setup-card + .fb-setup-card { border-top: 0; border-radius: 0 0 10px 10px; }
+}
+.fb-setup-card[open] .fb-setup-summary { display: none; }
 .fb-setup-card > summary { cursor: pointer; list-style: none; padding: 14px 0; }
 .fb-setup-card > summary::-webkit-details-marker { display: none; }
 .fb-setup-card > summary::after { content: 'Edit'; position: absolute; top: 15px; right: 51px; color: var(--link); font-size: 13px; font-weight: 600; }
@@ -3280,10 +3271,34 @@ html[data-theme="light"] #site-footer { --footer-former-1: #8995a5; --footer-for
 .fb-setup-card[data-fb-card="money"] svg { stroke: var(--accent); }
 .fb-setup-summary { display: block; margin-top: 6px; font-size: 14px; line-height: 1.65; color: var(--muted); font-variant-numeric: tabular-nums; }
 .fb-setup-summary b { white-space: nowrap; }
-.fb-setup-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-bottom: 14px; max-width: 640px; }
-.fb-setup-fields > label, .fb-pill-options { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); min-width: 0; }
+.fb-setup-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-bottom: 14px; }
+.fb-setup-fields > label, .fb-field, .fb-pill-options { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); min-width: 0; }
 .fb-setup-fields input[type="number"], .fb-setup-fields select { width: 100%; min-width: 0; height: 40px; }
-.fb-unit-type, .fb-pill-options { grid-column: 1 / -1; }
+.fb-unit-type, .fb-pill-options, .fb-contract, .fb-limits, .fb-cycle { grid-column: 1 / -1; }
+.fb-unit-type { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.fb-unit-type button { display: grid; justify-items: center; align-content: start; gap: 5px; padding: 10px 4px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--panel-2); color: var(--muted); font-size: 12px; font-weight: 600; line-height: 1.25; cursor: pointer; }
+.fb-unit-type svg { width: 38px; height: 38px; }
+.fb-unit-type button:hover { color: var(--text); border-color: var(--border-strong); }
+.fb-unit-type [aria-pressed=true] { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+.fb-setup-fields > .fb-contract { flex-direction: row; align-items: center; }
+.fb-setup-fields > .fb-contract[hidden] { display: none; }
+.fb-amount { display: flex; align-items: center; gap: 0; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg); overflow: hidden; }
+.fb-amount:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+.view[data-view="fighting-build"] .fb-amount button { flex: none; align-self: stretch; width: 38px; padding: 0; border: 0; border-radius: 0; background: var(--panel-2); color: var(--text); font-size: 18px; cursor: pointer; }
+.fb-amount button:hover { color: var(--accent); }
+.view[data-view="fighting-build"] .fb-amount input[type="number"] { flex: 1; height: 38px; border: 0; border-radius: 0; outline: 0; box-shadow: none; background: none; text-align: center; font-weight: 600; }
+#fb-loss-slider { align-self: end; width: 100%; min-width: 0; height: 40px; margin: 0; accent-color: var(--danger); cursor: pointer; }
+.fb-limits { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; font-size: 12px; color: var(--muted); }
+.fb-limits > div { display: grid; grid-template-columns: 1fr auto; gap: 5px; font-variant-numeric: tabular-nums; }
+.fb-limits b { color: var(--text); }
+.fb-limits i { grid-column: 1 / -1; height: 5px; min-width: 5px; border-radius: 3px; background: var(--danger); }
+.fb-limits > :first-child i { background: var(--accent); }
+.fb-limits > :nth-child(2) i { background: var(--warn); }
+.fb-cycle { display: flex; gap: 3px; font-size: 12px; font-weight: 600; }
+.fb-cycle:empty { display: none; }
+.fb-cycle span { padding: 6px 10px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 16%, var(--panel)); color: var(--accent); }
+.fb-cycle span + span { background: color-mix(in srgb, var(--danger) 14%, var(--panel)); color: var(--danger); }
 .fb-pill-options { flex-direction: row; margin: 0; border: 0; padding: 0; }
 .fb-pill-options legend { padding: 0 0 4px; }
 .fb-pill-options label { flex: 1; position: relative; cursor: pointer; }
@@ -3294,6 +3309,7 @@ html[data-theme="light"] #site-footer { --footer-former-1: #8995a5; --footer-for
 .fb-field-hint { font-size: 11px; line-height: 1.35; color: var(--muted); }
 .fb-field-hint:empty { display: none; }
 .fb-setup-card .fb-controls { margin: 0 0 16px; }
+.fb-setup-active:empty { display: none; }
 .fb-setup-active { margin: 8px 0 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }
 /* Once the summaries scroll away, one line of them pins under the tool switcher. It takes no room in the flow. */
 .fb-pin { position: sticky; top: var(--pinned-switch, 0px); z-index: 5; height: 0; }
@@ -3331,8 +3347,10 @@ html[data-theme="light"] #site-footer { --footer-former-1: #8995a5; --footer-for
 .fb-age:hover:not(:disabled), .fb-age:focus-visible { background: color-mix(in srgb, var(--link) 15%, var(--panel)); border-color: var(--link); }
 .fb-age:active { box-shadow: inset 0 0 0 1px var(--link); }
 .fb-age svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.fb-age span { grid-column: 1 / -1; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--age); white-space: nowrap; }
-.fb-age span::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 5px; background: currentColor; border-radius: 50%; }
+.fb-age b { font: inherit; }
+.fb-age i { font-style: normal; }
+.fb-age-note { grid-column: 1 / -1; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--age); white-space: nowrap; }
+.fb-age-note::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 5px; background: currentColor; border-radius: 50%; }
 .fb-age[data-age="old"] { --age: var(--warn); }
 .fb-age[data-age="stale"] { --age: var(--danger); }
 .fb-search-time { grid-column: 1 / -1; height: 3px; border-radius: 3px; overflow: hidden; background: var(--border); }
@@ -3343,16 +3361,232 @@ html[data-theme="light"] #site-footer { --footer-former-1: #8995a5; --footer-for
   .fb-search-bar.fb-has-help { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 8px; }
   .fb-search-heading { padding-right: 32px; }
   .fb-search-actions { gap: 6px; }
+  .fb-age i { display: none; }
   #fb-longer { padding: 6px 9px; }
+  .fb-tiles { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .fb-tile { padding: 10px 12px; }
+  .fb-tile-label { font-size: 11px; }
+  .fb-tile-value { font-size: 19px; }
 }
-.fb-roles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 12px 0; }
-.fb-role { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
-  /* Label, rule, damage and balance share rows across the cards, so a short rule doesn't lift its card's numbers. */
-  display: grid; grid-row: span 4; grid-template-rows: subgrid; row-gap: 0; align-content: start; }
-.fb-role[data-fb-select] { cursor: pointer; }
-.fb-role.fb-selected { border-color: var(--accent); }
-.fb-role-rule { color: var(--muted); font-size: 12px; margin: 2px 0 6px; }
-.fb-role .fb-tile-value small { font-size: 12px; font-weight: 400; color: var(--muted); }
+
+/* The same loadout fits a dashboard column and the optimiser. */
+.fb-overview { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+.fb-overview .fb-controls { margin: 14px 0 0; }
+.fb-switch { display: flex; padding: 3px; gap: 2px; border-radius: 8px; background: var(--bg); }
+.fb-switch:empty { display: none; }
+.fb-switch button, button.fb-spend-row { border: 0; background: transparent; color: var(--muted); font-weight: 600; cursor: pointer; }
+.fb-switch button { flex: 1; padding: 7px 2px; border-radius: 6px; font-size: 12px; }
+.fb-switch button:hover:not(:disabled), button.fb-spend-row:hover { color: var(--text); background: var(--panel-2); }
+.fb-switch button:disabled { opacity: .55; cursor: default; }
+.fb-switch [aria-pressed=true], button.fb-spend-row[aria-pressed=true] {
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, var(--panel)); }
+/* Damage and daily balance on the full optimiser. */
+#fb-overview { container-type: inline-size; font-size: 13px; font-variant-numeric: tabular-nums; }
+#fb-overview [hidden] { display: none; }
+.fb-points { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 14px; }
+.fb-points .fb-switch { flex: 0 1 330px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--border); }
+.fb-points .fb-switch button { font-size: 13px; }
+.fb-points .fb-note { flex: 1 1 260px; margin: 0; }
+.fb-headlines { display: grid; grid-template-columns: repeat(4, auto); justify-content: space-between; gap: 4px 10px; font-size: 23px; letter-spacing: -.5px; margin: 14px 0; }
+.fb-headlines > :last-child { text-align: right; }
+.fb-headlines small, #fb-advance small { color: var(--muted); font-size: 12px; font-weight: 400; display: block; letter-spacing: normal; }
+.fb-axis, .fb-range-controls, #fb-advance { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.fb-axis { font-size: 12px; color: var(--muted); }
+.fb-axis label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+.fb-range-key { font-size: 11px; }
+.fb-range-key span::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 2px; background: #509e83; }
+.fb-range-key span:last-child::before { background: #c87664; }
+#fb-bars { display: flex; position: relative; gap: 5px; margin: 6px 0 3px; }
+#fb-bars.fb-between::after { content: ''; position: absolute; left: var(--marker); top: 0; bottom: 23px; border-left: 2px solid var(--text); pointer-events: none; }
+#fb-bars button { --tone: var(--accent); display: grid; grid-template-rows: 117px 25px; align-items: end; justify-items: center;
+  flex: 1; min-width: 0; padding: 0 2px; border: 0; background: none; color: var(--muted); font-size: 12px; }
+#fb-bars span { align-self: center; }
+#fb-bars i { width: 100%; min-height: 2px; border-radius: 4px 4px 1px 1px; background: #387967; }
+#fb-bars .fb-loss { --tone: var(--danger); }
+#fb-bars .fb-loss i { background: repeating-linear-gradient(130deg,#a5675c 0 4px,#865247 4px 8px); }
+#fb-bars button:hover, #fb-bars button[aria-pressed=true] { background: color-mix(in srgb,var(--tone) 14%,var(--panel)); color: var(--tone); }
+#fb-bars button[aria-pressed=true] { box-shadow: 0 2px var(--tone); font-weight: 700; }
+#fb-bars button[aria-pressed=true] i { background: var(--tone); }
+.fb-range-controls { margin-top: 8px; gap: 10px; }
+.fb-range-controls button { width: 39px; font-size: 19px; padding: 4px; }
+#fb-range { flex: 1; min-width: 0; cursor: pointer; height: 32px; }
+#fb-range, #fb-fine { accent-color: var(--link); }
+#fb-reset { color: var(--link); background: none; border: 0; padding: 7px 0; font-size: inherit; }
+#fb-reset:hover { text-decoration: underline; }
+#fb-advance { width: 100%; padding: 10px 12px; margin: 10px 0 14px; background: var(--panel-2); text-align: left; border: 1px solid transparent; }
+#fb-advance strong, .fb-range-help summary { color: var(--link); }
+#fb-advance:hover:not(:disabled) { border-color: var(--link); }
+#fb-advance:disabled { opacity: 1; cursor: default; }
+#fb-loadout .fb-phase-line b { color: var(--text); font-size: 14px; margin-right: 5px; }
+#fb-loadout .fb-phase-line small { display: inline; }
+.fb-range-help { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+.fb-range-help summary { cursor: pointer; }
+@container (max-width: 540px) {
+  .fb-headlines { font-size: 17px; column-gap: 6px; }
+  #fb-scopes button, .fb-axis, .fb-headlines small, #fb-advance { font-size: 11px; }
+  #fb-bars { gap: 1px; }
+  #fb-bars button { padding: 0; font-size: 10px; }
+  #fb-advance { padding: 8px 6px; gap: 4px; }
+  #fb-advance small { font-size: 10px; }
+  #fb-loadout .fb-phase-line small { display: block; }
+}
+@container (max-width: 335px) {
+  .fb-headlines { font-size: 14px; }
+  #fb-bars button { font-size: 9px; }
+  .fb-axis, #fb-scopes button { font-size: 10px; }
+}
+@container (min-width: 671px) and (max-width: 790px) {
+  #fb-loadout .fb-piece b { font-size: 12px; }
+}
+
+/* The selected build: the slider and the money beside its kit and skills.
+   One column lists them slider, kit, money. */
+.fb-selected { margin-top: 10px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: start; }
+.fb-selected[hidden] { display: none; }
+.fb-selected > div { display: grid; gap: 10px; min-width: 0; }
+.fb-selected .fb-overview { min-width: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+@media (max-width: 899px) {
+  .fb-selected { grid-template-columns: minmax(0, 1fr); }
+  .fb-selected > div { display: contents; }
+  #fb-cash { order: 1; }
+}
+.fb-panel-head { display: flex; align-items: baseline; gap: 6px; font-size: 14px; }
+.fb-panel-head small { color: var(--muted); font-size: 12px; }
+.view[data-view="fighting-build"] .fb-more { margin-left: auto; padding: 0; border: 0; background: none; color: var(--link); font-size: 12px; font-weight: 400; }
+.fb-more:hover { text-decoration: underline; }
+
+#fb-loadout .fb-phase-line { margin-top: 0; }
+#fb-loadout .fb-phase-line .fb-switch { width: 220px; }
+#fb-loadout .fb-supplies { margin-bottom: 0; }
+@container (min-width: 480px) and (max-width: 670px) {
+  #fb-loadout .fb-piece { font-size: 13px; padding-block: 8px 7px; }
+  #fb-loadout .fb-piece > span { flex-direction: column; font-size: 12px; }
+  #fb-loadout .fb-piece img { width: 40px; height: 40px; }
+}
+.fb-trio { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--border); }
+.fb-trio span + span { padding-left: 14px; border-left: 1px solid var(--border); }
+.fb-trio small { display: block; color: var(--muted); font-size: 12px; }
+.fb-trio b { font-size: 18px; letter-spacing: -.3px; }
+
+/* Skills as levels, under the kit. */
+#fb-levels { margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--border); }
+.fb-level-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 20px; }
+.fb-level-moved > .fb-level { grid-template-columns: 20px 78px minmax(0, 1fr) 16px 22px; }
+.fb-level { display: grid; grid-template-columns: 20px 78px minmax(0, 1fr) 16px; gap: 6px; align-items: center; }
+.fb-level > span { color: var(--muted); white-space: nowrap; }
+.fb-level > b { text-align: right; }
+.fb-level small { font-size: 11px; }
+.fb-level .fb-pos { color: var(--accent); }
+.fb-level .fb-neg { color: var(--danger); }
+.fb-level .fb-sk-badge { width: 20px; height: 20px; }
+.fb-level .fb-sk-badge svg { width: 14px; height: 14px; }
+.fb-level .fb-segs { gap: 2px; margin: 0; }
+.fb-level .fb-seg { flex: 1; width: auto; height: 11px; border-radius: 2px; }
+.fb-seg.gone { border: 1px dashed var(--danger); background: none; }
+
+/* The day's money: income over what fighting costs, on one scale. */
+.fb-flow { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin-top: 12px; }
+.fb-flow > span { color: var(--muted); }
+.fb-flow > :is(div, p) { grid-column: 1 / -1; margin: 0; }
+.fb-flow-bar { height: 10px; border-radius: 5px; background: var(--panel-2); overflow: hidden; }
+.fb-flow-bar > div { display: flex; gap: 2px; height: 100%; }
+.fb-flow p { display: flex; flex-wrap: wrap; gap: 3px 14px; font-size: 12px; color: var(--muted); }
+.fb-flow p i { display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 2px; }
+.fb-flow p b { color: var(--text); font-weight: 500; }
+.fb-flow [class^=fb-part-] { background: var(--part); }
+.fb-part-production { --part: var(--accent); } .fb-part-employees { --part: var(--link); } .fb-part-cases { --part: var(--sk-amber); }
+.fb-part-scrap { --part: var(--sk-gray); } .fb-part-manager { --part: var(--sk-purple); } .fb-part-bounty { --part: var(--sk-pink); }
+.fb-part-league { --part: var(--sk-lightgreen); } .fb-part-unitLeague { --part: var(--sk-deeporange); }
+.fb-part-wear { --part: var(--danger); } .fb-part-ammo { --part: var(--sk-amber); } .fb-part-food { --part: var(--sk-deeporange); } .fb-part-pill { --part: var(--sk-purple); }
+
+@media (max-width: 540px) {
+  .fb-level-grid { gap: 7px 12px; }
+  .fb-level { grid-template-columns: 17px 64px minmax(0, 1fr) 14px; gap: 4px; font-size: 11px; }
+  .fb-level-moved > .fb-level { grid-template-columns: 17px 62px minmax(0, 1fr) 13px 17px; gap: 3px; }
+  .fb-level small { font-size: 10px; }
+  .fb-level .fb-sk-badge { width: 17px; height: 17px; }
+  .fb-level .fb-segs { gap: 1px; }
+  .fb-level .fb-seg { border: 0; border-radius: 1px; }
+  .fb-level .fb-seg:not(.on) { background: var(--border); }
+  .fb-level .fb-seg.gone { background: color-mix(in srgb, var(--danger) 55%, var(--panel)); }
+  .fb-trio small { font-size: 11px; letter-spacing: -.1px; }
+  .fb-trio span + span { padding-left: 9px; }
+  .fb-limits { gap: 6px; }
+  .fb-limits > div { grid-template-columns: 1fr; gap: 3px; }
+}
+
+#dash-body-fighting > .fb-switch button { font-size: 11px; }
+.fb-compact { container-type: inline-size; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text); }
+.fb-compact small { display: block; font-size: 12px; color: var(--muted); font-weight: 400; }
+.fb-compact .fb-pos { color: var(--accent); }
+.fb-compact .fb-neg { color: var(--danger); }
+.fb-metrics, .fb-phase-line { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
+.fb-metrics { padding-bottom: 10px; border-bottom: 1px solid var(--border); font-size: 17px; font-weight: 650; }
+.dash-fight-result .fb-metrics { margin-top: 12px; }
+.fb-metrics strong { font-size: 25px; letter-spacing: -.5px; }
+.fb-metrics div:last-child { text-align: right; }
+.fb-metrics div:first-child span { font-size: 13px; }
+.fb-phase-line { margin: 9px 0; color: var(--muted); min-height: 28px; }
+.fb-phase-line .fb-switch { width: 160px; }
+.fb-pieces, .fb-supplies, .fb-levels { display: grid; gap: 6px; }
+.fb-pieces { grid-template-columns: repeat(6,minmax(0,1fr)); }
+.fb-piece { display: flex; flex-direction: column; align-items: center; gap: 3px; text-align: center;
+  background: linear-gradient(color-mix(in srgb,var(--rar,var(--border)) 13%,var(--panel)),var(--panel-2) 80%);
+  border: 1px solid var(--border); border-top: 2px solid var(--rar,var(--border)); border-radius: 8px; padding: 8px 2px; }
+.fb-piece > span, .fb-supplies > div { display: flex; align-items: center; gap: 5px; }
+.fb-piece > span { flex-direction: column; font-size: 12px; color: var(--muted); }
+.fb-piece small { margin-top: auto; padding-top: 3px; color: var(--link); }
+:is(.fb-compact, .fb-buy) img { width: 40px; height: 40px; object-fit: contain; }
+.fb-supplies { grid-template-columns: repeat(3,minmax(0,1fr)); margin: 8px 0; }
+.fb-supplies > div { background: var(--panel-2); padding: 5px 10px; border-radius: 7px; font-weight: 600; }
+.fb-level-title { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; margin: 12px 0 5px; }
+.fb-levels { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px 16px; }
+.fb-levels-economic { grid-template-columns: repeat(4,minmax(0,1fr)); }
+.fb-levels > span { display: flex; gap: 4px; align-items: center; color: var(--muted); }
+.fb-levels b { margin-left: auto; color: var(--text); }
+.fb-levels .fb-sk-badge { width: 20px; height: 20px; }
+.fb-levels svg { width: 14px; height: 14px; }
+@container (min-width: 671px) {
+  .fb-levels > span { background: var(--panel-2); padding: 5px 9px; border-radius: 6px; gap: 7px; }
+  .fb-piece { font-size: 14px; }
+}
+@container (max-width: 670px) {
+  .fb-pieces { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .fb-piece { font-size: 12px; padding: 5px 1px; gap: 2px; }
+  .fb-piece > span { flex-direction: row; font-size: 11px; gap: 3px; }
+  :is(.fb-compact, .fb-buy) img { width: 29px; height: 29px; }
+  .fb-metrics { font-size: 14px; }
+  .fb-metrics strong { font-size: 20px; }
+  .fb-metrics div:first-child span, .fb-compact small { font-size: 11px; }
+  .fb-levels { gap: 5px 10px; font-size: 11px; }
+  .fb-levels-economic { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .fb-levels .fb-sk-badge { width: 17px; height: 17px; }
+  .fb-levels svg { width: 12px; height: 12px; }
+  .fb-supplies > div { padding: 4px 6px; font-size: 12px; }
+  .fb-phase-line { font-size: 12px; }
+  .fb-phase-line .fb-switch { width: 135px; }
+}
+@container (max-width: 440px) {
+  .fb-supplies > div { flex-direction: column; text-align: center; padding: 6px 2px; gap: 2px; font-size: 11px; }
+}
+@container (max-width: 335px) {
+  .fb-levels { font-size: 10px; gap: 4px 6px; }
+  .fb-piece { font-size: 11px; }
+  .fb-metrics { font-size: 13px; }
+}
+@container (max-width: 270px) {
+  .fb-levels, .fb-pieces { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+.fb-spend-row { display: grid; width: 100%; grid-template-columns: 1.15fr 1fr 1fr .8fr; align-items: center;
+  gap: 6px; font-size: 13px; color: var(--muted); padding: 9px 6px; text-align: right; border-radius: 6px; font-variant-numeric: tabular-nums; }
+.fb-spend-row > :first-child { text-align: left; }
+.fb-spend-row i { display: block; height: 4px; background: var(--link); border-radius: 4px; margin-top: 3px; }
+.fb-spend-row[aria-pressed=true] i { background: var(--accent); }
+@media (max-width: 500px) {
+  .fb-spend-row { font-size: 11px; padding: 8px 2px; gap: 3px; }
+  .fb-switch button { font-size: 11px; }
+  .fb-overview { padding: 10px; }
+}
 .fb-tag-warn { color: var(--danger); border-color: var(--danger); }
 .fb-tag-own { color: var(--warn); border-color: var(--warn); }
 /* Pilled matches the chart's pilled series. */
@@ -3489,17 +3723,17 @@ body.fb-noscroll { overflow: hidden; }
 .fb-pick-roll { justify-content: space-between; }
 .fb-pick-roll-price { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
 .fb-manual-apply { align-items: center; margin-top: 14px; }
-.fb-compare-headline { display: grid; gap: 4px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-  padding: 10px 14px; margin: 8px 0 12px; font-size: 13px; }
 .fb-compare td { overflow-wrap: anywhere; }
 .fb-compare td.num { white-space: nowrap; overflow-wrap: normal; }
 .fb-compare .fb-gear { align-items: flex-start; }
 /* Collapsible sections: the summary line is the folded section's overview. */
-.fb-fold { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; margin: 10px 0; }
-.fb-fold > summary { display: flex; align-items: baseline; gap: 12px; padding: 10px 14px; cursor: pointer; list-style: none; }
+.fb-fold { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; margin: 10px 0; }
+.fb-fold > summary { display: flex; align-items: baseline; gap: 12px; padding: 13px 14px; cursor: pointer; list-style: none; }
 :is(.fb-fold, .fb-shop-group) > summary::-webkit-details-marker { display: none; }
 :is(.fb-fold, .fb-shop-group) > summary::before { content: '▸'; color: var(--muted); display: inline-block; transition: transform .15s; }
 :is(.fb-fold, .fb-shop-group)[open] > summary::before { transform: rotate(90deg); }
+.fb-fold[open] > summary { background: var(--panel-2); border-bottom: 1px solid var(--border); border-radius: 12px 12px 0 0; margin-bottom: 12px; }
+.fb-fold > summary:hover { background: var(--panel-2); border-radius: 12px; }
 .fb-fold-title { font-size: 14px; font-weight: 600; white-space: nowrap; }
 /* Overrides set in this fold constrain every build. */
 .fb-fold.fb-fold-on { border-color: var(--accent); }
@@ -3523,6 +3757,70 @@ body.fb-noscroll { overflow: hidden; }
 .fb-fold.fb-flash { animation: fb-flash 1.6s ease-out; }
 @keyframes fb-flash { from { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); } }
 .fb-fold-body > .fb-note:first-child { margin-top: 0; }
+.fb-shop-ctl[hidden] { display: none; }
+.fb-build-actions .fb-tag { align-self: center; }
+.fb-build-actions button { flex: 1 1 auto; }
+.fb-finances, .fb-phases { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(310px,100%),1fr)); gap: 12px; }
+.fb-finances > div, .fb-phases > div { background: var(--panel-2); border-radius: 8px; padding: 12px; min-width: 0; }
+.fb-finances h4 { font-size: 14px; margin: 0 0 8px; }
+/* A bar of one or more shares of the day. */
+.fb-share { display: flex; gap: 2px; height: 8px; margin: 7px 0; border-radius: 4px; overflow: hidden; background: var(--bg); }
+.fb-share i { height: 100%; border-radius: 3px; background: var(--share, var(--link)); }
+.fb-c-loss { --share: var(--danger); }
+.fb-dot { display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 2px; background: var(--part); }
+.fb-costs .fb-table { background: none; border: 0; border-radius: 0; }
+.fb-costs .fb-table td { padding: 8px 2px; }
+.fb-costs .fb-table tr:last-child td { border-bottom: 0; }
+.fb-costs .fb-total td { font-size: 15px; }
+.fb-fold-body > .fb-cycle { margin-bottom: 10px; }
+.fb-phases { margin-bottom: 12px; }
+.fb-phases > div { --share: var(--danger); }
+.fb-phases > div:first-child { --share: var(--accent); }
+.fb-line { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 4px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fb-line b { color: var(--text); font-weight: 600; }
+.fb-phase-damage { margin-top: 0; }
+.fb-phase-damage b { font-size: 19px; }
+/* While a debuff runs, how low to go now comes before the usual cycle. */
+[data-fb-fold="fighting"].fb-fold-on > .fb-fold-body { display: flex; flex-direction: column; }
+[data-fb-fold="fighting"].fb-fold-on #fb-debuff { order: -1; margin-bottom: 14px; }
+/* A section inside a section: a line above it, no box of its own. */
+.fb-fold .fb-fold { margin: 12px 0 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; }
+.fb-fold .fb-fold > summary, .fb-fold .fb-fold[open] > summary { padding: 11px 46px 11px 0; margin: 0; border: 0; border-radius: 0; background: none; }
+.fb-fold .fb-fold > summary .fb-fold-title { color: var(--link); font-size: 13px; }
+.fb-fold .fb-fold > summary:hover .fb-fold-title { text-decoration: underline; }
+.fb-fold .fb-fold > .fb-fold-body { padding: 0; }
+.fb-fold .fb-fold.fb-flash > summary .fb-fold-title { text-decoration: underline; }
+/* Detail tucked behind a line of text. */
+.fb-extra { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.fb-extra > summary { width: fit-content; color: var(--link); font-size: 13px; cursor: pointer; }
+.fb-extra > summary:hover { text-decoration: underline; }
+.fb-extra[open] > summary { margin-bottom: 10px; }
+.fb-fold-body > .fb-extra:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+/* Two builds' figures, each pair to its own scale. */
+.fb-versus { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: center; padding: 9px 0; font-variant-numeric: tabular-nums; }
+.fb-versus > div > b { font-size: 18px; }
+.fb-versus > :first-child { --share: var(--muted); }
+.fb-versus > :first-child .fb-share, .fb-versus > :last-child .fb-share { background: var(--panel-2); }
+.fb-versus > :nth-child(2) { text-align: center; }
+.fb-versus > :nth-child(2) > b { font-size: 14px; }
+.fb-versus > :last-child { text-align: right; }
+.fb-versus small { display: block; color: var(--muted); font-size: 12px; }
+@media (max-width: 500px) { .fb-versus > div > b { font-size: 14px; } .fb-versus > :nth-child(2) > b { font-size: 12px; } .fb-versus { gap: 6px; } }
+.fb-edit-tabs { margin: 12px 0; }
+.fb-edit-tabs button { font-size: 13px; }
+/* What is left to buy, and the items to tick off. */
+.fb-left { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border-radius: 9px; background: var(--panel-2); color: var(--muted); font-size: 13px; }
+.fb-left b { display: block; color: var(--text); font-size: 21px; font-variant-numeric: tabular-nums; }
+.fb-buy-title { margin: 14px 0 7px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.view[data-view="fighting-build"] button.fb-buy { color: var(--text); font-size: 13px; line-height: 1.35; cursor: pointer; font-variant-numeric: tabular-nums;
+  background: linear-gradient(color-mix(in srgb, var(--rar, var(--border)) 13%, var(--panel)), var(--panel-2) 80%); border: 1px solid var(--border); border-top: 2px solid var(--rar, var(--border)); border-radius: 8px; padding: 8px 2px; }
+.view[data-view="fighting-build"] button.fb-buy:hover { border-color: var(--link); }
+.view[data-view="fighting-build"] button.fb-buy[aria-pressed="true"] { border-color: var(--accent); }
+.fb-buy small { font-size: 12px; font-weight: 400; }
+.fb-buy[aria-pressed="true"] > :not(small) { opacity: .45; }
+.fb-buy[aria-pressed="true"] small { color: var(--accent); font-weight: 600; }
+.fb-buy[aria-pressed="false"]:is(.fb-buy-missing, .fb-buy-stale) small { color: var(--danger); }
+.fb-buy[aria-pressed="false"].fb-buy-manual small { color: var(--warn); }
 /* Section help: the shared help button pinned top-right. */
 .fb-has-help { position: relative; }
 .fb-fold.fb-has-help > summary { position: relative; padding-right: 46px; }
@@ -3531,7 +3829,7 @@ body.fb-noscroll { overflow: hidden; }
 .fb-search-bar .section-help { top: 8px; right: 8px; }
 .fb-has-help .section-help-content { cursor: default; }
 /* While a search runs its results wait, dimmed, and are drawn once at the end. */
-.fb-busy #fb-roles, .fb-busy #fb-charts, .fb-busy #fb-build { opacity: .45; transition: opacity .2s; }
+.fb-busy #fb-selected, .fb-busy #fb-charts, .fb-busy #fb-build { opacity: .45; transition: opacity .2s; }
 /* The selected build's details, waiting for the slider to rest. */
 #fb-build.fb-pending { opacity: .6; transition: opacity .15s; }
 .fb-spinner { width: 14px; height: 14px; flex: none; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%;
@@ -3589,8 +3887,8 @@ body.fb-noscroll { overflow: hidden; }
 .fb-slot, .bl-chip { border: 1px solid color-mix(in srgb, var(--rar) 70%, #000);
   background: radial-gradient(circle at 50% 35%, color-mix(in srgb, var(--rar) 85%, #fff), var(--rar) 45%, color-mix(in srgb, var(--rar) 55%, #000));
   box-shadow: inset 0 1px 0 rgba(255,255,255,.18); }
-.view[data-view="fighting-build"], .view[data-view="battle-loot"] { --rar-common: #9ca3af; --rar-uncommon: #22c55e; --rar-rare: #3b82f6; --rar-epic: #a855f7; --rar-legendary: #f59e0b; --rar-mythic: #ef4444; }
-html[data-theme="light"] .view[data-view="fighting-build"], html[data-theme="light"] .view[data-view="battle-loot"] { --rar-common: #6b7280; --rar-uncommon: #16a34a; --rar-rare: #2563eb; --rar-epic: #9333ea; --rar-legendary: #ca8a04; --rar-mythic: #dc2626; }
+:is(.view[data-view="fighting-build"], .dash-fight-result), .view[data-view="battle-loot"] { --rar-common: #9ca3af; --rar-uncommon: #22c55e; --rar-rare: #3b82f6; --rar-epic: #a855f7; --rar-legendary: #f59e0b; --rar-mythic: #ef4444; }
+html[data-theme="light"] :is(.view[data-view="fighting-build"], .dash-fight-result), html[data-theme="light"] .view[data-view="battle-loot"] { --rar-common: #6b7280; --rar-uncommon: #16a34a; --rar-rare: #2563eb; --rar-epic: #9333ea; --rar-legendary: #ca8a04; --rar-mythic: #dc2626; }
 /* After .fb-slot, whose own --rar is only the fallback. */
 .fb-rar-common { --rar: var(--rar-common); } .fb-rar-uncommon { --rar: var(--rar-uncommon); } .fb-rar-rare { --rar: var(--rar-rare); }
 .fb-rar-epic { --rar: var(--rar-epic); } .fb-rar-legendary { --rar: var(--rar-legendary); } .fb-rar-mythic { --rar: var(--rar-mythic); }
@@ -3658,9 +3956,9 @@ html[data-theme="light"] .view[data-view="fighting-build"], html[data-theme="lig
 
 /* Skills as on the game's skills page: two groups, each skill in its game
    colour, levels as segments. Hatched segments are fixed mastery levels. */
-.view[data-view="fighting-build"] { --sk-orange: #fb923c; --sk-red: #f87171; --sk-gray: #94a3b8; --sk-green: #4ade80; --sk-lightgreen: #a3e635;
+:is(.view[data-view="fighting-build"], .dash-fight-result) { --sk-orange: #fb923c; --sk-red: #f87171; --sk-gray: #94a3b8; --sk-green: #4ade80; --sk-lightgreen: #a3e635;
   --sk-deeporange: #f97316; --sk-pink: #f472b6; --sk-blue: #60a5fa; --sk-amber: #fbbf24; --sk-purple: #c084fc; }
-html[data-theme="light"] .view[data-view="fighting-build"] { --sk-orange: #c2410c; --sk-red: #dc2626; --sk-gray: #64748b; --sk-green: #16a34a;
+html[data-theme="light"] :is(.view[data-view="fighting-build"], .dash-fight-result) { --sk-orange: #c2410c; --sk-red: #dc2626; --sk-gray: #64748b; --sk-green: #16a34a;
   --sk-lightgreen: #4d7c0f; --sk-deeporange: #c2410c; --sk-pink: #db2777; --sk-blue: #2563eb; --sk-amber: #b45309; --sk-purple: #9333ea; }
 .fb-sk-orange { --sk: var(--sk-orange); } .fb-sk-red { --sk: var(--sk-red); } .fb-sk-gray { --sk: var(--sk-gray); } .fb-sk-green { --sk: var(--sk-green); }
 .fb-sk-lightgreen { --sk: var(--sk-lightgreen); } .fb-sk-deeporange { --sk: var(--sk-deeporange); } .fb-sk-pink { --sk: var(--sk-pink); }
@@ -3785,7 +4083,12 @@ html[data-theme="light"] .view[data-view="fighting-build"] { --sk-orange: #c2410
   .fb-shop-key { flex: 0 0 48px; }
   .fb-shop-ctl .fb-shop-seg { flex: 1; }
   .fb-shop-seg > button { flex: 1; padding-inline: 0; }
-  .fb-shop-seg-input { padding-inline: 4px 8px; }
+  .fb-shop-ctl:first-child { flex-wrap: wrap; }
+  .fb-shop-ctl:first-child .fb-shop-key { display: none; }
+  .fb-shop-ctl:first-child .fb-shop-seg { display: grid; grid-template-columns: repeat(6,1fr); }
+  .fb-shop-ctl:first-child button { min-height: 34px; }
+  .fb-shop-ctl:first-child button:first-child { padding-inline: 6px; }
+  .fb-shop-seg-input { grid-column: 1 / -1; justify-content: center; border-top: 1px solid var(--border); }
   #fb-shop-days { width: 32px; }
   .fb-shop-row { grid-template-columns: minmax(0, 1fr) auto auto 14px; padding: 6px 10px; cursor: pointer; }
   .fb-shop-open { display: block; justify-self: end; padding: 0; border: 0; background: none; color: var(--muted); font-size: 12px; line-height: 1; }
@@ -4751,3 +5054,8 @@ html[data-theme="light"] .tp-avatar:not(.tp-avatar-empty) { background: hsl(var(
   .trp-stop, .trp-stop:has(.trp-when) { grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 10px; }
   .trp-when { grid-column: 1 / -1; }
 }
+/* The switch on the Bounty field, between per 1k and per 1M damage. */
+.fb-unit { display: inline-flex; vertical-align: middle; margin: -4px 2px; padding: 2px; gap: 1px; border-radius: 6px; background: var(--bg); }
+.fb-unit button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; cursor: pointer; }
+.fb-unit button:hover { color: var(--text); }
+.fb-unit [aria-pressed=true] { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, var(--panel)); }

@@ -510,7 +510,7 @@ const FightingCore = (() => {
 
     // Rewards are income, never netted off the gross fighting cost: wear
     // buys a whole replacement and the worn-out item's salvage is scrap.
-    // Only hits roll for loot (unverified).
+    // Only hits roll for loot: a miss drops nothing.
     const lootPct = sum(p => p.attacksPerDay * p.hitChance * (p.stats.lootChance || 0));
     const cases = Object.fromEntries(Object.entries(CASE_CHANCE_PER_LOOT_PCT).map(([code, perPct]) => [code, lootPct * perPct]));
     const scraps = sumOrNull(equipment.map(e => e.retirementsPerDay == null || !SCRAP[e.rarity] ? null

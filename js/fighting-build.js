@@ -3,7 +3,7 @@
  *  Loads a player into a frozen input snapshot (fighting-snapshot.js),
  *  searches builds with fighting-search.js a few rounds at a time, and
  *  shows the role picks, charts of the frontier, the selected build's
- *  figures and ledger (fighting-core.js), and saved snapshots
+ *  figures and ledger (fighting-core.js), and saved builds
  *  (fighting-store.js).
  *
  *  The search is deterministic for a snapshot, seed and depth; this page
@@ -51,8 +51,9 @@ const FightingBuildTool = (() => {
   let saved = FightingStore.load();
   let run = null;          // { snapshot, result, running, stop, searches, ... }
   let selectedId = null;
-  const shown = new Set();  // ids of saved snapshots plotted on the chart
+  const shown = new Set();  // ids of saved builds plotted on the chart
   let savedRun = null;      // the run the saved table was last drawn for
+  let unwornOnly = true;
   let shopDays = 1;         // the period the shopping list covers
   // What a pilled build's hold days may spend: 'same' as the build before
   // pills, or 'pill', that plus what the pills would cost. Kept in the browser.
@@ -182,6 +183,22 @@ const FightingBuildTool = (() => {
 
   // --- Formatting ---
   const coins = (v, dp = 2) => v == null ? '—' : `${v < 0 ? '−' : ''}₿${Figures.num(Math.abs(v), dp)}`;
+  // The model and saved snapshots hold rates per 1,000 damage; the page shows
+  // them per million, as the game's bounties are. Only a bounty can be read
+  // and typed per thousand too, by the switch on its field.
+  const costText = (per1000, text = coins) => text(per1000 == null ? null : per1000 * 1000, 0);
+  const UNIT_KEY = 'fb-damage-unit';
+  let bountyPer = (() => { try { return localStorage.getItem(UNIT_KEY) === '1k' ? 1e3 : 1e6; } catch { return 1e6; } })();
+  const bountyUnit = () => bountyPer === 1e6 ? '1M' : '1k';
+  const inBountyUnit = (per1000) => +(per1000 * bountyPer / 1000).toFixed(bountyPer === 1e6 ? 2 : 5);
+  // Two decimals, or more where a rate per thousand has them.
+  const bountyText = (per1000) => {
+    const v = inBountyUnit(per1000);
+    let dp = 2;
+    while (dp < 5 && +v.toFixed(dp) !== v) dp++;
+    return coins(v, dp);
+  };
+  const bountyRate = (per1000) => `${bountyText(per1000)} per ${bountyUnit()} damage`;
   const signed = (v, dp = 2) => v == null ? '—' : `${v > 0 ? '+' : ''}${coins(v, dp)}`;
   const dmg = (v) => v == null ? '—' : fmtNum(Math.round(v));
   // Damage in millions, for a week's.
@@ -305,12 +322,12 @@ const FightingBuildTool = (() => {
   const handPriced = (result) => (result.prices || []).filter(p => p.source === 'manual' && p.value != null).length;
   const handTag = (n) => n ? `<span class="fb-tag fb-tag-own" title="Gear with no recent sales, priced at what you entered">${
     n} hand-entered price${n === 1 ? '' : 's'}</span>` : '';
-  const flags = (c) => [
-    c.result.pilled ? pilledTag : '',
+  const flags = (c, showPill = true) => [
+    showPill && c.result.pilled ? pilledTag : '',
     c.result.complete ? '' : '<span class="fb-tag fb-tag-warn">incomplete</span>',
     c.result.stale ? '<span class="fb-tag fb-tag-warn">stale prices</span>' : '',
     c.overBudget ? '<span class="fb-tag fb-tag-warn">over budget</span>' : '',
-    c.entry ? `<span class="fb-tag">${c.entry.manual ? 'saved manual build' : 'saved snapshot'}</span>` : '',
+    c.entry ? `<span class="fb-tag">${c.entry.manual ? 'saved manual build' : 'saved build'}</span>` : '',
     c.manual ? '<span class="fb-tag">your build</span>' : '',
     handTag(handPriced(c.result)),
     estimatedGear(c.result) ? '<span class="fb-tag fb-tag-warn">estimated from similar rolls</span>' : '',
@@ -380,25 +397,33 @@ const FightingBuildTool = (() => {
   function renderShell() {
     const leftOut = leftOutText(market);
     $out.innerHTML = `${leftOut ? `
-      <div class="status">${escapeHtml(leftOut)} Refresh data to try again.</div>` : ''}
+      <div class="status">${escapeHtml(leftOut)} Refresh prices & player to try again.</div>` : ''}
       <div id="fb-setup" class="fb-setup"></div>
       <div class="fb-pin"><div id="fb-pinned" class="fb-pinned" inert></div></div>
-      <div id="fb-search" class="fb-search"></div>
-      <div id="fb-roles" class="fb-roles"></div>
-      <div id="fb-chart-wrap" class="fb-chart-wrap"><div id="fb-charts" class="fb-charts"></div>
-        <div id="fb-tooltip" class="fb-tooltip hidden" role="tooltip"></div></div>
-      <div id="fb-browse"></div>
-      <div id="fb-build"></div>
-      <div id="fb-manual"></div>
-      <div id="fb-compare"></div>
       <div id="fb-panels"></div>
+      <div id="fb-search" class="fb-search"></div>
+      <div id="fb-points" class="fb-points"></div>
+      <div id="fb-selected" class="fb-selected" hidden>
+        <div>${rangeShell()}<section id="fb-cash" class="fb-overview"></section></div>
+        <section class="fb-overview"><div id="fb-loadout"></div><div id="fb-levels"></div><div id="fb-phase-sum" class="fb-trio"></div></section>
+      </div>
+      <div id="fb-build"></div>
+      ${fold('compare', 'Compare two builds', {}, `<div id="fb-compare"></div>
+        <div id="fb-chart-wrap" class="fb-chart-wrap"><div id="fb-charts" class="fb-charts"></div>
+          <div id="fb-tooltip" class="fb-tooltip hidden" role="tooltip"></div></div>
+        <div id="fb-browse"></div>`, { help: `Any two builds side by side: from the search, your build, or saved builds. Both
+        are valued at the current settings and prices, so a saved build's figures here can differ from those it was saved with.` })}
+      <div id="fb-manual"></div>
       <div id="fb-saved"></div>
       <div id="fb-search-details">
-        <div id="fb-search-coverage" class="fb-details hidden"></div>
+        <details id="fb-search-coverage" class="fb-extra fb-details hidden"></details>
         <p id="fb-progress-note" class="fb-note"></p>
       </div>
       <dialog id="fb-picker" class="fb-picker" aria-label="Choose gear"></dialog>`;
     document.getElementById('fb-picker').addEventListener('close', () => { picker = null; });
+    rangeMode = 2;
+    selectedPhase = 0;
+    bought = readBought();
     browseEl = document.getElementById('fb-browse');
     chartWidth = 0;
     chartObserver.disconnect();
@@ -416,16 +441,22 @@ const FightingBuildTool = (() => {
 
   const st = () => run?.snapshot.settings || FightingSnapshot.withSettings(market, settings).settings;
 
-  // The unit type picker's options: each type, and a Private Mercenary
-  // under contract, whose cap is higher. The player's own type is marked.
-  const UNIT_CHOICES = [
-    ['paramilitary', 'Paramilitary'], ['stateArmy', 'State Army'],
-    ['privateMercenary', 'Private Mercenary'], ['privateMercenary:contract', 'Private Mercenary, under contract'],
+  // The three unit types as shields: crossed swords, a star over a chevron, a winged V.
+  const UNIT_SYMBOL = [
+    '<path d="M19 18l24 26m2-26L21 44" stroke="currentColor" stroke-width="5"/><path d="M12 12l10 4-6 6zm40 0-10 4 6 6zM17 37l10 10m10 0 10-10" fill="currentColor" stroke="currentColor" stroke-width="3"/>',
+    '<path fill="currentColor" d="M32 11l4 9 10 1-7 7 2 10-9-5-9 5 2-10-7-7 10-1zM18 37l14 7 14-7v5l-14 8-14-8z"/>',
+    '<path d="M16 17h32v6L32 46 16 23zm7 7 9 13 9-13z" fill="currentColor" fill-rule="evenodd"/><path stroke="currentColor" stroke-width="3" d="M23 18l9 13 9-13"/>',
   ];
-  const unitChoiceOf = (snapshot) => {
-    const type = FightingCore.unitTypeOf(snapshot);
-    return FightingCore.UNIT_TYPES[type].cap != null && snapshot.settings.underContract ? `${type}:contract` : type;
-  };
+  const unitBadge = i => `<svg viewBox="0 0 64 64" aria-hidden="true">
+    <path d="M6 6L32 2l26 4v22q-2 20-26 33Q8 48 6 28Z" fill="none" stroke="currentColor" stroke-width="2"/>
+    <path d="M10 10l22-4 22 4v18q-1 16-22 28Q11 44 10 28Z" fill="currentColor" opacity=".14"/>${UNIT_SYMBOL[i]}</svg>`;
+  // A Private Mercenary's contract, which raises its cap, is a switch of its own.
+  const UNIT_CHOICES = [['paramilitary', 'Paramilitary'], ['stateArmy', 'State Army'], ['privateMercenary', 'Private Mercenary']];
+
+  // A number field between its − and + buttons, with its label above.
+  const numberField = (id, label, attrs, { heading = `<label for="${id}">${label}</label>`, after = '' } = {}) => `<div class="fb-field">${heading}
+    <div class="fb-amount"><button type="button" data-adjust="${id}" data-direction="down" aria-label="Decrease ${label}">−</button>
+      <input id="${id}" type="number" ${attrs}><button type="button" data-adjust="${id}" data-direction="up" aria-label="Increase ${label}">+</button></div>${after}</div>`;
   // What the picked type gets, under the battle bonus field.
   function renderBonusHint() {
     const el = document.getElementById('fb-bonus-hint');
@@ -446,7 +477,7 @@ const FightingBuildTool = (() => {
   // through them never loses focus.
   function renderSetup() {
     const s = st();
-    const choice = unitChoiceOf(FightingSnapshot.withSettings(market, settings));
+    const type = FightingCore.unitTypeOf(FightingSnapshot.withSettings(market, settings));
     const own = market.profile.unitType;
     document.getElementById('fb-setup').innerHTML = `
       <details class="fb-setup-card fb-has-help" data-fb-card="battle">
@@ -465,20 +496,25 @@ const FightingBuildTool = (() => {
           • <b>State Army</b>: its country's orders count double, +5% patriotic and alliance bonus, no unit orders.<br>
           • <b>Private Mercenary</b>: HQ and unit orders count double, +5% under contract; no country bonuses (orders,
           alliance, patriotic, strategic resources). Its bonus is capped at 70%, 75% under contract.<br><br>
-          <b>Bounty</b> is what a bounty or contract pays per 1,000 damage. Government members fighting for their own
-          country get half, but at least the value of 1 production point per 1,000 damage. A contract pays for at most
+          <b>Bounty</b> is what a bounty or contract pays per million damage. Government members fighting for their own
+          country get half, but at least the value of 1,000 production points per million damage. A contract pays for at most
           30M damage.<br><br>
           MU help is your own estimate and adds health only above zero.`)}
         </summary>
         <div class="fb-setup-fields">
-          <label class="fb-unit-type">Unit type<select id="fb-unit-type">${UNIT_CHOICES.map(([value, label]) =>
-            `<option value="${value}" ${value === choice ? 'selected' : ''}>${label}${value === own ? ' (your unit)' : ''}</option>`).join('')}</select></label>
-          <label>Rank damage %<input id="fb-rank-damage" type="number" min="0" step="1"
-            placeholder="${fmt(market.profile.rankDamagePct, 1)}" value="${s.rankDamagePct ?? market.profile.rankDamagePct ?? ''}"></label>
-          <label>Battle-damage bonus %<input id="fb-battle-bonus" type="number" min="0" step="1" value="${+(s.battleBonus * 100).toFixed(1)}">
-            <span id="fb-bonus-hint" class="fb-field-hint"></span></label>
-          <label>Bounty / 1k damage<input id="fb-bounty" type="number" min="0" step="0.01" value="${s.bountyPer1000}"></label>
-          <label>MU help, health / day<input id="fb-mu-help" type="number" min="0" step="1" value="${s.muHelpHealthPerDay}"></label>
+          <div class="fb-unit-type" role="group" aria-label="Unit type">
+            ${UNIT_CHOICES.map(([value, label], i) => `<button type="button" data-unit-choice="${value}" aria-pressed="${value === type}"
+              title="${label}${value === own ? ' (your unit)' : ''}">${unitBadge(i)}<span>${label}</span></button>`).join('')}
+          </div>
+          <label class="fb-toggle fb-contract" ${type === 'privateMercenary' ? '' : 'hidden'}>
+            <input id="fb-contract" type="checkbox" ${s.underContract ? 'checked' : ''}> Under contract</label>
+          ${numberField('fb-rank-damage', 'Rank damage %', `min="0" step="1"
+            placeholder="${fmt(market.profile.rankDamagePct, 1)}" value="${s.rankDamagePct ?? market.profile.rankDamagePct ?? ''}"`)}
+          ${numberField('fb-battle-bonus', 'Battle-damage bonus %', `min="0" step="1" value="${+(s.battleBonus * 100).toFixed(1)}"`,
+            { after: '<span id="fb-bonus-hint" class="fb-field-hint"></span>' })}
+          ${numberField('fb-bounty', 'Bounty', `min="0" step="any" value="${inBountyUnit(s.bountyPer1000)}"`, { heading: `<span><label for="fb-bounty">Bounty</label> / <span class="fb-unit" role="group" aria-label="Bounty per">${
+            ['1k', '1M'].map(u => `<button type="button" data-fb-unit="${u}" aria-pressed="${u === bountyUnit()}">${u}</button>`).join('')}</span> dmg</span>` })}
+          ${numberField('fb-mu-help', 'MU help, health / day', `min="0" step="1" value="${s.muHelpHealthPerDay}"`)}
         </div>
       </details>
       <details class="fb-setup-card fb-has-help" data-fb-card="money">
@@ -488,20 +524,27 @@ const FightingBuildTool = (() => {
             Your money
           </span>
           <span id="fb-money-summary" class="fb-setup-summary"></span>
-          ${helpHtml('Your money', `These decide the picks. Saver: the most damage
-          while still saving the target each day. Self-funding: the most damage without losing money. Full spender: the most
-          damage within the loss allowance; moderate spender within half of it. Pills choose which builds are searched. With
+          ${helpHtml('Your money', `These decide the picks. Saver: the most money a day, for when
+          you want to earn. What fighting brings in (cases, scrap, prizes, bounty) counts, less gear wear, ammo, food and pills.
+          Self-funding: the most damage without losing money. Full spender: the most damage within the loss allowance; moderate
+          spender within half of it. Pills choose which builds are searched. With
           same gear, a pilled build keeps its gear through the debuff. Stale-priced builds rest on old prices and are left
-          out of the picks unless included.`)}
+          out of the picks unless included.<br><br>
+          <b>Manager pay</b> is what managing another player's company pays you for each Management point an hour. Leave it
+          blank for the average of today's manager offers. Your own managers are counted with your companies.`)}
         </summary>
         <div class="fb-setup-fields">
-          <label>Savings target / day<input id="fb-savings" type="number" step="10" value="${s.savingsTarget}"></label>
-          <label>Loss allowance / day<input id="fb-loss" type="number" min="0" step="10" value="${s.lossAllowance}"></label>
+          ${numberField('fb-loss', 'Loss allowance / day', `min="0" step="10" value="${s.lossAllowance}"`)}
+          <input type="range" id="fb-loss-slider" aria-label="Loss allowance per day" min="0" step="10">
+          <div id="fb-limits" class="fb-limits" aria-label="Lowest daily balance"></div>
           <fieldset class="fb-pill-options"><legend>Pills</legend>
             ${[['both', 'Both'], ['unpilled', 'Unpilled'], ['pilled', 'Pilled']].map(([value, label]) =>
               `<label><input type="radio" name="fb-pill-mode" id="fb-pill-${value}" value="${value}"
                 ${s.pillMode === value ? 'checked' : ''}><span>${label}</span></label>`).join('')}
           </fieldset>
+          <div id="fb-cycle" class="fb-cycle"></div>
+          <label>Manager pay / point / hour<input id="fb-manager-rate" type="number" min="0" step="0.0001" placeholder="${
+            market.production?.managerRate == null ? 'market' : fmt(market.production.managerRate, 4)}" value="${s.managerRate ?? ''}"></label>
         </div>
         <div class="fb-controls">
           <label class="fb-toggle"><input id="fb-same-gear" type="checkbox" ${s.sameGearBothPhases ? 'checked' : ''}> Same gear in both pill phases</label>
@@ -546,11 +589,32 @@ const FightingBuildTool = (() => {
     `<button type="button" class="fb-pin-chip fb-pin-go${on ? ' fb-pin-on' : ''}" data-fb-go="${go}"${
       focus ? ` data-fb-focus="${focus}"` : ''}${title ? ` title="${escapeHtml(title)}"` : ''}>${html}</button>`;
 
-  // Every active constraint under the cards, and the pinned line.
+  // Whether the builds keep the player's skills or spend the points anew: the
+  // two ends of the locks, one press away, with what a reset takes.
+  function renderPoints() {
+    const el = document.getElementById('fb-points'), { reset } = market.profile;
+    const locks = Object.entries(st().skillLocks).filter(([, l]) => l != null), now = FightingCompare.currentLocks(market);
+    const kept = locks.length === Object.keys(now).length && locks.every(([k, l]) => now[k] === l);
+    // A search saved before the reset was read has none.
+    const price = !reset ? '' : !reset.spent ? 'You have no spent points, so this takes no reset.'
+      : `${reset.free ? 'Your next reset is free.' : `A reset costs ${coins(reset.cost, 0)}.`} ${
+        Date.parse(reset.allowedAt) > Date.now() ? `You can do it from ${Figures.moment(reset.allowedAt)}.` : 'You can do it now.'}`;
+    const note = kept ? 'Only gear, food, ammo and pills change.' : !locks.length ? price
+      : `${locks.length} ${locks.length === 1 ? 'skill' : 'skills'} locked under Skill locks &amp; gear target. ${price}`;
+    el.innerHTML = `<div class="fb-switch" role="group" aria-label="Skills">${
+      [['keep', 'Keep my skills', kept], ['reset', 'After a reset', !locks.length]].map(([value, label, on]) =>
+        `<button type="button" data-fb-points="${value}" aria-pressed="${on}">${label}</button>`).join('')}</div>
+      <p class="fb-note">${note}</p>`;
+  }
+
+  // The pinned line with every active constraint. Under the cards only the
+  // income left out, since the locks and budget have their section there.
   let summaryLedger = false;   // whether the summary was drawn with the ledger shown
   function renderSetupSummary() {
     const s = st();
+    drawLimits();
     renderBonusHint();
+    renderPoints();
     const locks = Object.entries(s.skillLocks).filter(([, l]) => l != null).sort(([a], [b]) => skillRank(a) - skillRank(b))
       .map(([k, l]) => `${SKILL_LABEL[k] || k} ${l}${k === 'companies' ? ` (${companyCount(l)} companies)` : ''}`);
     const incomeOff = Object.entries(s.incomeToggles).filter(([, on]) => !on).map(([k]) => k.replace(/[A-Z]/g, c => ` ${c.toLowerCase()}`));
@@ -558,15 +622,16 @@ const FightingBuildTool = (() => {
     // The income toggles live in the build's ledger, which exists only while a
     // build is shown; until then the chip has nowhere to go.
     const ledgerShown = summaryLedger = !!document.querySelector('[data-fb-fold="ledger"]');
+    const income = !incomeOff.length ? '' : ledgerShown ? goChip(incomeHtml, 'ledger', { on: true }) : pinChip(incomeHtml);
     const active = [
       locks.length ? goChip(`${PADLOCK(true)}${locks.length} <span class="fb-pin-word">${locks.length === 1 ? 'skill' : 'skills'} locked</span>`,
         'locks', { on: true, title: locks.join(', ') })
         : goChip('<span>no locks</span>', 'locks'),
       s.equipmentBudget != null ? goChip(`<span>equipment ≤</span> ${coins(s.equipmentBudget, 0)} <span>(soft)</span>`, 'locks', { on: true })
         : goChip('<span>no equipment budget</span>', 'locks'),
-      !incomeOff.length ? '' : ledgerShown ? goChip(incomeHtml, 'ledger', { on: true }) : pinChip(incomeHtml),
+      income,
     ].join('');
-    document.getElementById('fb-active').innerHTML = active;
+    document.getElementById('fb-active').innerHTML = income;
     const [pills, pillsTitle] = {
       both: [`${PILL_ICON}<span>both</span>`, 'Comparing pilled and unpilled builds'],
       unpilled: [`<span>no</span> ${PILL_ICON}`, 'Unpilled builds only'],
@@ -580,23 +645,36 @@ const FightingBuildTool = (() => {
     const bonus = Figures.num(FightingCore.battleBonusOf(planned) * 100, 0, 1);
     document.getElementById('fb-battle-summary').innerHTML = `
       ${unit}${unitType === market.profile.unitType ? ' (yours)' : ''} · <b>+${bonus}% battle</b> · +${Figures.num(rank)}% rank<br>
-      ${coins(s.bountyPer1000, s.bountyPer1000 ? 3 : 0)} / 1k damage · ${Figures.num(s.muHelpHealthPerDay)} HP / day from MU`;
+      ${bountyText(s.bountyPer1000)} / ${bountyUnit()} damage · ${Figures.num(s.muHelpHealthPerDay)} HP / day from MU`;
     const unpilled = s.pillMode === 'unpilled';
     document.getElementById('fb-same-gear').disabled = unpilled;
+    const pill = Object.values(market.config.items).find(x => x.buffHours);
+    document.getElementById('fb-cycle').innerHTML = unpilled || !pill ? '' : [['Buff', pill.buffHours], ['Debuff', pill.debuffHours]]
+      .map(([name, hours]) => `<span style="flex:${hours}">${name} · ${Figures.num(hours)}h</span>`).join('');
     document.getElementById('fb-money-summary').innerHTML = `
-      <b class="fb-num fb-pos">Save ${coins(s.savingsTarget, 0)}</b> · <b class="fb-num fb-neg">Lose up to ${coins(s.lossAllowance, 0)}</b> per day<br>
+      <b class="fb-num fb-neg">Lose up to ${coins(s.lossAllowance, 0)}</b> per day<br>
       ${s.pillMode === 'both' ? 'Compare both pill modes' : unpilled ? 'Unpilled only' : 'Pilled only'}${!unpilled && s.sameGearBothPhases ? ' · Same gear' : ''}
-      · ${s.includeStale ? 'Stale prices included' : 'Fresh prices only'}`;
+      · ${s.includeStale ? 'Stale prices included' : 'Fresh prices only'}${
+        s.managerRate == null ? '' : ` · Manager pay ${coins(s.managerRate, 4)} a point`}`;
     const battle = [`<span>Battle</span>&nbsp;rank&nbsp;${fmt(s.rankDamagePct ?? market.profile.rankDamagePct, 1)}%`,
       `bonus&nbsp;${fmt(FightingCore.battleBonusOf(planned) * 100, 0)}%${unitType === 'paramilitary' ? ''
-        : `&nbsp;(${FightingCore.UNIT_TYPES[unitType].label.replace(' ', '&nbsp;')})`}`, `bounty&nbsp;${coins(s.bountyPer1000, 3)}/1k`, `MU&nbsp;${Figures.num(s.muHelpHealthPerDay)}`].join('&nbsp;· ');
+        : `&nbsp;(${FightingCore.UNIT_TYPES[unitType].label.replace(' ', '&nbsp;')})`}`, `bounty&nbsp;${bountyText(s.bountyPer1000)}/${bountyUnit()}`, `MU&nbsp;${Figures.num(s.muHelpHealthPerDay)}`].join('&nbsp;· ');
     document.getElementById('fb-pinned').innerHTML = `
       ${goChip(battle, 'battle')}
       <div class="fb-pin-strip">
-        ${goChip(`<span>Save ≥</span> ${coins(s.savingsTarget, 0)} <span>· lose ≤</span> ${coins(s.lossAllowance, 0)}`, 'money')}
+        ${goChip(`<span>Lose ≤</span> ${coins(s.lossAllowance, 0)}`, 'money')}
         ${goChip(pills, 'money', { focus: `fb-pill-${s.pillMode}`, title: pillsTitle })}
         <span class="fb-pin-rest">${active}</span>
       </div>`;
+  }
+
+  // The most each spending level may lose a day, from the loss allowance.
+  function drawLimits() {
+    const loss = Math.max(0, +document.getElementById('fb-loss').value);
+    document.getElementById('fb-limits').innerHTML = [['Self-funding', 0], ['Moderate', loss / 2], ['Full', loss]].map(([label, n]) =>
+      `<div>${label}<b>${signed(-n || 0, 0)}</b><i style="width:${loss ? 100 * n / loss : 0}%"></i></div>`).join('');
+    const slider = document.getElementById('fb-loss-slider');
+    if (slider) { slider.max = Math.max(500, loss); slider.value = loss; }
   }
 
   // --- Search driver ---
@@ -802,7 +880,7 @@ const FightingBuildTool = (() => {
     if (r.preview && r.preview === preview && r.result && !r.result.infeasible.length) {
       preview.worker?.terminate();
       preview.worker = null;
-      preview.update({ damage: manualCandidate().result.figures.dailyDamage, running: false, picks: r.result.picks });
+      preview.update({ snapshot: r.snapshot, damage: manualCandidate().result.figures.dailyDamage, running: false, picks: r.result.picks });
     }
   }
 
@@ -853,6 +931,8 @@ const FightingBuildTool = (() => {
 
   function endRun() {
     token++;
+    cancelAnimationFrame(selectFrame);
+    clearTimeout(selectRest);
     clearTimeout(progressTimer); progressTimer = 0;
     clearTimeout(run?.overrun);
     clearTimeout(run?.silence);
@@ -870,6 +950,7 @@ const FightingBuildTool = (() => {
       running: false, stop: false, initializing: true };
     r.searches = [];
     const started = token;
+    renderRange(null);
     renderSetupSummary();
     renderManualSummary();
     renderCompare();
@@ -914,12 +995,12 @@ const FightingBuildTool = (() => {
     const known = Number.isFinite(age);
     el.dataset.age = known ? ['fresh', 'old', 'stale'][AGE_BANDS.filter(b => age >= b).length] : 'stale';
     const freshness = { fresh: 'Fresh', old: 'Aging', stale: 'Stale' }[el.dataset.age];
-    el.querySelector('span').textContent = known
+    el.querySelector('.fb-age-note').textContent = known
       ? `${freshness} · ${shortDuration(age)} old` : 'Age unknown';
     el.title = known
       ? `Loaded ${age < 60_000 ? 'under a minute' : formatDuration(age)} ago. Click to refresh profile, companies, employees and market data, and restart the search.`
       : 'Loaded at an unknown time. Click to refresh profile, companies, employees and market data, and restart the search.';
-    el.setAttribute('aria-label', `Refresh data. ${known ? freshness + '. ' : ''}${el.title}`);
+    el.setAttribute('aria-label', `Refresh prices & player. ${known ? freshness + '. ' : ''}${el.title}`);
     // Tick as the age crosses each minute, so the label never lags.
     dataAgeTimer = setTimeout(renderDataAge, known ? 60_000 - age % 60_000 + 50 : 60_000);
   }
@@ -1043,7 +1124,7 @@ const FightingBuildTool = (() => {
     el.innerHTML = `
       <div class="fb-search-bar fb-has-help">${helpHtml('The search', `Each search starts from its own seed on up to four spare cores and
         keeps the best builds found, in about 2 seconds. Search longer runs about 30 seconds more; Stop keeps every completed
-        round. Refresh data reloads your profile, companies, employees and prices and starts
+        round. Refresh prices &amp; player reloads your profile, companies, employees and prices and starts
         a new search. Data turns amber after 15 minutes and red after an hour.`)}
         <div class="fb-search-heading">
           ${run.running || run.initializing ? '<span class="fb-spinner" aria-hidden="true"></span>'
@@ -1054,7 +1135,7 @@ const FightingBuildTool = (() => {
         <div class="fb-search-actions">
           <button type="button" id="fb-age" class="fb-age">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1.6 6"/></svg>
-            Refresh data<span></span>
+            <b>Refresh prices<i> &amp; player</i></b><span class="fb-age-note"></span>
           </button>
           ${run.running ? '<button id="fb-stop">Stop</button>'
             : run.replay ? '' : `<button id="fb-longer" ${run.initializing ? 'disabled' : ''}>Search longer · ~30 s</button>`}
@@ -1093,7 +1174,7 @@ const FightingBuildTool = (() => {
       pinChip(`${seeds.length} <span>${seeds.length === 1 ? 'seed' : 'seeds'}</span>`, `seed${seeds.length === 1 ? '' : 's'} ${seeds.join(', ')}`),
       pinChip(`<span>keeps</span> ${fmtNum(m.archiveLimit)}`),
     ].join('') : '';
-    el.innerHTML = `
+    el.innerHTML = `<summary>Search data &amp; replay</summary>
       ${s ? `<p class="fb-details-label">Searched</p><div class="fb-details-chips">${chips}</div>` : ''}
       <div class="fb-details-tags">
         <span class="fb-tag">${escapeHtml(m.modelVersion)}</span><span class="fb-tag">${escapeHtml(m.searchVersion)}</span>
@@ -1248,51 +1329,285 @@ const FightingBuildTool = (() => {
     if (savedRun !== run) { savedRun = run; renderSaved(); }
     renderManualSummary();
     if (r.infeasible.length) {
-      document.getElementById('fb-roles').innerHTML = `<div class="status error">${r.infeasible.map(escapeHtml).join('<br>')}
+      renderRange(null);
+      document.getElementById('fb-build').innerHTML = `<div class="status error">${r.infeasible.map(escapeHtml).join('<br>')}
         <br>No results: change or clear the locks to search.</div>`;
-      ['fb-charts', 'fb-build'].forEach(id => { document.getElementById(id).innerHTML = ''; });
+      document.getElementById('fb-charts').innerHTML = '';
       browseEl.innerHTML = '';
       return renderCompare();
     }
+    run.range = FightingSearch.damageFrontier(r.frontier, run.snapshot.settings);
     if (!findBuild(selectedId)) {
-      selectedId = (r.picks.find(p => p.role === 'selfFunding')?.candidate || r.picks.find(p => p.candidate)?.candidate
-        || r.frontier[0])?.id ?? null;
+      selectedId = (run.range.findLast(c => balanceOf(c) >= 0) || run.range[0] || r.frontier[0])?.id ?? null;
     }
-    renderRoles();
     renderCharts();
     renderBrowse();
     renderBuild();
     renderCompare();
   }
 
-  // --- Role cards ---
+  // --- Build summary and spending levels ---
   const RULE = {
-    saver: (s) => `Highest damage with a balance of at least ${signed(s.savingsTarget, 0)} a day`,
+    saver: () => 'Highest balance, cases and other loot included',
     selfFunding: () => 'Highest damage without a daily loss',
     moderate: (s) => `Highest damage within half the loss allowance (${coins(s.lossAllowance / 2, 0)} a day)`,
     full: (s) => `Highest damage within the loss allowance (${coins(s.lossAllowance, 0)} a day)`,
   };
   // Green when it earns or breaks even, red when it loses.
-  const money = (v) => `<span class="fb-num ${v == null ? '' : v >= 0 ? 'fb-pos' : 'fb-neg'}">${signed(v)}</span>`;
-  function renderRoles({ live = false } = {}) {
-    const el = document.getElementById('fb-roles');
-    // A drag moves only the highlight.
-    if (live && el.querySelector('.fb-role')) {
-      for (const card of el.querySelectorAll('.fb-role')) card.classList.toggle('fb-selected', !!selectedId && card.dataset.fbSelect === selectedId);
-      return;
-    }
-    const s = run.snapshot.settings;
-    el.innerHTML = run.result.picks.map(p => {
-      const c = p.candidate, f = c?.result.figures;
-      return `<div class="fb-role ${c && c.id === selectedId ? 'fb-selected' : ''}" ${c ? `data-fb-select="${c.id}" tabindex="0" role="button"` : ''}>
-        <div class="fb-tile-label">${p.label}</div>
-        <div class="fb-role-rule">${RULE[p.role](s)}</div>
-        ${c ? `<div class="fb-tile-value">${dmg(f.dailyDamage)} <small>damage/day</small></div>
-          <div class="fb-tile-sub">${p.role === 'selfFunding' ? `surplus ${money(p.surplus)}` : `balance ${money(f.dailyBalance)}`}
-            · gear <span class="fb-num ${c.overBudget ? 'fb-neg' : ''}">${coins(f.equipmentPurchasePrice, 0)}</span> ${flags(c)}</div>`
-          : `<div class="fb-tile-sub">${escapeHtml(p.explanation)}</div>`}
+  const money = (v, digits) => `<span class="fb-num ${v == null ? '' : v >= 0 ? 'fb-pos' : 'fb-neg'}">${signed(v, digits)}</span>`;
+  // Both views use the same evaluated build. Only the displayed phase changes,
+  // so the figures above it always describe the whole day.
+  const shortDamage = n => n >= 1e6 ? dmgM(n) : n >= 1000 ? fmt(n / 1000, 1) + 'k' : dmg(n);
+  const compactLabel = key => ({ criticalDamages: 'Crit dmg', lootChance: 'Loot' }[key]
+    || STAT_SHORT[key] || SKILL_LABEL[key] || key);
+  function matchesWorn(snapshot, item) {
+    const worn = snapshot.profile.equipped?.equipment?.[item.slot];
+    return worn?.code === item.code && FightingCore.sameStats(worn.stats, item.stats);
+  }
+
+  function compactBuild(snapshot, result, baseline, phaseIndex = 0) {
+    const f = result.figures, phase = result.phases[phaseIndex] || result.phases[0];
+    const gain = baseline > 0 ? Math.round((f.dailyDamage / baseline - 1) * 100) : null;
+    const gear = FightingCore.SLOTS.map(slot => {
+      const e = phase.equipment.find(item => item.slot === slot);
+      if (!e) return `<div class="fb-piece"><small>${SLOT_LABEL[slot]}</small>Empty</div>`;
+      const matches = matchesWorn(snapshot, e);
+      return `<div class="fb-piece fb-rar-${rarityOf(e) || 'common'}" title="${escapeHtml(gearLabel(e))}">
+        <span><img src="${escapeHtml(gearImage(e))}" alt="">${escapeHtml(gearName(e))}</span>
+        ${Object.entries(e.stats).map(([k, v]) => `<b>+${Figures.num(v)} ${escapeHtml(compactLabel(k))}</b>`).join('')}
+        ${matches ? '<small class="fb-pos">✓ Worn</small>' : `<small>${e.price == null ? 'Unpriced' : '≈ ' + coins(e.price)}</small>`}
       </div>`;
     }).join('');
+    const supplies = [
+      ['Ammo', phase.ammo], ['Food', phase.food],
+      ['Pill', result.schedule?.pill, () => `Every ${Figures.num(result.schedule.periodHours)} h`],
+    ].map(([label, code, text = () => escapeHtml(itemName(code))]) =>
+      `<div>${code ? `<img src="images/${escapeHtml(code)}.png" alt="">` : ''}
+        <span><small>${label}</small>${code ? text() : 'None'}</span></div>`).join('');
+    const levels = baseline == null ? '' : SKILL_GROUPS.map(([group, keys]) => `
+      <div class="fb-level-title">${group}</div><div class="fb-levels fb-levels-${group.toLowerCase()}">
+      ${keys.filter(k => result.effectiveSkills[k]).map(k => `<span class="fb-sk-${SKILL_COLOUR[k]}" title="${SKILL_LABEL[k]}">
+        ${skillIcon(k)}${compactLabel(k)}<b>${result.effectiveSkills[k].level}</b></span>`).join('')}</div>`).join('');
+    const phases = result.pilled ? `<div class="fb-switch" role="group" aria-label="Pill phase">
+      ${result.phases.map((p, i) => `<button type="button" data-fb-phase="${i}" aria-pressed="${phase === p}"
+        title="${Figures.num(p.hours)} hours">${cap(p.phase)}${baseline == null ? ` · ${Figures.num(p.hours)}h` : ''}</button>`).join('')}</div>` : 'Unpilled';
+    return `<div class="fb-compact">
+      ${baseline == null ? '' : `<div class="fb-metrics">
+        <div title="${dmg(f.dailyDamage)} damage per day"><small>Damage / day</small><strong>${shortDamage(f.dailyDamage)}</strong>
+          ${gain == null ? '' : `<span class="${gain < 0 ? 'fb-neg' : 'fb-pos'}">${gain > 0 ? '+' : ''}${gain}%</span>`}</div>
+        <div><small>Net / day</small>${money(f.dailyBalance)}</div>
+        <div><small>${result.pilled ? 'Both kits' : 'Gear cost'}</small>${coins(f.equipmentPurchasePrice)}</div>
+      </div>`}
+      <div class="fb-phase-line"><span>${baseline == null
+        ? `<b>Loadout</b> <small>${costText(f.costPer1000Damage)} / 1M damage</small>`
+        : 'Your build · ' + shortDamage(baseline)}</span>${phases}</div>
+      <div class="fb-pieces">${gear}</div><div class="fb-supplies">${supplies}</div>${levels}
+    </div>`;
+  }
+
+  // Each bar is the highest damage meeting a net/day target. Keep the
+  // slider itself mounted while the selected build and chart change.
+  const ranges = [
+    { label: 'Self-funding only', targets: [Infinity, 850, 700, 500, 350, 250, 150, 75, 0] },
+    { label: 'Near break-even', targets: [500, 250, 100, 50, 0, -50, -100, -250, -500] },
+    { label: 'Full range', targets: [Infinity, 500, 100, 0, -250, -1000, -2500, -5000, -Infinity] },
+  ];
+  let selectedPhase = 0, rangeMode = 2, rangeSteps = [];
+  const balanceOf = c => c.result.figures.dailyBalance;
+  const damageOf = c => c.result.figures.dailyDamage;
+  const attacksOf = c => dmg(c.result.phases.reduce((t, p) => t + p.attacksPerDay, 0));
+  const barLabel = n => (n > 0 ? '+' : n < 0 ? '−' : '') +
+    (Math.abs(n) >= 1000 ? fmt(Math.abs(n) / 1000, 1) + 'k'
+      : n && Math.abs(n) < 0.5 ? '<1' : dmg(Math.abs(n)));
+
+  function rangeShell() {
+    return `<section class="fb-overview" id="fb-overview">
+      <div class="fb-switch" id="fb-scopes" role="group" aria-label="Daily balance range">
+        ${ranges.map(({ label }, i) => `<button type="button" data-fb-scope="${i}">${label}</button>`).join('')}
+      </div>
+      <div class="fb-headlines" id="fb-headlines" aria-live="polite"></div>
+      <div id="fb-navigation">
+        <div class="fb-axis fb-range-key"><span>Daily surplus</span><b>Damage / day ↑</b><span>Daily loss</span></div>
+        <div id="fb-bars" role="group" aria-label="Builds by daily balance"></div>
+        <div class="fb-axis"><span>← Keep more ₿</span><span>Net ₿ / day</span><span>More damage →</span></div>
+        <div class="fb-range-controls">
+          <button type="button" id="fb-less" aria-label="Previous build">−</button>
+          <input type="range" min="0" id="fb-range" aria-label="Build by damage">
+          <button type="button" id="fb-more" aria-label="Next build">+</button>
+        </div>
+        <div class="fb-axis"><label><input id="fb-fine" type="checkbox"> Fine steps <span id="fb-fine-count"></span></label>
+          <button type="button" id="fb-reset">Best self-funding ↺</button></div>
+        <button type="button" id="fb-advance"></button>
+      </div>
+      <p class="fb-note" id="fb-range-note" hidden></p>
+      <details class="fb-range-help"><summary>How the builds are chosen</summary>
+        <p>Moving right increases daily damage and lowers net income. Each bar shows the highest damage found for a daily balance target.
+        After a reset spends your points anew; Keep my skills leaves them where they are. Attacks a day are with all your health and hunger used.
+        Enable Fine steps to see the builds between bars. Near break-even focuses on balances around ±₿500 a day.</p>
+        <p>Net includes income and sales minus fighting costs. Gear upfront covers both phases when applicable.
+        The slider excludes incomplete builds and follows your stale price setting. Cheaper gear alternatives can still appear in the chart.</p>
+      </details>
+      <div class="fb-controls fb-build-actions" id="fb-actions"></div>
+    </section>`;
+  }
+
+  function rangeBars(rows, mode) {
+    return [...new Set(ranges[mode].targets.map(t => rows.findLast(c => balanceOf(c) >= t) || rows[0]))];
+  }
+
+  function changeRange(mode) {
+    const rows = run.range;
+    const bars = rangeBars(rows, mode);
+    rangeMode = mode;
+    const current = rows.find(c => c.id === selectedId);
+    if (current && damageOf(current) >= damageOf(bars[0]) && damageOf(current) <= damageOf(bars.at(-1))) {
+      renderRange(current);
+    } else {
+      select((rows.findLast(c => balanceOf(c) >= 0) || bars[0]).id);
+    }
+  }
+
+  function renderRange(c) {
+    const el = id => document.getElementById('fb-' + id);
+    el('selected').hidden = !c;
+    if (!c) return;
+    const f = c.result.figures, rows = run.range || [], mine = manualCandidate();
+    el('headlines').innerHTML = `<div title="${dmg(f.dailyDamage)} damage per day"><small>Damage / day</small><b>${shortDamage(f.dailyDamage)}</b></div>
+      <div title="${signed(f.dailyBalance)}"><small>Net / day</small>${money(f.dailyBalance, Math.abs(f.dailyBalance) >= 1000 ? 0 : undefined)}</div>
+      <div title="With all your health and hunger used"><small>Attacks / day</small><b>${attacksOf(c)}</b>${
+        mine && mine !== c ? `<small>your build: ${attacksOf(mine)}</small>` : ''}</div>
+      <div title="${coins(f.equipmentPurchasePrice)}"><small>Gear upfront</small><b>${coins(f.equipmentPurchasePrice, 0)}</b></div>`;
+    renderLoadout(c);
+    el('levels').innerHTML = levelsHtml(c.snapshot || run.snapshot, c.result);
+    el('cash').innerHTML = cashHtml(c.result);
+    el('actions').innerHTML = `${flags(c, false)}
+      <button id="fb-save" class="secondary">Save build</button>
+      ${c.manual ? '' : '<button id="fb-edit" class="secondary">Copy to your build</button>'}
+      <button id="fb-share-selected" class="secondary">Share build</button>`;
+    el('navigation').hidden = el('scopes').hidden = !rows.length;
+    const outside = !rows.includes(c);
+    el('range-note').hidden = !outside;
+    if (outside) el('range-note').textContent = rows.length
+      ? 'This selection is outside the slider. Choose a bar to return to the search results.'
+      : 'No complete builds with eligible prices to compare.';
+    if (!rows.length) return;
+
+    const best = rows.findLast(x => balanceOf(x) >= 0);
+    let bars = rangeBars(rows, rangeMode);
+    if (!outside && (damageOf(c) < damageOf(bars[0]) || damageOf(c) > damageOf(bars.at(-1)))) {
+      rangeMode = 2;
+      bars = rangeBars(rows, rangeMode);
+    }
+    for (const button of el('scopes').children) {
+      button.disabled = !best && button.dataset.fbScope === '0';
+      button.setAttribute('aria-pressed', +button.dataset.fbScope === rangeMode);
+    }
+    const all = rows.slice(rows.indexOf(bars[0]), rows.indexOf(bars.at(-1)) + 1);
+    el('fine-count').textContent = '(' + all.length + ')';
+    rangeSteps = el('fine').checked ? all : all.filter(x => bars.includes(x) || x === c);
+    const i = rangeSteps.indexOf(c), next = i >= 0 && rangeSteps[i + 1];
+    renderBars(el('bars'), bars, c, outside);
+    renderRangeStep(el, i, next, f, best);
+  }
+
+  function renderBars(chart, bars, c, outside) {
+    const max = Math.max(1, damageOf(bars.at(-1)));
+    const focus = document.activeElement?.dataset.fbBar;
+    chart.innerHTML = bars.map((x, index) => {
+      const net = balanceOf(x), title = `${dmg(damageOf(x))} damage · ${signed(net)}/day`;
+      return `<button type="button" data-fb-select="${x.id}" data-fb-bar="${index}" title="${title}" aria-label="${title}"
+        class="${net < 0 ? 'fb-loss' : ''}" aria-pressed="${x === c}"><i style="height:${100 * damageOf(x) / max}%"></i><span>${escapeHtml(barLabel(net))}</span></button>`;
+    }).join('');
+    if (focus != null) chart.children[focus]?.focus({ preventScroll: true });
+    chart.classList.toggle('fb-between', !outside && !bars.includes(c));
+    if (!outside && !bars.includes(c)) {
+      const hi = bars.findIndex(x => damageOf(x) > damageOf(c)), lo = hi - 1;
+      const fraction = (damageOf(c) - damageOf(bars[lo])) / (damageOf(bars[hi]) - damageOf(bars[lo]));
+      chart.style.setProperty('--marker', 100 * (lo + fraction + 0.5) / bars.length + '%');
+    }
+  }
+
+  function renderRangeStep(el, i, next, f, best) {
+    const outside = i < 0;
+    const slider = el('range');
+    slider.max = rangeSteps.length - 1;
+    slider.value = Math.max(0, i);
+    slider.disabled = outside || rangeSteps.length < 2;
+    slider.setAttribute('aria-valuetext', outside ? 'Outside range' : `${dmg(f.dailyDamage)} damage, ${signed(f.dailyBalance)} per day`);
+    el('less').disabled = i <= 0;
+    el('more').disabled = !next;
+    el('reset').disabled = !best;
+    el('reset').dataset.fbSelect = best?.id || '';
+    const advance = el('advance');
+    advance.disabled = !next;
+    advance.hidden = outside;
+    advance.innerHTML = next ? `<strong>Next step →</strong>
+      <span><small>Damage / day</small><b class="fb-num fb-pos">+${dmg(damageOf(next) - f.dailyDamage)}</b></span>
+      <span><small>Net / day</small>${money(balanceOf(next) - f.dailyBalance)}</span>
+      <span><small>Gear upfront</small><b>${signed(next.result.figures.equipmentPurchasePrice - f.equipmentPurchasePrice)}</b></span>`
+      : `<b>Highest damage in this range</b><small>${rangeMode === 2 ? 'No higher damage found.' : 'Try Full range.'}</small>`;
+  }
+
+  // The kit of the phase looked at and, under the skills, what it does.
+  function renderLoadout(c) {
+    const { phases } = c.result, phase = phases[selectedPhase] || phases[0], name = phases.length > 1 ? `${cap(phase.phase)} ` : '';
+    document.getElementById('fb-loadout').innerHTML = compactBuild(c.snapshot || run.snapshot, c.result, null, selectedPhase);
+    document.getElementById('fb-phase-sum').innerHTML = [[`${name}damage / day`, shortDamage(phase.dailyDamage)], [`${name}attacks / day`, dmg(phase.attacksPerDay)], ['Damage / attack', dmg(phase.damagePerAttack)]]
+      .map(([label, value]) => `<span><small>${label}</small><b>${value}</b></span>`).join('');
+  }
+
+  // Every skill's level as a bar, with what changes from the player's own:
+  // levels gained count up, levels given up are left as outlines.
+  function levelsHtml(snapshot, result) {
+    const row = name => {
+      const s = result.effectiveSkills[name];
+      if (!s) return '';
+      const own = snapshot.profile.currentSkills?.[name] ?? s.ordinary, change = s.ordinary - own;
+      const max = (snapshot.config.skills[name]?.values.length || 11) - 1;
+      const bar = Array.from({ length: Math.max(max, s.level) }, (_, i) =>
+        `<i class="fb-seg ${i < s.level ? 'on' : i < s.level - change ? 'gone' : ''}"></i>`).join('');
+      return `<div class="fb-level fb-sk-${SKILL_COLOUR[name]}" title="${SKILL_LABEL[name]} · level ${s.level}${change ? `, yours ${s.level - change}` : ''}">
+        ${skillIcon(name)}<span>${compactLabel(name)}</span><div class="fb-segs">${bar}</div><b>${s.level}</b>${
+        !change ? '' : `<small class="${change > 0 ? 'fb-pos' : 'fb-neg'}">${change > 0 ? '+' : '−'}${Math.abs(change)}</small>`}</div>`;
+    };
+    const moved = SKILL_ORDER.some(k => result.effectiveSkills[k] && result.effectiveSkills[k].ordinary !== (snapshot.profile.currentSkills?.[k] ?? result.effectiveSkills[k].ordinary));
+    return `<div class="fb-panel-head"><b>Skills</b> <small>${result.skillPoints.spent} SP</small>
+        <button type="button" class="fb-more" data-fb-go="skills">Values and mastery ↓</button></div>
+      ${SKILL_GROUPS.map(([group, names]) => `<div class="fb-level-title">${group}</div><div class="fb-level-grid${moved ? ' fb-level-moved' : ''}">${names.map(row).join('')}</div>`).join('')}`;
+  }
+
+  // What comes in and what fighting costs a day, as two bars on one scale.
+  const INCOME_SHORT = { production: 'Engines', employees: 'Employees', manager: 'Manager', bounty: 'Bounty',
+    league: 'League', unitLeague: 'Unit league', cases: 'Cases', scrap: 'Scrap' };
+  function cashHtml(result) {
+    const order = (a, b) => b[1] - a[1];
+    const income = result.ledger.filter(r => r.enabled && !r.unread && r.amount > 0).map(r => [r.id, r.amount, INCOME_SHORT[r.id] || r.label, r.label]).sort(order);
+    const costs = Object.entries(result.fightingCost).filter(([, v]) => v > 0).map(([id, v]) => [id, v, cap(id)]).sort(order);
+    const sum = parts => parts.reduce((t, [, v]) => t + v, 0), most = Math.max(1, sum(income), sum(costs));
+    const total = { in: FightingCompare.FIGURES.find(x => x.key === 'dailyIncome').of(result), out: result.figures.dailyFightingCost };
+    const flow = (label, parts, kind) => `<div class="fb-flow"><span>${label}</span><b>${coins(total[kind], total[kind] >= 1000 ? 0 : 2)}</b>
+        <div class="fb-flow-bar" aria-hidden="true"><div style="width:${100 * sum(parts) / most}%">${
+          parts.map(([id, v]) => `<i class="fb-part-${id}" style="flex:${v}"></i>`).join('')}</div></div>
+        <p>${parts.map(([id, v, name, title = name]) => `<span title="${title}"><i class="fb-part-${id}"></i>${name} <b>${v < 10 ? Figures.num(v, 1, 1) : dmg(v)}</b></span>`).join('')}</p></div>`;
+    return `<div class="fb-panel-head"><b>Money</b> <small>a day</small>
+        <button type="button" class="fb-more" data-fb-go="ledger">Income &amp; costs ↓</button></div>
+      ${flow('Income', income, 'in')}${flow('Fighting', costs, 'out')}`;
+  }
+
+  function buildComparison() {
+    const rows = [{ label: 'Your build', candidate: manualCandidate() }, ...run.result.picks];
+    const max = Math.max(1, ...rows.map(p => p.candidate?.result.figures.dailyDamage || 0));
+    const body = rows.map(({ label, candidate, explanation, role }) => {
+      const name = label.replace(' spender', '');
+      if (!candidate) return `<p class="fb-note">${name} · ${escapeHtml(explanation || 'Unavailable')}</p>`;
+      const f = candidate.result.figures;
+      return `<button type="button" class="fb-spend-row" data-fb-select="${candidate.id}"
+        title="${role ? RULE[role](run.snapshot.settings) : 'Your build'}" aria-pressed="${candidate.id === selectedId}">
+        <span>${name}</span><b>${shortDamage(f.dailyDamage)}<i style="width:${100 * f.dailyDamage / max}%"></i></b>
+        ${money(f.dailyBalance)}<span>${coins(f.equipmentPurchasePrice, 0)}</span></button>`;
+    }).join('');
+    return fold('picks', 'Compare builds', {}, `<div class="fb-spend-row"><span>Build</span><span>Dmg/day</span>
+      <span>Net/day</span><span>Gear</span></div>${body}`, { open: true });
   }
 
   // --- Charts ---
@@ -1564,8 +1879,8 @@ const FightingBuildTool = (() => {
           The dashed lines trace the selected build to its damage and net daily cost.</li>
         <li>10, 20 and 40 stop at a loss of twice your loss allowance; All spreads over every build the search found.</li>
       </ul></div></details>`;
-    el.innerHTML = fold('chart', 'Chart', { head: `${points.length} builds`, detail: 'damage against net daily cost' },
-      `${controls}${chart.html}<div id="fb-browse-slot"></div>${after}`, { open: true });
+    el.innerHTML = fold('chart', 'Damage and cost chart', { head: `${points.length} builds`, detail: 'damage against net daily cost' },
+      `${controls}${chart.html}<div id="fb-browse-slot"></div>${after}`);
     keep(el.querySelector('.fb-chart'));
     // The slider and its cards keep their state across redraws: the same
     // node moves into the new section.
@@ -1620,12 +1935,13 @@ const FightingBuildTool = (() => {
     if (w && w !== observedWidth) { observedWidth = w; redrawChart(); }
   });
   window.addEventListener('resize', () => { if (chartFull) redrawChart(); });
-  // Opening the section redraws a chart drawn while it was closed, at an
-  // estimated width. Only then: Firefox also fires toggle for a section
-  // inserted open, which every redraw does.
+  // Opening the section, or the one it is in, redraws a chart drawn while it
+  // was closed, at an estimated width. Only then: Firefox also fires toggle
+  // for a section inserted open, which every redraw does.
   $out.addEventListener('toggle', e => {
-    if (e.target.dataset?.fbFold !== 'chart' || !e.target.open) return;
-    const svg = e.target.querySelector('.fb-chart svg');
+    const chart = $out.querySelector('[data-fb-fold="chart"]');
+    if (!['chart', 'compare'].includes(e.target.dataset?.fbFold) || !e.target.open || !chart?.open) return;
+    const svg = chart.querySelector('.fb-chart svg');
     if (svg && Math.abs(svg.parentElement.clientWidth - 20 - +svg.getAttribute('width')) > 2) redrawChart();
   }, true);
 
@@ -1653,7 +1969,7 @@ const FightingBuildTool = (() => {
       : c.manual ? '<strong>Your build</strong><br>' : ''}<strong>${dmg(f.dailyDamage)}</strong> damage/day${c.result.pilled ? ` · ${PILL_ICON}pilled` : ''}<br>
       ${net(f.dailyBalance)}<br>
       gear to buy up front ${coins(f.equipmentPurchasePrice, 0)}${c.overBudget ? ' (over budget)' : ''}<br>
-      fighting cost ${coins(f.dailyFightingCost)} · ${coins(f.costPer1000Damage, 3)}/1,000 damage`;
+      fighting cost ${coins(f.dailyFightingCost)} · ${costText(f.costPer1000Damage)}/1M damage`;
   }
 
   // --- Saved builds on the chart ---
@@ -1868,6 +2184,7 @@ const FightingBuildTool = (() => {
   // --- Selected build ---
   function renderBuild() {
     const c = findBuild(selectedId);
+    renderRange(c);
     const el = document.getElementById('fb-build');
     el.innerHTML = c ? buildHtml(c.snapshot || run.snapshot, c) : '';
     renderDebuff();
@@ -1880,11 +2197,19 @@ const FightingBuildTool = (() => {
 
   // Whole items to buy to fight the selected build for shopDays. Updated in
   // place as the period changes, so typing in its field keeps focus.
-  const shopList = (result) => FightingCore.shoppingList(result, shopDays, { ownGear: shopOwnGear });
+  function shopList(result) {
+    if (!unwornOnly) return FightingCore.shoppingList(result, shopDays, { ownGear: shopOwnGear });
+    // Usage already counts identical rolls shared across both phases once.
+    const rows = result.usage.filter(u => u.role === 'equipment' && !matchesWorn(run.snapshot, u))
+      .map(u => ({ ...u, quantity: 1, cost: u.unitCost }));
+    return { rows, total: groupCost(rows) };
+  }
   const SHOP_PRESETS = [1, 3, 7, 14, 30];
   const shopPeriod = () => `${fmt(shopDays, 1)} day${shopDays === 1 ? '' : 's'}`;
-  const shopOverview = (result, list) => ({ head: `${coins(list.total)} ${unit(`/ ${shopPeriod()}`)}`,
-    detail: `${result.equipment.length} gear, ${coins(result.figures.equipmentPurchasePrice, 0)} up front` });
+  const shopOverview = (result, list) => unwornOnly
+    ? { head: `${list.rows.length} unworn · ${coins(list.total)}` }
+    : { head: `${coins(list.total)} ${unit(`/ ${shopPeriod()}`)}`,
+    detail: `${result.equipment.length} gear, ${coins(result.figures.equipmentPurchasePrice, 0)} up front` };
   // A gear target's price entry, for its source and dates.
   const gearPriceOf = (result, e) => result.prices.find(p => p.code === e.code && p.slot === e.slot && FightingCore.sameStats(p.stats, e.stats)) || {};
   // How far to trust a gear row's price: none to go on, the player's own
@@ -1900,7 +2225,7 @@ const FightingBuildTool = (() => {
     if (u.role !== 'equipment') return '';
     const p = gearPriceOf(result, u);
     if (p.value == null) return `<span class="fb-tag fb-shop-src fb-tag-warn" title="No recent sales of this roll and no price entered, so the build can't be valued.">no price</span>`;
-    if (p.source === 'manual') return `<span class="fb-tag fb-shop-src fb-tag-own" title="No recent sales of this roll: priced at what you entered in Your build.">your price</span>`;
+    if (p.source === 'manual') return `<span class="fb-tag fb-shop-src fb-tag-own" title="No recent sales of this roll: priced at what you entered in Edit your build.">your price</span>`;
     const samples = result.equipment.find(e => e.slot === u.slot && e.code === u.code && FightingCore.sameStats(e.stats, u.stats))?.samples ?? 0;
     const detail = `Estimate from recent full-condition sales, not a live listing. Before buyer tax, ${p.source}; fetched ${when(p.fetchedAt)}, last trade ${when(p.tradeDate)}${p.stale ? ' (stale)' : ''}.`;
     const chip = `${p.source === 'nearest' ? 'Similar roll · ' : ''}${fmtNum(samples)} sale${samples === 1 ? '' : 's'}${p.tradeDate ? ` · ${shortDuration(Date.now() - Date.parse(p.tradeDate))} ago` : ''}`;
@@ -1936,8 +2261,37 @@ const FightingBuildTool = (() => {
         <button type="button" class="fb-shop-open" aria-expanded="false" aria-label="Daily use, unit price and price source"></button></div>
       <div class="fb-shop-more"><span>Used a day <b>${perDay}</b></span><span>Unit price <b>${coins(u.unitCost)}</b></span>${src}</div></div>`;
   }
+  // What the player ticked off as bought, by item, roll and quantity: a tick
+  // holds for every build and period that needs the same purchase. Kept for
+  // the tab, so buying in the game and coming back loses nothing.
+  const BOUGHT_KEY = 'fb-bought';
+  let bought = new Set();
+  const buyKey = (u) => JSON.stringify([u.role, u.slot, u.code, u.stats, u.quantity]);
+  function readBought() {
+    try {
+      const { user, keys } = JSON.parse(sessionStorage.getItem(BOUGHT_KEY)) || {};
+      return new Set(user === market.profile.userId ? keys : []);
+    } catch { return new Set(); }
+  }
+  function tickBought(key) {
+    if (key == null) bought.clear();
+    else if (!bought.delete(key)) bought.add(key);
+    try { sessionStorage.setItem(BOUGHT_KEY, JSON.stringify({ user: market.profile.userId, keys: [...bought] })); } catch {}
+    renderShop();
+  }
+  // An item to buy, as the loadout draws its gear. Pressing it marks it bought.
+  function buyCard(result, u) {
+    const gear = u.role === 'equipment', on = bought.has(buyKey(u)), flag = shopPriceFlag(result, u);
+    const price = u.cost == null ? 'no price' : coins(u.cost);
+    const stats = gear ? Object.entries(u.stats).map(([k, v]) => `<b>+${Figures.num(v)} ${escapeHtml(compactLabel(k))}</b>`).join('') : '';
+    return `<button type="button" class="fb-piece fb-buy fb-rar-${gear && rarityOf(u) || 'common'} ${flag ? `fb-buy-${flag}` : ''}"
+      data-fb-buy="${escapeHtml(buyKey(u))}" aria-pressed="${on}" title="${escapeHtml(gear ? gearLabel(u) : itemName(u.code))}">
+      <span><img src="${escapeHtml(gear ? gearImage(u) : `images/${u.code}.png`)}" alt="">${escapeHtml(gear ? gearName(u) : itemName(u.code))}</span>
+      ${stats}${gear && u.quantity === 1 ? '' : `<b>×${u.quantity == null ? '—' : fmtNum(u.quantity)}</b>`}
+      <small>${on ? '✓ Bought' : price}</small></button>`;
+  }
   function shopHtml(result, list = shopList(result)) {
-    const rows = [...list.rows].sort(byShopOrder);
+    const rows = [...list.rows].sort(byShopOrder), left = rows.filter(u => !bought.has(buyKey(u)));
     const groups = SHOP_GROUPS[result.pilled ? 'pilled' : 'unpilled'].map(g => ({ ...g, rows: rows.filter(g.has) })).filter(g => g.rows.length);
     const count = (n) => `${fmtNum(n)} item${n === 1 ? '' : 's'}`;
     const groupHtml = (g) => {
@@ -1947,8 +2301,14 @@ const FightingBuildTool = (() => {
         <div class="fb-shop-head"><span>Item</span><span>Used a day</span><span>Unit price</span><span>Buy</span><span>Cost</span></div>
         ${g.rows.map(u => shopLineHtml(result, u)).join('')}</details>`;
     };
-    return `<div class="fb-shop-groups${result.pilled ? ' fb-shop-phased' : ''}">${groups.map(groupHtml).join('')}</div>
-      <div class="fb-shop-cash">Total <span>${coins(list.total)}</span></div>`;
+    if (!rows.length) return '<p class="fb-note">Nothing to buy: you are wearing all of this build\'s gear.</p>';
+    return `<div class="fb-left"><span>Still to buy · ${fmtNum(left.length)} of ${count(rows.length)}<b>${coins(groupCost(left))}</b></span>
+        ${left.length < rows.length ? '<button type="button" id="fb-shop-reset" class="secondary fb-small">Clear ticks</button>' : ''}</div>
+      ${groups.map(g => `<h4 class="fb-buy-title">${g.title}</h4><div class="fb-pieces">${g.rows.map(u => buyCard(result, u)).join('')}</div>`).join('')}
+      <p class="fb-note">Press an item once you have bought it.</p>
+      <details class="fb-extra" ${foldAttrs('shop-table', false)}><summary>Daily use, quantities and price sources</summary>
+        <div class="fb-shop-groups${result.pilled ? ' fb-shop-phased' : ''}">${groups.map(groupHtml).join('')}</div>
+        <div class="fb-shop-cash">Total <span>${coins(list.total)}</span></div></details>`;
   }
   function renderShop() {
     const el = document.getElementById('fb-shop-body'), c = findBuild(selectedId);
@@ -1961,10 +2321,17 @@ const FightingBuildTool = (() => {
   // The toolbar stays put while the list redraws (so typing in the days box
   // keeps focus); only its selected states and note follow the settings.
   function syncShopBar() {
-    document.querySelectorAll('[data-fb-shop-days]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.fbShopDays === shopDays));
+    const unworn = document.getElementById('fb-shop-unworn');
+    if (!unworn) return;
+    unworn.setAttribute('aria-pressed', unwornOnly);
+    const gear = document.querySelector('.fb-shop-ctl-gear');
+    if (gear) gear.hidden = unwornOnly;
+    document.querySelectorAll('[data-fb-shop-days]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.fbShopDays === shopDays && !unwornOnly));
     document.querySelectorAll('[data-fb-shop-own]').forEach(b => b.setAttribute('aria-pressed', (b.dataset.fbShopOwn === '1') === shopOwnGear));
     const note = document.getElementById('fb-shop-note');
-    if (note) note.textContent = `Whole items for ${shopPeriod()} at current prices, ${
+    if (note) note.textContent = unwornOnly
+      ? 'One of each gear roll you are not wearing. Other inventory is unknown. Choose a period to include supplies and wear.'
+      : `Whole items for ${shopPeriod()} at current prices, ${
       shopOwnGear ? 'starting with the gear owned and fully repaired' : 'the first set of gear included'}.`;
   }
 
@@ -1983,19 +2350,19 @@ const FightingBuildTool = (() => {
     return `<p class="fb-note fb-next"><strong>Next step up:</strong> ${phases} gives ${dmg(b.dailyDamage)} damage/day
       (+${dmg(extraDmg)}, +${Math.round(extraDmg / a.dailyDamage * 100)}%) for ${coins(extraCost)} a day more${
       b.dailyBalance == null ? '' : `, a balance of ${signed(b.dailyBalance)}/day`}: ${
-      coins(1000 * extraCost / extraDmg, 2)} per 1,000 extra damage. It goes over the budget.</p>`;
+      costText(1000 * extraCost / extraDmg)} per 1M extra damage. It goes over the budget.</p>`;
   }
 
   // The selected build in its other pill state: same skills and gear, so
   // switching needs no reset and no purchase.
   function counterpartFold(candidate) {
     const pilled = candidate.result.pilled, other = counterpartOf(candidate);
-    const title = pilled ? 'Holding the pill' : 'On a pill cycle';
+    const name = pilled ? 'Holding the pill' : 'On a pill cycle', title = pilled ? 'What if I skip the pill?' : 'What if I take a pill?';
     const help = pilled ? `For days you keep your pill for later. Your attack is at full strength, not the debuff's
         reduction, so the debuff loadout usually underspends. Same skills and gear (the buff or debuff set, whichever does
         more); food and ammunition are picked again. The pick is the most damage within the budget: the same as this
         build spends before pills, or that plus what its pills cost. The budget choice is kept in this browser, not in
-        snapshots.`
+        saved builds.`
       : `This build with a pill every cycle: same skills and gear, food and ammunition picked again for the buff and
         the debuff. The pick is the most damage whose spending, pills aside, is no more than this build's.`;
     const budget = pilled ? `<div class="fb-controls fb-hold-row"><span class="fb-detail">Budget on hold days</span>
@@ -2015,7 +2382,7 @@ const FightingBuildTool = (() => {
         <td class="num">${fmt(p.attacksPerDay, 1)}</td><td class="num">${dmg(p.dailyDamage)}</td></tr>`).join('');
     const body = `${budget}
       ${other.result.pilled ? `<p class="fb-note">One ${escapeHtml(itemName(other.result.schedule.pill))} every ${Figures.num(other.result.schedule.periodHours)} h.</p>` : ''}
-      <table class="fb-table"><thead><tr><th></th><th class="num">This build</th><th class="num">${title}</th></tr></thead><tbody>
+      <table class="fb-table"><thead><tr><th></th><th class="num">This build</th><th class="num">${name}</th></tr></thead><tbody>
         ${row('Daily damage', dmg(a.dailyDamage), dmg(b.dailyDamage))}
         ${row('Daily fighting cost', coins(a.dailyFightingCost), coins(b.dailyFightingCost))}
         ${row('Daily balance', signed(a.dailyBalance), signed(b.dailyBalance))}</tbody></table>
@@ -2028,9 +2395,6 @@ const FightingBuildTool = (() => {
 
   function buildHtml(snapshot, candidate) {
     const { result } = candidate, f = result.figures;
-    const tile = (label, value, sub, cls = '') => `
-      <div class="fb-tile ${cls}"><div class="fb-tile-label">${label}</div>
-        <div class="fb-tile-value">${value}</div><div class="fb-tile-sub">${sub}</div></div>`;
     const cost = result.fightingCost;
     const co = result.companies, work = co.selfWork, job = co.managerJob;
     // A share of a Trainer's trainings can leave a part of one.
@@ -2054,12 +2418,12 @@ const FightingBuildTool = (() => {
       manager: job.locked ? `Manager jobs open at level ${job.openAt}.`
         : job.rate == null ? 'Manager pay unavailable.'
         : `${job.points} Management points × ${coins(job.rate, 4)} an hour${job.taxPct ? `, less ${fmt(job.taxPct, 0)}% manager tax` : ''}`,
-      bounty: `${coins(snapshot.settings.bountyPer1000, 3)} per 1,000 damage`,
-      league: result.leagues.weekly.unread ? "Your weekly league couldn't be read, so its prize is left out of the balance. Refresh data to try again."
+      bounty: `<span data-fb-bounty="${snapshot.settings.bountyPer1000}">${bountyRate(snapshot.settings.bountyPer1000)}</span>`,
+      league: result.leagues.weekly.unread ? "Your weekly league couldn't be read, so its prize is left out of the balance. Refresh prices & player to try again."
         : !snapshot.league ? 'Not in a league group this week.' : (({ place, of, week, days, prize }) =>
         `${ordinal(place)} of ${of} in your group: this build's ${dmgM(week)} damage a week against your rivals' pace over
          the first ${fmt(days, 1)} days · ${prizeText(prize)} a week`)(result.leagues.weekly),
-      unitLeague: result.leagues.unit.unread ? "Your unit's league couldn't be read, so its prize is left out of the balance. Refresh data to try again."
+      unitLeague: result.leagues.unit.unread ? "Your unit's league couldn't be read, so its prize is left out of the balance. Refresh prices & player to try again."
         : !snapshot.unitLeague ? 'Your unit is not in the unit league this week.' : (({ place, of, division, week, unitWeek, share, days, prize }) =>
         `${ordinal(place)} of ${of} in ${LEAGUE_DIVISIONS[division] || 'its division'}: your ${dmgM(week)} of your unit's ${dmgM(unitWeek)}
          damage a week (${fmt(share * 100, 1)}%), at its members' pace over the first ${fmt(days, 1)} days · your part of
@@ -2107,26 +2471,27 @@ const FightingBuildTool = (() => {
         <span class="fb-staff-value">${coins(co.newCompanies * (co.newCompany.engineIncome + co.newCompany.employeesIncome))}</span></div>` : '';
     const staffRows = co.employeesIncome == null ? '' : co.kept.map(c => companyRows(c)).join('')
       + co.dropped.map(c => c.disabled ? companyHead(c, 'stays disabled') : companyRows(c, co.plan ? 'disabled by the plan' : 'left out: over the company count')).join('') + fresh;
-    const phaseRows = result.phases.map(p => `
-      <tr><td>${PHASE_LABEL[p.phase]}</td>
-        <td><div class="fb-loadout">${p.equipment.map(gearTile).join('') || 'no gear'}</div></td>
-        <td><div class="fb-loadout">${[p.food, p.ammo].filter(Boolean).map(itemTile).join('') || '—'}</div></td>
-        <td class="num">${fmt(p.attacksPerDay, 1)}</td><td class="num">${dmg(p.dailyDamage)}</td>
-        <td class="num">${coins(p.loadoutPrice, 0)}</td></tr>`).join('');
-    const [verdict, verdictClass] = result.sustainable == null ? ['incomplete', '']
-      : result.sustainable ? ['earns money: sustainable', 'fb-sustainable'] : ['loses money: not sustainable', 'fb-unsustainable'];
     const income = FightingCompare.FIGURES.find(x => x.key === 'dailyIncome').of(result);
     const shop = shopList(result);
-    // A pilled build's schedule section is the live debuff spend-down (renderDebuff).
-    const fighting = result.pilled ? `<div id="fb-debuff" data-cadence="One ${escapeHtml(itemName(result.schedule.pill))} every
-      ${Figures.num(result.schedule.periodHours)} h (${Figures.num(result.schedule.buffHours)} h buff, then ${Figures.num(result.schedule.debuffHours)} h debuff)."></div>` : `
-      <table class="fb-table fb-stack"><thead><tr><th>Phase</th><th>Gear</th><th>Food / ammo</th>
-        <th class="num">Attacks/day</th>
-        <th class="num">Damage/day</th><th class="num">Loadout price</th></tr></thead><tbody>${phaseRows}</tbody></table>`;
+    // Each phase's length to scale, then what it does; the live debuff
+    // spend-down (renderDebuff) follows, or leads while a debuff runs.
+    const line = (label, value) => `<div class="fb-line"><span>${label}</span><b>${value}</b></div>`;
+    const phases = `${result.pilled ? `<div class="fb-cycle">${result.phases.map(p =>
+        `<span style="flex:${p.hours}">${cap(p.phase)} · ${Figures.num(p.hours)} h</span>`).join('')}</div>` : ''}
+      <div class="fb-phases">${result.phases.map(p => {
+        const share = f.dailyDamage > 0 ? 100 * p.dailyDamage / f.dailyDamage : 0;
+        return `<div><div class="fb-line fb-phase-damage"><b title="${dmg(p.dailyDamage)} damage per day">${shortDamage(p.dailyDamage)}</b>
+          <span>${result.pilled ? `${cap(p.phase)} · ${fmt(share, 1)}% of the damage` : 'damage a day'}</span></div>
+          ${result.pilled ? `<div class="fb-share"><i style="width:${share}%"></i></div>` : ''}
+          ${line('Attacks / day', fmt(p.attacksPerDay, 1))}${line('Damage / attack', dmg(p.damagePerAttack))}</div>`;
+      }).join('')}</div>`;
+    const fighting = `${phases}${result.pilled ? `<div id="fb-debuff" data-cadence="One ${escapeHtml(itemName(result.schedule.pill))} every
+      ${Figures.num(result.schedule.periodHours)} h (${Figures.num(result.schedule.buffHours)} h buff, then ${Figures.num(result.schedule.debuffHours)} h debuff)."></div>` : ''}
+      ${counterpartFold(candidate)}`;
     const shopping = `
       <div class="fb-shop-bar">
         <div class="fb-shop-ctl"><span class="fb-shop-key">Period</span>
-          <div class="fb-shop-seg" role="group" aria-label="Period">${SHOP_PRESETS.map(d =>
+          <div class="fb-shop-seg" role="group" aria-label="Period"><button type="button" id="fb-shop-unworn">Unworn</button>${SHOP_PRESETS.map(d =>
             `<button type="button" data-fb-shop-days="${d}">${d}d</button>`).join('')}<label class="fb-shop-seg-input"><input
             id="fb-shop-days" type="number" min="0.5" step="0.5" value="${shopDays}" aria-label="Days"> days</label></div></div>
         <div class="fb-shop-ctl fb-shop-ctl-gear"><span class="fb-shop-key">Gear</span>
@@ -2135,36 +2500,23 @@ const FightingBuildTool = (() => {
         <p id="fb-shop-note" class="fb-shop-note"></p>
       </div>
       <div id="fb-shop-body">${shopHtml(result, shop)}</div>`;
+    const costs = [['Ammo', 'ammo'], ['Food', 'food'], ['Gear wear', 'wear'], ...(result.pilled ? [['Pills', 'pill']] : [])];
     const ledger = `
-      <table class="fb-table"><tbody>${ledgerRows}
-        <tr><td>Daily fighting cost</td><td class="num">${f.dailyFightingCost == null ? '—' : `−${coins(f.dailyFightingCost)}`}</td></tr>
-        <tr class="fb-total"><td>Daily balance</td><td class="num">${coins(f.dailyBalance)}</td></tr></tbody></table>`;
-    const skillsBody = skillsHtml(snapshot, result);
+      <div class="fb-finances"><div><h4>Income · ${coins(income)}</h4>
+      <table class="fb-table"><tbody>${ledgerRows}</tbody></table></div>
+      <div class="fb-costs"><h4>Costs · ${coins(f.dailyFightingCost)}</h4>
+      <table class="fb-table"><tbody>
+        ${costs.map(([label, kind]) => `<tr><td><i class="fb-dot fb-part-${kind}"></i>${label}</td><td class="num">${coins(cost[kind])}</td></tr>`).join('')}
+        <tr class="fb-total"><td>Daily balance</td><td class="num">${money(f.dailyBalance)}</td></tr></tbody></table></div></div>`;
     return `
-      <h3 class="fb-h">Selected build ${candidate ? flags(candidate) : ''}</h3>
+      ${buildComparison()}
       ${result.missingPrices.length ? `<div class="status error">Incomplete: no market price for ${result.missingPrices.map(c => escapeHtml(itemName(c))).join(', ')}.</div>` : ''}
       ${result.missingRarity.length ? `<div class="status error">Incomplete: no rarity, so no scrap estimate, for ${result.missingRarity.map(escapeHtml).join(', ')}.</div>` : ''}
-      <div class="fb-tiles">
-        ${tile('Daily damage', dmg(f.dailyDamage), `${fmt(result.combat.attacksPerDay, 1)} attacks/day${result.pilled ? ', schedule average' : ''}`)}
-        ${tile('Daily fighting cost', coins(f.dailyFightingCost), `ammo ${coins(cost.ammo)} · food ${coins(cost.food)} · wear ${coins(cost.wear)}${
-          result.pilled ? ` · pills ${coins(cost.pill)}` : ''}`)}
-        ${tile('Cost per 1,000 damage', coins(f.costPer1000Damage, 3), 'fighting cost only, before income')}
-        ${tile('Equipment purchase price', coins(f.equipmentPurchasePrice), 'one-off, not in daily cost')}
-        ${tile('Daily balance', signed(f.dailyBalance), `${verdict}<br>income ${coins(income)} − fighting cost ${coins(f.dailyFightingCost)}${
-          result.ledger.filter(r => r.unread && r.enabled).map(r => `<br>without the ${r.label.toLowerCase()}, which couldn't be read`).join('')}`, verdictClass)}
-      </div>
-      <div class="fb-controls"><button id="fb-save" class="secondary">Save this build as a snapshot</button>${
-        candidate.manual ? '' : '<button id="fb-edit" class="secondary">Copy to your build</button>'}</div>
-      ${fold('fighting', result.pilled ? 'Pill schedule' : 'Fighting',
-        { head: `${fmt(result.combat.attacksPerDay, 1)} ${unit('attacks/day')}`,
-          detail: result.pilled ? `${escapeHtml(itemName(result.schedule.pill))} every ${Figures.num(result.schedule.periodHours)} h` : '' },
-        fighting, { open: true, help: result.pilled ? DEBUFF_HELP : '' })}
-      ${counterpartFold(candidate)}
-      ${fold('shop', 'Shopping list', shopOverview(result, shop), shopping, { help: `Daily figures average wear out; here each
+      ${fold('shop', 'Shopping list', shopOverview(result, shop), shopping, { open: true, help: `Daily figures average wear out; here each
         worn-out item is a whole one bought. Period sets how many days to buy for; Already own leaves out the first set of
         gear. Gear prices are estimates from recent sales (hover the chip, or tap the row on a phone, for its source); a roll
         without an exact sale uses your price or the closest sold roll of the same item.` })}
-      ${fold('ledger', 'Daily ledger', { head: `${money(f.dailyBalance)} ${unit('/day')}`,
+      ${fold('ledger', 'Daily income & costs', { head: `${money(f.dailyBalance)} ${unit('/day')}`,
         detail: `income ${coins(income)} − fighting cost ${coins(f.dailyFightingCost)}` }, ledger,
         { help: `Enabled income minus daily fighting cost. Untick a stream to leave it out (the search reruns).<br><br>
           <b>League prizes</b> are paid each Monday. The weekly league places a week of this build's damage in your group,
@@ -2186,7 +2538,11 @@ const FightingBuildTool = (() => {
         engine, Loner adds 100% to their own output). A manager who costs more than their bonus adds is let go too. With fewer
         company places than companies, the least profitable are left out; with more, each new company copies your median
         one and makes your self-work product.` }) : ''}
-      ${fold('skills', 'Skills', { head: `${result.skillPoints.spent}${unit(`/${result.skillPoints.budget} points`)}` }, skillsBody, { help: `Laid
+      ${fold('fighting', 'Fight cycle',
+        { head: `${fmt(result.combat.attacksPerDay, 1)} ${unit('attacks/day')}`,
+          detail: result.pilled ? `${escapeHtml(itemName(result.schedule.pill))} every ${Figures.num(result.schedule.periodHours)} h` : '' },
+        fighting, { help: result.pilled ? DEBUFF_HELP : '' })}
+      ${fold('skills', 'Skills', { head: `${result.skillPoints.spent}${unit(`/${result.skillPoints.budget} points`)}` }, skillsHtml(snapshot, result), { help: `Laid
         out as on the game's skills page. The count is of ordinary skill points; hatched segments are your fixed mastery
         levels, from their own budget. Where a skill differs from today, the change in ordinary level is shown.` })}`;
   }
@@ -2298,6 +2654,13 @@ const FightingBuildTool = (() => {
     return 'Your equipped gear and ammo are in the buff phase. Debuff gear is capped at each equipped item’s rarity. Food is suggested for both phases.';
   }
 
+  let editTab = 'gear';
+  function showEditTab(id) {
+    editTab = id;
+    for (const b of $out.querySelectorAll('[data-fb-edit-tab]')) b.setAttribute('aria-pressed', b.dataset.fbEditTab === id);
+    for (const p of $out.querySelectorAll('[data-fb-edit-panel]')) p.hidden = p.dataset.fbEditPanel !== id;
+  }
+
   function renderManual() {
     const el = document.getElementById('fb-manual');
     if (!el || !manual) return;
@@ -2310,13 +2673,15 @@ const FightingBuildTool = (() => {
       <div class="fb-controls"><label class="fb-toggle"><input type="checkbox" data-fb-m="same" ${edit.debuff ? '' : 'checked'}> Same loadout as the buff phase</label></div>
       ${edit.debuff ? loadoutHtml('debuff', o) : ''}`;
     const pills = `<div class="fb-pick-label">Pill</div>${tileChoices('pill', '', o.pills, edit.pill, 'No pill')}`;
+    const tab = (id, label) => `<button type="button" data-fb-edit-tab="${id}" aria-pressed="${editTab === id}">${label}</button>`;
+    const panel = (id, html) => `<div data-fb-edit-panel="${id}" ${editTab === id ? '' : 'hidden'}>${html}</div>`;
     const body = `
-      ${imported ? `<p class="fb-note">${importNote()}</p>` : ''}
-      <h4 class="fb-manual-phase">Skills <span id="fb-manual-points" class="fb-detail"></span></h4>
-      ${skillEditorHtml(o)}
-      ${pills}
-      ${edit.pill ? '' : '<h4 class="fb-manual-phase">Gear</h4>'}
-      ${phases}
+      ${!imported ? '' : !market.profile.equipped ? `<p class="fb-note">${importNote()}</p>`
+        : `<details class="fb-extra" ${foldAttrs('import-note', false)}><summary>How your equipment was imported</summary><p class="fb-note">${importNote()}</p></details>`}
+      <div class="fb-switch fb-edit-tabs" role="group" aria-label="What to edit">
+        ${tab('gear', 'Gear &amp; supplies')}${tab('skills', 'Skill points <span id="fb-manual-points"></span>')}</div>
+      ${panel('gear', `${pills}${edit.pill ? '' : '<h4 class="fb-manual-phase">Gear</h4>'}${phases}`)}
+      ${panel('skills', skillEditorHtml(o))}
       <div class="fb-controls fb-manual-apply">
         <button id="fb-manual-apply">Apply changes</button>
         <button id="fb-manual-discard" class="secondary">Discard changes</button>
@@ -2324,7 +2689,7 @@ const FightingBuildTool = (() => {
         <span id="fb-manual-dirty" class="fb-detail"></span>
       </div>
       <div id="fb-manual-summary"></div>`;
-    el.innerHTML = fold('manual', 'Your build', {}, body, { help: `The skills and gear you fight with, or any build you want
+    el.innerHTML = fold('manual', 'Edit your build', {}, body, { help: `The skills and gear you fight with, or any build you want
       to try. It starts from your current skill levels and the gear and ammunition you have equipped. Tap a skill's segments to
       set its level, and a gear slot to choose its item and stats. Without an exact sale, we use the closest sold roll of the same item unless you enter a price.
       Apply changes to value it like the search's builds, at the same
@@ -2337,7 +2702,7 @@ const FightingBuildTool = (() => {
   function renderEditState() {
     const points = document.getElementById('fb-manual-points');
     const budget = market.profile.ordinarySkillBudget, spent = editPoints();
-    points.innerHTML = `${spent} of ${budget} ordinary skill points${spent > budget ? ' <span class="fb-tag fb-tag-warn">over budget</span>' : ''}`;
+    points.innerHTML = `${spent}/${budget}${spent > budget ? ' <span class="fb-tag fb-tag-warn">over budget</span>' : ''}`;
     const dirty = editDirty();
     document.getElementById('fb-manual-apply').disabled = !dirty;
     document.getElementById('fb-manual-discard').disabled = !dirty;
@@ -2387,9 +2752,9 @@ const FightingBuildTool = (() => {
         ${tile('Daily fighting cost', coins(f.dailyFightingCost))}
       </div>
       <div class="fb-controls">
-        <button id="fb-manual-show" class="secondary" ${selectedId === 'manual' ? 'disabled' : ''}>Show as the selected build</button>
-        <button id="fb-manual-save" class="secondary">Save as a snapshot</button>
-        <button id="fb-manual-reset" class="secondary">Start again from my current skills and gear</button>
+        <button id="fb-manual-show" class="secondary" ${selectedId === 'manual' ? 'disabled' : ''}>View build</button>
+        <button id="fb-manual-save" class="secondary">Save build</button>
+        <button id="fb-manual-reset" class="secondary">Reset to my current skills and gear</button>
       </div>`;
   }
 
@@ -2419,7 +2784,7 @@ const FightingBuildTool = (() => {
     if (reset || JSON.stringify(editedStrategy()) === JSON.stringify(next)) edit = toEdit(manual);
     writeManual();
     renderManual();
-    if (run?.result && !run.result.infeasible.length) { renderCharts(); renderBrowse(); if (selectedId === 'manual') renderBuild(); }
+    if (run?.result && !run.result.infeasible.length) { renderCharts(); renderBrowse(); renderBuild(); }
     renderCompare();
   }
 
@@ -2646,7 +3011,7 @@ const FightingBuildTool = (() => {
     if (sel) out.push({ value: 'selected', label: 'Selected build', group: 'Search' });
     for (const p of run?.result?.picks || []) if (p.candidate) out.push({ value: `pick:${p.role}`, label: p.label, group: 'Search' });
     if (manual) out.push({ value: 'manual', label: 'Your build', group: 'Yours' });
-    for (const e of saved) out.push({ value: `saved:${e.id}`, label: `${e.name || 'Saved build'}${e.manual ? ' (manual)' : ''}`, group: 'Saved snapshots' });
+    for (const e of saved) out.push({ value: `saved:${e.id}`, label: `${e.name || 'Saved build'}${e.manual ? ' (manual)' : ''}`, group: 'Saved builds' });
     return out;
   }
   const compareCandidate = (v) => v === 'selected' ? findBuild(selectedId)
@@ -2671,14 +3036,12 @@ const FightingBuildTool = (() => {
     const ba = a && b && b.result.figures.dailyBalance != null && a.result.figures.dailyBalance != null
       ? b.result.figures.dailyBalance - a.result.figures.dailyBalance : null;
     const overview = !(a && b) ? {} : {
-      head: ba == null ? '' : Math.abs(ba) < 0.005 ? unit('no difference') : `B ${money(ba)} ${unit('/day')}`,
-      detail: `${name('a')} ${net(a.result.figures.dailyBalance)} · ${name('b')} ${net(b.result.figures.dailyBalance)}` };
-    el.innerHTML = fold('compare', 'Compare', overview, `
+      head: ba == null ? '' : Math.abs(ba) < 0.005 ? unit('no difference') : `B ${money(ba)} ${unit('/day')}` };
+    setFoldSummary('compare', overview);
+    el.innerHTML = `
       ${choices.length < 2 ? '<p class="fb-note">Once the search finds builds, or you save some, pick two here.</p>' : `
       <div class="fb-controls">${picker('a')} <button id="fb-compare-swap" class="secondary fb-small">Swap</button> ${picker('b')}</div>
-      ${a && b ? compareHtml(a, b, name('a'), name('b')) : ''}`}`, { help: `Any two builds side by side: from the search, your
-      build, or saved snapshots. Both are valued at the current settings and prices, so a snapshot's figures here can differ
-      from those it was saved with.` });
+      ${a && b ? compareHtml(a, b, name('a'), name('b')) : ''}`}`;
   }
 
   function compareHtml(a, b, nameA, nameB) {
@@ -2691,19 +3054,23 @@ const FightingBuildTool = (() => {
       dailyBalance: ['Net a day', signed, signed, 'income − fighting cost'],
       equipmentPurchasePrice: ['Gear bought up front', v => coins(v, 0), v => signed(v, 0), 'one-off'],
       monthNet: [`Net over ${month} days`, v => signed(v, 0), v => signed(v, 0), `${month} days' net, less the gear bought up front`],
-      costPer1000Damage: ['Cost per 1,000 damage', v => coins(v, 3), v => signed(v, 3), 'fighting cost only'],
+      costPer1000Damage: ['Cost per 1M damage', v => costText(v), v => costText(v, signed), 'fighting cost only'],
     };
     const byKey = Object.fromEntries(c.figures.map(f => [f.key, f]));
-    const says = (side, name) => {
-      const v = byKey.dailyBalance[side], inc = byKey.dailyIncome[side], cost = byKey.dailyFightingCost[side];
-      return `<b>${side.toUpperCase()}: ${name}</b> ${v == null ? 'has no daily net: a price or income is missing'
-        : `${v >= 0 ? 'earns' : 'loses'} <b>${coins(Math.abs(v))}</b> a day`} (income ${coins(inc)} − fighting cost ${coins(cost)})`;
-    };
     const d = byKey.dailyBalance.delta, m = byKey.monthNet.delta;
-    const headline = `<div class="fb-compare-headline"><div>${says('a', nameA)}</div><div>${says('b', nameB)}</div>${
-      d == null ? '' : Math.abs(d) < 0.005 ? '<div>Both net the same a day.</div>'
-        : `<div>B nets <b>${coins(Math.abs(d))} a day ${d > 0 ? 'more' : 'less'}</b> than A${
-          m == null ? '' : `; over ${month} days, gear bought up front included, ${m >= 0 ? `${coins(m, 0)} more` : `${coins(-m, 0)} less`}`}.</div>`}</div>`;
+    // The three figures a build is picked by, each pair to its own scale.
+    const versus = [['dailyDamage', 'Damage / day', shortDamage], ['dailyBalance', 'Net / day', signed],
+      ['equipmentPurchasePrice', 'Gear upfront', v => coins(v)]].map(([key, label, show]) => {
+      const x = byKey[key], most = Math.max(Math.abs(x.a ?? 0), Math.abs(x.b ?? 0)) || 1;
+      const side = (v, name) => `<div title="${name}"><b>${v == null ? '—' : show(v)}</b><div class="fb-share"><i class="${
+        v < 0 ? 'fb-c-loss' : ''}" style="width:${100 * Math.abs(v ?? 0) / most}%"></i></div></div>`;
+      const change = x.delta == null ? '—' : `${x.delta > 0 ? '+' : x.delta < 0 ? '−' : ''}${show === signed ? coins(Math.abs(x.delta)) : show(Math.abs(x.delta))}`;
+      return `<div class="fb-versus">${side(x.a, nameA)}<div><small>${label}</small><b class="fb-num ${
+        x.better === 'b' ? 'fb-pos' : x.better === 'a' ? 'fb-neg' : ''}">${change}</b></div>${side(x.b, nameB)}</div>`;
+    }).join('');
+    const headline = `${versus}${d == null ? '' : `<p class="fb-note">${Math.abs(d) < 0.005 ? 'Both net the same a day.'
+      : `B nets <b>${coins(Math.abs(d))} a day ${d > 0 ? 'more' : 'less'}</b> than A${
+        m == null ? '' : `; over ${month} days, gear bought up front included, ${m >= 0 ? `${coins(m, 0)} more` : `${coins(-m, 0)} less`}`}.`}</p>`}`;
     const head = (first) => `<thead><tr><th>${first}</th><th>A: ${nameA}</th><th>B: ${nameB}</th><th class="num fb-compare-delta">B − A</th></tr></thead>`;
     const figures = c.figures.map(f => { const [label, show, diff, note] = FIG[f.key]; return `<tr class="${f.key === 'dailyBalance' ? 'fb-total' : ''}"><td>${label}${
       note ? `<div class="fb-detail">${note}</div>` : ''}</td>
@@ -2723,11 +3090,12 @@ const FightingBuildTool = (() => {
     const issues = [[a, 'A'], [b, 'B']].filter(([x]) => x.result.issues.length)
       .map(([x, side]) => `<div class="status error">${side}: ${x.result.issues.map(escapeHtml).join(' ')}</div>`).join('');
     return `${issues}${headline}
+      <details class="fb-extra" ${foldAttrs('compare-tables', false)}><summary>Gear, skills and detailed figures</summary>
       <table class="fb-table fb-compare">${head('Figure')}<tbody>${figures}</tbody></table>
       <table class="fb-table fb-compare">${head('Skill (level)')}<tbody>${skills}</tbody></table>
       <table class="fb-table fb-compare fb-compare-gear">${head('Gear and consumables')}<tbody>
         <tr class="${c.pill.same ? '' : 'fb-diff'}"><td>Pill</td><td>${item(c.pill.a)}</td><td>${item(c.pill.b)}</td><td class="fb-compare-delta"></td></tr>
-        ${phases}</tbody></table>`;
+        ${phases}</tbody></table></details>`;
   }
 
   // --- Rarer settings ---
@@ -2781,10 +3149,7 @@ const FightingBuildTool = (() => {
     const set = [locks ? `${locks} lock${locks === 1 ? '' : 's'}` : '', s.equipmentBudget != null ? `budget ${coins(s.equipmentBudget, 0)}` : ''];
     return { head: set.filter(Boolean).join(' · ') || unit('defaults') };
   }
-  const managerOverview = (s) => ({ head: s.managerRate != null ? `${fmt(s.managerRate, 4)} ${unit('a point an hour')}`
-    : market.production?.managerRate == null ? 'pay unavailable' : 'market average' });
   function renderSettingFolds(s) {
-    setFoldSummary('companies', managerOverview(s));
     setFoldSummary('locks', locksOverview(s));
     $out.querySelector('details[data-fb-fold="locks"]')?.classList.toggle('fb-fold-on', locksActive(s));
   }
@@ -2950,14 +3315,7 @@ const FightingBuildTool = (() => {
   function renderPanels() {
     const s = FightingSnapshot.withSettings(market, settings).settings;
     document.getElementById('fb-panels').innerHTML = `
-      ${fold('companies', 'Manager job', managerOverview(s), `
-        <div class="fb-controls">
-          <label>Pay per Management point an hour <input id="fb-manager-rate" type="number" min="0" step="0.0001" placeholder="${
-            market.production?.managerRate == null ? 'market' : fmt(market.production.managerRate, 4)}" value="${s.managerRate ?? ''}"></label>
-        </div>`, { help: `What managing another player's company pays you, for the Your manager job line. It's your
-          Management points times this, every hour; blank uses the average of today's manager offers. Your own
-          managers are counted with your companies.` })}
-      ${fold('locks', 'Locks &amp; budget', locksOverview(s), `
+      ${fold('locks', 'Skill locks &amp; gear target', locksOverview(s), `
         <div class="fb-controls">
           <button type="button" id="fb-lock-current" class="secondary">Lock all at your current levels</button>
           <button type="button" id="fb-lock-clear" class="secondary" ${locksActive(s) ? '' : 'disabled'}>Clear locks and budget</button>
@@ -2972,7 +3330,7 @@ const FightingBuildTool = (() => {
           browsable.` })}`;
   }
 
-  // --- Saved snapshots ---
+  // --- Saved builds ---
   // When a build was saved, as a relative chip ("5d") with the full date on
   // hover. Its prices are the page's, dated by the age pill at the top.
   function savedChip(iso) {
@@ -2999,7 +3357,7 @@ const FightingBuildTool = (() => {
       const why = on && unplotted(shownBuilds().find(c => c.entry.id === e.id));
       return `<div class="fb-saved-card${on ? ' fb-saved-on' : ''}">
         <div class="fb-saved-head"><div class="fb-saved-name">${renaming === e.id
-          ? `<input class="fb-rename" data-fb-rename-input="${id}" value="${escapeHtml(e.name || '')}" maxlength="80" aria-label="Snapshot name">`
+          ? `<input class="fb-rename" data-fb-rename-input="${id}" value="${escapeHtml(e.name || '')}" maxlength="80" aria-label="Build name">`
           : `${escapeHtml(e.name || 'Build')} <button class="fb-rename-btn" data-fb-rename="${id}" title="Rename" aria-label="Rename">✎</button>`}
           <div class="fb-saved-chips">${savedChip(e.savedAt)}</div>
           <div class="fb-detail">${escapeHtml(e.modelVersion)}${e.manual ? ' · your build' : ''}${
@@ -3018,7 +3376,7 @@ const FightingBuildTool = (() => {
               <button class="fb-saved-remove" data-fb-remove="${id}">Remove</button></div></details>
         </div></div>`;
     }).join('');
-    el.innerHTML = fold('saved', 'Saved snapshots', saved.length ? { head: `${saved.length} saved`, detail: shown.size ? `${shown.size} on the chart` : '' }
+    el.innerHTML = fold('saved', 'Saved builds', saved.length ? { head: `${saved.length} saved`, detail: shown.size ? `${shown.size} on the chart` : '' }
       : { head: unit('none yet') }, `
       <div class="fb-controls">
         <button id="fb-export" class="secondary" ${saved.length ? '' : 'disabled'}>Export JSON</button>
@@ -3121,7 +3479,7 @@ const FightingBuildTool = (() => {
     let data;
     try { data = readShare(code); } catch (err) { pendingShare = null; return setStatus(err.message, true); }
     const name = data.name || 'Shared build';
-    if (!run?.snapshot || !market) return setStatus(`Load your player to add the shared build "${name}" to your saved snapshots.`);
+    if (!run?.snapshot || !market) return setStatus(`Load your player to add the shared build "${name}" to your saved builds.`);
     pendingShare = null;
     const strategy = FightingCompare.cleanStrategy(market, data.strategy(market));
     const reading = readFor(market, [strategy]), mine = loadToken;
@@ -3133,13 +3491,13 @@ const FightingBuildTool = (() => {
     }
     const entry = FightingStore.createEntry(strategy, { savedAt: new Date().toISOString(), name, by: data.by || null });
     setSaved(FightingStore.addEntry(saved, { ...entry, shared: { by: data.by || null } }));
-    setStatus(`Added "${name}"${data.by ? ` from ${data.by}` : ''} to your saved snapshots, valued with your settings and market prices.`);
+    setStatus(`Added "${name}"${data.by ? ` from ${data.by}` : ''} to your saved builds, valued with your settings and market prices.`);
     flashFold('saved', { scroll: true });
   }
 
   function setSaved(entries) {
     saved = entries;
-    if (!FightingStore.persist(saved)) setStatus('Could not store snapshots in this browser; export them to keep them.', true);
+    if (!FightingStore.persist(saved)) setStatus('Could not store your saved builds in this browser; export them to keep them.', true);
     renderSaved();
     renderCompare();
   }
@@ -3160,9 +3518,12 @@ const FightingBuildTool = (() => {
 
   $out.addEventListener('input', e => {
     if (e.target.closest('#fb-manual, #fb-picker')) return editManual(e.target, false);
+    if (e.target.id === 'fb-loss-slider') document.getElementById('fb-loss').value = e.target.value;
+    if (['fb-loss-slider', 'fb-loss'].includes(e.target.id)) return drawLimits();
+    if (e.target.id === 'fb-range') return select(rangeSteps[e.target.valueAsNumber].id, { live: true });
     if (e.target.id === 'fb-shop-days') {
       const d = +e.target.value;
-      if (d > 0) { shopDays = d; renderShop(); }
+      if (d > 0) { unwornOnly = false; shopDays = d; renderShop(); }
     }
   });
 
@@ -3171,28 +3532,26 @@ const FightingBuildTool = (() => {
     const t = e.target, v = t.value;
     const n = v === '' || !isFinite(+v) ? null : +v;
     if (t.closest('#fb-manual, #fb-picker')) return editManual(t, true);
+    if (t.id === 'fb-fine') return renderRange(findBuild(selectedId));
+    if (t.id === 'fb-range') return select(rangeSteps[t.valueAsNumber].id);
     if (t.id === 'fb-compare-a' || t.id === 'fb-compare-b') {
       compare = { a: document.getElementById('fb-compare-a').value, b: document.getElementById('fb-compare-b').value };
       return renderCompare();
     }
+    if (t.id === 'fb-loss-slider') return document.getElementById('fb-loss').dispatchEvent(new Event('change', { bubbles: true }));
     if (t.name === 'fb-pill-mode') return changeSettings({ pillMode: v });
     if (t.dataset.fbToggle) return changeSettings({ incomeToggles: { [t.dataset.fbToggle]: t.checked } });
     if (t.id === 'fb-import') return importFile(t.files?.[0]);
     if (t.matches('.fb-replay-file')) return openReplay(t);
     const patch = {
-      'fb-savings':         () => n == null ? null : { savingsTarget: n },
       'fb-loss':            () => n == null ? null : { lossAllowance: Math.max(0, n) },
       'fb-include-stale':   () => ({ includeStale: t.checked }),
       'fb-same-gear':       () => ({ sameGearBothPhases: t.checked }),
       // Matching the profile (or blank) follows the profile through refreshes.
       'fb-rank-damage':     () => ({ rankDamagePct: n == null || n === market.profile.rankDamagePct ? null : Math.max(0, n) }),
       'fb-battle-bonus':    () => n == null ? null : { battleBonus: n / 100 },
-      // Picking the player's own type follows their unit through reloads.
-      'fb-unit-type':       () => {
-        const [type, contract] = v.split(':');
-        return { unitType: type === market.profile.unitType ? null : type, underContract: contract === 'contract' };
-      },
-      'fb-bounty':          () => ({ bountyPer1000: n ?? 0 }),
+      'fb-contract':        () => ({ underContract: t.checked }),
+      'fb-bounty':          () => ({ bountyPer1000: Math.max(0, n ?? 0) * 1000 / bountyPer }),
       'fb-mu-help':         () => ({ muHelpHealthPerDay: n ?? 0 }),
       'fb-manager-rate':    () => ({ managerRate: n == null ? null : Math.max(0, n) }),
       'fb-budget-on':       () => {
@@ -3204,7 +3563,7 @@ const FightingBuildTool = (() => {
     if (patch) changeSettings(patch);
   });
 
-  // While the slider is dragged (live), the chart, role cards and slider
+  // While the slider is dragged (live), the chart, loadout and slider
   // follow once a frame, and the selected build's details and the comparison
   // wait until it rests: drawing those for every build passed over is what
   // made dragging lag.
@@ -3214,7 +3573,11 @@ const FightingBuildTool = (() => {
     selectedId = id;
     cancelAnimationFrame(selectFrame);
     clearTimeout(selectRest);
-    const quick = () => { renderCharts({ live: true }); renderRoles({ live: true }); renderBrowse({ live: true }); };
+    const quick = () => {
+      if (live) renderRange(findBuild(selectedId));
+      renderCharts({ live: true });
+      renderBrowse({ live: true });
+    };
     const rest = () => {
       document.getElementById('fb-build')?.classList.remove('fb-pending');
       renderBuild();
@@ -3230,6 +3593,17 @@ const FightingBuildTool = (() => {
     selectRest = setTimeout(rest, 200);
   }
 
+  // Only how the bounty is written changes, so nothing is searched or drawn
+  // again.
+  function setBountyUnit(u) {
+    bountyPer = u === '1k' ? 1e3 : 1e6;
+    try { localStorage.setItem(UNIT_KEY, u); } catch {}
+    document.getElementById('fb-bounty').value = inBountyUnit(st().bountyPer1000);
+    for (const b of $out.querySelectorAll('[data-fb-unit]')) b.setAttribute('aria-pressed', b.dataset.fbUnit === u);
+    for (const el of $out.querySelectorAll('[data-fb-bounty]')) el.textContent = bountyRate(+el.dataset.fbBounty);
+    renderSetupSummary();
+  }
+
   $out.addEventListener('click', async e => {
     const t = e.target;
     for (const m of $out.querySelectorAll('details.fb-saved-more[open]')) if (!m.contains(t) || t.closest('.fb-saved-menu')) m.open = false;
@@ -3240,16 +3614,39 @@ const FightingBuildTool = (() => {
       line.querySelector('.fb-shop-open').setAttribute('aria-expanded', open);
       return;
     }
+    const unitButton = t.closest('[data-unit-choice]');
+    if (unitButton) {
+      if (unitButton.getAttribute('aria-pressed') === 'true') return;
+      const type = unitButton.dataset.unitChoice;
+      for (const button of $out.querySelectorAll('[data-unit-choice]')) button.setAttribute('aria-pressed', button === unitButton);
+      $out.querySelector('.fb-contract').hidden = type !== 'privateMercenary';
+      document.getElementById('fb-contract').checked = false;
+      // Picking the player's own type follows their unit through reloads.
+      return changeSettings({ unitType: type === market.profile.unitType ? null : type, underContract: false });
+    }
+    const adjust = t.closest('[data-adjust]');
+    if (adjust) {
+      const field = document.getElementById(adjust.dataset.adjust), up = adjust.dataset.direction === 'up';
+      // The bounty takes any figure, so its buttons step by what suits its unit.
+      if (field.step === 'any') field.value = Math.max(0, +(+field.value + (up ? 1 : -1) * (bountyPer === 1e3 ? 0.01 : 10)).toFixed(6));
+      else if (up) field.stepUp();
+      else field.stepDown();
+      for (const event of ['input', 'change']) field.dispatchEvent(new Event(event, { bubbles: true }));
+      return;
+    }
     const go = t.closest('[data-fb-go]');
     if (go) {
       const f = $out.querySelector(`[data-fb-fold="${go.dataset.fbGo}"], [data-fb-card="${go.dataset.fbGo}"]`);
       if (!f) return;
-      if (f.tagName === 'DETAILS') f.open = true;
+      const section = f.closest('details');
+      if (section) section.open = true;
       if (go.dataset.fbFocus) document.getElementById(go.dataset.fbFocus)?.focus({ preventScroll: true });
       // A brief outline marks where the jump landed.
       f.classList.remove('fb-flash'); void f.offsetWidth; f.classList.add('fb-flash');
       return scrollClear(f);
     }
+    const tab = t.closest('[data-fb-edit-tab]');
+    if (tab) return showEditTab(tab.dataset.fbEditTab);
     const mb = t.closest('button[data-fb-m]');
     if (mb) return clickManual(mb);
     // A click on the picker's backdrop closes it.
@@ -3274,6 +3671,12 @@ const FightingBuildTool = (() => {
       const sel = toggle ? `[data-fb-lock-toggle="${toggle}"]` : `[data-fb-lock-skill="${name}"][data-fb-lock-level="${level}"]`;
       return document.querySelector(`#fb-panels ${sel}`)?.focus();
     }
+    const points = t.closest('[data-fb-points]')?.dataset.fbPoints;
+    if (points) {
+      changeSettings({ skillLocks: points === 'keep' ? FightingCompare.currentLocks(market) : {} });
+      renderPanels();
+      return document.querySelector(`[data-fb-points="${points}"]`)?.focus();
+    }
     if (t.id === 'fb-lock-current' || t.id === 'fb-lock-clear') {
       changeSettings(t.id === 'fb-lock-clear' ? { skillLocks: {}, equipmentBudget: null } : { skillLocks: FightingCompare.currentLocks(market) });
       renderPanels();
@@ -3287,10 +3690,26 @@ const FightingBuildTool = (() => {
     if (view) { ({ bands, all: chartAll = false } = VIEWS[+view.dataset.fbView]); renderCharts(); return renderBrowse(); }
     if (t.id === 'fb-prev' || t.id === 'fb-next') return stepTo(neighbour(t.id === 'fb-next' ? 1 : -1));
     if (t.id === 'fb-chart-close') return closeFullChart();
+    if (t.dataset.fbScope != null) return changeRange(+t.dataset.fbScope);
+    const step = t.closest('#fb-less, #fb-more, #fb-advance');
+    if (step) {
+      const i = rangeSteps.findIndex(c => c.id === selectedId);
+      const target = rangeSteps[i + (step.id === 'fb-less' ? -1 : 1)];
+      if (target) select(target.id);
+      return;
+    }
+    if (t.dataset.fbUnit) return setBountyUnit(t.dataset.fbUnit);
+    if (t.dataset.fbPhase != null) {
+      selectedPhase = +t.dataset.fbPhase;
+      renderLoadout(findBuild(selectedId));
+      document.querySelector('#fb-loadout [aria-pressed="true"][data-fb-phase]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (t.id === 'fb-share-selected') return copyShareLink(findBuild(selectedId));
     if (t.id === 'fb-save') return saveCandidate(findBuild(selectedId));
     if (t.id === 'fb-edit') return copyToManual(findBuild(selectedId));
     if (t.dataset.fbEditSaved) return copyToManual(findBuild(`saved:${t.dataset.fbEditSaved}`));
-    if (t.id === 'fb-manual-show') { select('manual'); return scrollClear(document.getElementById('fb-build')); }
+    if (t.id === 'fb-manual-show') { select('manual'); return scrollClear(document.getElementById('fb-overview')); }
     if (t.id === 'fb-manual-save') return saveCandidate(manualCandidate());
     if (t.id === 'fb-manual-apply') return applyManual();
     if (t.id === 'fb-manual-discard') return discardManual();
@@ -3306,7 +3725,19 @@ const FightingBuildTool = (() => {
       renderBuild();
       return renderCharts();
     }
+    const buy = t.closest('[data-fb-buy]');
+    if (buy) {
+      const key = buy.dataset.fbBuy;
+      tickBought(key);
+      return [...$out.querySelectorAll('[data-fb-buy]')].find(b => b.dataset.fbBuy === key)?.focus({ preventScroll: true });
+    }
+    if (t.id === 'fb-shop-reset') return tickBought(null);
+    if (t.id === 'fb-shop-unworn') {
+      unwornOnly = true;
+      return renderShop();
+    }
     if (t.dataset.fbShopDays) {
+      unwornOnly = false;
       shopDays = +t.dataset.fbShopDays;
       document.getElementById('fb-shop-days').value = shopDays;
       return renderShop();
@@ -3321,7 +3752,10 @@ const FightingBuildTool = (() => {
       const c = shownBuilds().find(x => x.entry.id === id);
       if (c && !unplotted(c)) selectedId = c.id;
       renderSaved();
-      return renderResults();
+      renderResults();
+      if (!shown.has(id)) return;
+      flashFold('compare');
+      return flashFold('chart', { scroll: true });
     }
     if (t.dataset.fbRename) {
       renaming = t.dataset.fbRename;
@@ -3360,8 +3794,6 @@ const FightingBuildTool = (() => {
       if (e.key === 'Escape') { renaming = null; renderSaved(); }
       return;
     }
-    const sel = e.target.closest?.('.fb-role[data-fb-select]');
-    if (sel && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); select(sel.dataset.fbSelect); }
     if (e.target.id === 'fb-step') {
       const page = Math.max(1, Math.round(browseSteps.length / 10)), at = browseSteps.findIndex(c => c.id === selectedId);
       const to = { Home: () => browseSteps[0], End: () => browseSteps.at(-1),
@@ -3462,7 +3894,7 @@ const FightingBuildTool = (() => {
         if (!running) { worker.terminate(); job.worker = null; }
         if (job !== preview) return;
         if (result.infeasible.length) return update({ error: result.infeasible.join(' ') });
-        update({ damage: own.figures.dailyDamage, running, leftOut: leftOutText(source),
+        update({ snapshot, damage: own.figures.dailyDamage, running, leftOut: leftOutText(source),
           picks: FightingSearch.pickRoles(result.frontier, snapshot.settings) });
       };
       worker.postMessage({ snapshot, seed: SEED, ms: INITIAL_MS });
@@ -3533,18 +3965,10 @@ const FightingBuildTool = (() => {
     }
   }
 
-  let restoredOnce = false, noticeShown = false;
+  let restoredOnce = false;
   return {
-    previewBuilds,
+    previewBuilds, compactBuild,
     async activate(params, { refresh = false } = {}) {
-      if (!noticeShown) {
-        const notice = document.getElementById('fb-experiment');
-        try {
-          notice.open = !localStorage.getItem('fb-experiment-seen');
-          localStorage.setItem('fb-experiment-seen', '1');
-        } catch { notice.open = true; }
-        noticeShown = true;
-      }
       const u = params.get('u') || '';
       const b = params.get('b');
       if (b) {

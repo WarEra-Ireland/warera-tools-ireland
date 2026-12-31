@@ -38,7 +38,19 @@ const SkillRules = (() => {
     return out;
   }
 
-  return { costToReachLevel, effectiveLevel, masteryOf, skillValueAtLevel, tablesOf };
+  // What resetting the skills takes, from user.getUserById and the game
+  // config: 0.5 a spent point, combat included, nothing while the game offers
+  // a free one, and when the player's last one lets them (one per 7 days;
+  // null for a player who never did).
+  function resetOf(user, gameConfig) {
+    const spent = Object.values(user.skills || {}).reduce((t, s) => t + costToReachLevel(s?.level || 0), 0);
+    const u = gameConfig?.user || {}, free = !!user.leveling?.freeReset;
+    const last = Date.parse(user.dates?.lastSkillsResetAt);
+    return { spent, free, cost: free ? 0 : spent * (u.resetSkillsCostPerPoint ?? 0.5),
+             allowedAt: Number.isFinite(last) ? new Date(last + (u.resetSkillDaysCooldown ?? 7) * 86_400_000).toISOString() : null };
+  }
+
+  return { costToReachLevel, effectiveLevel, masteryOf, skillValueAtLevel, tablesOf, resetOf };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = SkillRules;

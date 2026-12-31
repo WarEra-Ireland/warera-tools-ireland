@@ -446,29 +446,21 @@ const DashboardTool = (() => {
 
   function fillFighting(full, v) {
     const card = body('fighting');
-    let selected = 'selfFunding', latest;
-    const compact = n => fmtK(n, n >= 1e6 ? 2 : 1);
+    let selected = 'selfFunding', phase = 0, latest;
     function draw() {
-      const { picks, damage } = latest;
+      const { picks, damage, snapshot } = latest;
       const pick = picks.find(p => p.role === selected);
-      const f = pick.candidate?.result.figures;
-      const max = Math.max(1, damage, ...picks.map(p => p.candidate?.result.figures.dailyDamage || 0));
-      const bar = (label, value, color) => `<div class="dash-fight-row">${label}<b>${compact(value)} <small>/ day</small></b></div>
-        <div class="dash-fight-track"><div style="width:${100 * value / max}%;background:var(--${color})"></div></div>`;
-      const gain = f && damage > 0 ? Math.round((f.dailyDamage / damage - 1) * 100) : null;
-      const balance = f?.dailyBalance;
-      card.querySelector('.dash-fight-result').innerHTML = bar('Your build', damage, 'link') + (f
-        ? bar(`${pick.label} · ${pick.candidate.result.pilled ? 'pilled' : 'unpilled'}`, f.dailyDamage, 'accent') +
-          `<div class="dash-fight-stats">
-            <div>Damage gain<b>${gain == null ? '—' : (gain > 0 ? '+' : '') + gain + '%'}</b></div>
-            <div>Balance / day<b class="${balance < 0 ? 'dash-neg' : 'dash-pos'}">${balance > 0 ? '+' : ''}${money(balance)}</b></div>
-            <div>Gear cost<b>${money(f.equipmentPurchasePrice, 0)}</b></div>
-          </div>`
-        : `<div class="dash-sub">${escapeHtml(pick.explanation)}</div>`);
-      for (const button of card.querySelectorAll('button')) {
-        const active = selected === button.dataset.role;
-        button.classList.toggle('active', active);
-        button.setAttribute('aria-pressed', String(active));
+      const target = card.querySelector('.dash-fight-result');
+      if (pick.candidate) {
+        // The worker sends only headline figures. Price the visible pick once
+        // per update, even if the player switches between its two phases.
+        pick.detail ??= FightingCore.evaluateStrategy(snapshot, pick.candidate.strategy);
+        target.innerHTML = FightingBuildTool.compactBuild(snapshot, pick.detail, damage, phase);
+      } else {
+        target.innerHTML = `<div class="dash-sub">${escapeHtml(pick.explanation)}</div>`;
+      }
+      for (const button of card.querySelectorAll('[data-role]')) {
+        button.setAttribute('aria-pressed', selected === button.dataset.role);
       }
     }
     FightingBuildTool.previewBuilds(full, result => {
@@ -476,12 +468,16 @@ const DashboardTool = (() => {
       v.setNote('fighting', result.running ? 'Searching…' : '');
       if (result.error) { latest = null; return v.setError('fighting', result.error); }
       if (!latest) {
-        const tabs = result.picks.map(p => `<button class="dash-seg-btn" data-role="${p.role}">${p.label.replace(' spender', '')}</button>`);
-        v.setBody('fighting', `${gapsHtml(result.leftOut)}<div class="dash-seg" role="group" aria-label="Spending level">${tabs.join('')}</div>
+        const tabs = result.picks.map(p => `<button type="button" data-role="${p.role}">${p.label.replace(' spender', '')}</button>`);
+        v.setBody('fighting', `${gapsHtml(result.leftOut)}<div class="fb-switch" role="group" aria-label="Spending level">${tabs.join('')}</div>
           <div class="dash-fight-result"></div>`);
-        card.querySelector('.dash-seg').onclick = e => {
+        card.onclick = e => {
           const button = e.target.closest('button');
-          if (button) { selected = button.dataset.role; draw(); }
+          if (button?.dataset.role) selected = button.dataset.role;
+          else if (button?.dataset.fbPhase != null) phase = +button.dataset.fbPhase;
+          else return;
+          draw();
+          if (button.dataset.fbPhase != null) card.querySelector('[data-fb-phase][aria-pressed=true]')?.focus({ preventScroll: true });
         };
       }
       latest = result;

@@ -20,10 +20,11 @@ const FightingSearch = (() => {
   const Skills = inNode ? require('./skill-rules.js') : SkillRules;
   const Text = inNode ? require('./figures.js') : Figures;
   const Numbers = inNode ? require('./fighting-numbers.js') : FightingNumbers;
-  const SEARCH_VERSION = 'search-9';
-  // Found the same builds for a seed and depth, but remembered the builds met
-  // differently: its saved searches open, and go on by running their rounds again.
-  const EARLIER_VERSION = 'search-8';
+  const SEARCH_VERSION = 'search-11';
+  // Searches saved by these open, and go on by running their rounds again:
+  // search-8 found the same builds but remembered them differently, search-9
+  // aimed its rounds at fewer balances, search-10 at a savings target.
+  const EARLIER_VERSIONS = ['search-8', 'search-9', 'search-10'];
 
   // The skills the model reads; anything else would waste points.
   const MODEL_SKILLS = ['attack', 'precision', 'criticalChance', 'criticalDamages', 'armor', 'dodge', 'health', 'hunger',
@@ -386,6 +387,20 @@ const FightingSearch = (() => {
 
   const byDamage = (a, b) => (b.result.figures.dailyDamage - a.result.figures.dailyDamage) || a.id.localeCompare(b.id);
 
+  // The slider compares daily outcomes only. For equal damage keep the
+  // best balance, then the cheaper kit. Preserve the full frontier for the chart.
+  function damageFrontier(candidates, { includeStale = false } = {}) {
+    let high = -Infinity;
+    return candidates.filter(({ result: r }) => r.complete && r.figures.dailyBalance != null && (includeStale || !r.stale))
+      .sort(({ result: { figures: a } }, { result: { figures: b } }) =>
+        b.dailyDamage - a.dailyDamage || b.dailyBalance - a.dailyBalance || a.equipmentPurchasePrice - b.equipmentPurchasePrice)
+      .filter(({ result: { figures } }) => {
+        if (figures.dailyBalance <= high) return false;
+        high = figures.dailyBalance;
+        return true;
+      }).reverse();
+  }
+
   // --- Role picks ---
   const ROLES = [
     { role: 'saver',       label: 'Saver' },
@@ -396,11 +411,13 @@ const FightingSearch = (() => {
   const coins = (v) => `${v < 0 ? '−' : v > 0 ? '+' : ''}${Text.num(Math.abs(v), 0, 2)}`;
 
   /**
-   * The highest-damage build meeting each role's rule, or why there is
-   * none. Stale builds are left out unless includeStale; incomplete ones
-   * always (every role rests on the balance).
+   * The saver is the build with the highest daily balance, for a time of
+   * earning: loot, scrap and prizes are in it, so it fights as much as
+   * fighting pays. Each other role is the highest-damage build within its
+   * loss. A role without one says why. Stale builds are left out unless
+   * includeStale; incomplete ones always (every role rests on the balance).
    */
-  function pickRoles(candidates, { savingsTarget: savings, lossAllowance: loss, includeStale }) {
+  function pickRoles(candidates, { lossAllowance: loss, includeStale }) {
     const known = candidates.filter(c => c.result.complete && c.result.figures.dailyBalance != null);
     const eligible = known.filter(c => includeStale || !c.result.stale);
     const left = [];
@@ -413,14 +430,15 @@ const FightingSearch = (() => {
       || (a.result.figures.equipmentPurchasePrice - b.result.figures.equipmentPurchasePrice) || a.id.localeCompare(b.id);
     const best = (pred) => eligible.reduce((winner, c) => pred(c) && (!winner || compare(c, winner) < 0) ? c : winner, null);
 
-    const saver = best(c => bal(c) >= savings);
+    // Of equal balances the most damage.
+    const saver = eligible.reduce((winner, c) => !winner || (bal(c) - bal(winner) || -compare(c, winner)) > 0 ? c : winner, null);
     const self = best(c => bal(c) >= 0);
     const floor = self ? dmg(self) : -Infinity;
     const spending = (limit) => best(c => bal(c) >= -limit && dmg(c) > floor);
     const full = spending(loss);
     let moderate = spending(loss / 2);
     const out = {
-      saver: saver || `No build with a daily balance of at least ${coins(savings)} ${among}.`,
+      saver: saver || `No build with a known daily balance ${among}.`,
       selfFunding: self || `No build without a daily loss ${among}.`,
       full: full || (best(c => bal(c) >= -loss)
         ? `No build within a ${coins(loss).replace('+', '')} daily loss beats the self-funding damage.`
@@ -443,7 +461,7 @@ const FightingSearch = (() => {
     });
   }
 
-  function compactArchive(snapshot, archive) {
+  function compactArchive(snapshot, archive, merging = false) {
     if (archive.length <= ARCHIVE_LIMIT) return archive;
     const keep = new Set();
     for (const includeStale of [false, true]) for (const pick of pickRoles(archive, { ...snapshot.settings, includeStale })) {
@@ -460,6 +478,33 @@ const FightingSearch = (() => {
         distance[sorted[i].i] += (sorted[i + 1].value - sorted[i - 1].value) / span;
       }
     }
+    // A wide loss range makes even large savings differences look tiny in
+    // the distance ranking. Protect the slider before filling spare places
+    // with alternatives that trade upfront price against running cost.
+    distance.forEach((value, i) => { if (value === Infinity) keep.add(archive[i]); });
+    const slider = new Set(damageFrontier(archive));
+    if (archive.some(c => c.result.stale)) {
+      for (const c of damageFrontier(archive, { includeStale: true })) slider.add(c);
+    }
+
+    // Leave room for new candidates between worker compactions. A final
+    // merge can use the whole limit. If necessary, sample by rank within
+    // each balance band so extreme losses cannot crowd out small surpluses.
+    const limit = merging ? ARCHIVE_LIMIT : ARCHIVE_LIMIT * 3 / 4;
+    const bands = [[], [], []];
+    for (const c of slider) {
+      if (keep.has(c)) continue;
+      const net = c.result.figures.dailyBalance;
+      bands[net >= 0 ? 0 : net >= -500 ? 1 : 2].push(c);
+    }
+    bands.sort((a, b) => a.length - b.length);
+    bands.forEach((band, i) => {
+      const count = Math.min(band.length, Math.floor((limit - keep.size) / (bands.length - i)));
+      if (count < band.length) band.sort(byDamage);
+      for (let j = 0; j < count; j++) {
+        keep.add(band[Math.round(j * (band.length - 1) / Math.max(1, count - 1))]);
+      }
+    });
     const order = archive.map((_, i) => i).sort((a, b) => distance[b] - distance[a] || a - b);
     for (const i of order) {
       if (keep.size >= ARCHIVE_LIMIT / 2) break;
@@ -470,22 +515,49 @@ const FightingSearch = (() => {
 
   // --- Search ---
   // Each round climbs from one start towards one objective. The objectives
-  // cycle through role thresholds and intermediate spending/purchase bands.
+  // cycle through the roles' and intermediate spending and purchase bands.
   // Each reads a build's scores (MEASURES' order) from `at`.
-  function objective(snapshot, sp, round) {
-    const { savingsTarget: savings, lossAllowance: loss } = snapshot.settings;
-    const thresholds = [0, savings, -loss / 2, -loss];
-    const kind = Math.floor(round / 2) % 8;
-    if (kind < 4) {
-      const t = thresholds[kind];
-      return (scores, at) => scores[at + 3] >= t ? 1e12 + scores[at] : scores[at + 3] - t;
+  const balanceObjective = (t) => (scores, at) => scores[at + 3] >= t ? 1e12 + scores[at] : scores[at + 3] - t;
+
+  // Keep the eight budget objectives together, then find both extremes
+  // and explore two balances between them, favouring near break-even.
+  const SWEEPS = [3, 5, 7, 9, 4, 8, 11];
+  function hybridObjective(snapshot, sp, round, builds) {
+    const turn = Math.floor(round / 2), slot = turn % 12, cycle = Math.floor(turn / 12);
+    if (slot < 8) return objective(snapshot, sp, 2 * (cycle * 8 + slot) + round % 2);
+    if (slot === 8) return (scores, at) => scores[at + 3];
+    if (slot === 9) return (scores, at) => scores[at];
+
+    let high = 0, low = 0, damage = 0;
+    for (const { result: { figures: f } } of builds) {
+      if (f.dailyBalance == null) continue;
+      high = Math.max(high, f.dailyBalance);
+      if (f.dailyDamage > damage) {
+        damage = f.dailyDamage;
+        low = Math.min(0, f.dailyBalance);
+      }
     }
+    // Rotate through the sweep with a golden-ratio step to spread targets
+    // without changing the random sequence used for build mutations.
+    const sweep = SWEEPS[(2 * cycle + slot - 10) % SWEEPS.length];
+    const u = ((12 * cycle + sweep) * 0.61803398875) % 1;
+    return balanceObjective(sweep % 3 === 0 ? high * u * u : low * u ** 3);
+  }
+
+  // The savings aimed at are as wide as the losses: builds just past breaking
+  // even lead to the self-funding pick. The saver has rounds of its own.
+  function objective(snapshot, sp, round) {
+    const { lossAllowance: loss } = snapshot.settings;
+    const thresholds = [0, loss / 2, -loss / 2, -loss];
+    const kind = Math.floor(round / 2) % 8;
+    if (kind < 4) return balanceObjective(thresholds[kind]);
+    // Alternate the role targets with intermediate spending and purchase bands.
     // These constraints can reach trade-offs that weighted sums skip.
     const cycle = Math.floor(round / 16);
-    const t = [-loss / 4, -3 * loss / 4, savings / 2, thresholds[cycle % 4]][kind - 4];
+    const t = [-loss / 4, -3 * loss / 4, loss / 4, thresholds[cycle % 4]][kind - 4];
     const maxPrice = sp.dearest * (snapshot.settings.pillMode !== 'unpilled' && !snapshot.settings.sameGearBothPhases ? 2 : 1);
     const price = (snapshot.settings.equipmentBudget ?? maxPrice) * [0.1, 0.25, 0.5, 1][(cycle + kind) % 4];
-    const perBalance = Math.max(1, loss, savings), perPrice = Math.max(1, price);
+    const perBalance = Math.max(1, loss), perPrice = Math.max(1, price);
     return (scores, at) => {
       const deficit = Math.max(0, t - scores[at + 3]) / perBalance + Math.max(0, -scores[at + 1] - price) / perPrice;
       return deficit > 0 ? -deficit : 1e12 + scores[at];
@@ -564,7 +636,7 @@ const FightingSearch = (() => {
 
   // Whether a checkpoint belongs to this search, and can say what it found.
   const belongs = (checkpoint, snapshotHash) => checkpoint.snapshotHash === snapshotHash
-    && [SEARCH_VERSION, EARLIER_VERSION].includes(checkpoint.searchVersion);
+    && [SEARCH_VERSION, ...EARLIER_VERSIONS].includes(checkpoint.searchVersion);
 
   /**
    * opts: { seed, depth, checkpoint? }. Runs rounds until `depth` are
@@ -576,7 +648,7 @@ const FightingSearch = (() => {
     if (checkpoint && (!belongs(checkpoint, snapshotHash) || checkpoint.seed !== seed)) {
       throw new Error('The checkpoint belongs to a different snapshot, seed or search version.');
     }
-    if (checkpoint?.searchVersion === EARLIER_VERSION) checkpoint = search(snapshot, { seed, depth: checkpoint.depth }).checkpoint;
+    if (EARLIER_VERSIONS.includes(checkpoint?.searchVersion)) checkpoint = search(snapshot, { seed, depth: checkpoint.depth }).checkpoint;
 
     let state, seen, builds;
     if (checkpoint) {
@@ -646,7 +718,7 @@ const FightingSearch = (() => {
         // Each objective gets a fresh and an elite round for every strategy kind.
         const pilled = kinds[Math.floor(round / 2) % kinds.length];
         const objectiveRound = Math.floor(round / (2 * kinds.length)) * 2 + round % 2;
-        goal = objective(snapshot, sp, objectiveRound);
+        goal = hybridObjective(snapshot, sp, objectiveRound, archive.builds);
         // Every other round after the first few restarts from the archive's
         // best build for this objective, kicked by a few random moves
         // (iterated local search); the rest start fresh.
@@ -768,13 +840,13 @@ const FightingSearch = (() => {
     }
     const archive = kept.sort((a, b) => a - b).map(i => all[i]);
     const sum = (k) => sorted.reduce((s, r) => s + r.metadata[k], 0);
-    return report(snapshot, compactArchive(snapshot, archive), {
+    return report(snapshot, compactArchive(snapshot, archive, true), {
       seeds: sorted.map(r => r.metadata.seed), depth: sum('depth'), evaluated: sum('evaluated'),
       companyCounts: [...new Set(sorted.flatMap(r => r.metadata.companyCounts))].sort((a, b) => a - b),
     });
   }
 
-  return { SEARCH_VERSION, MODEL_SKILLS, ordinaryMaxima, search, numbersOf, fromCheckpoint, merge, pickRoles, hash, stable };
+  return { SEARCH_VERSION, MODEL_SKILLS, ordinaryMaxima, search, numbersOf, fromCheckpoint, merge, damageFrontier, pickRoles, hash, stable };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = FightingSearch;

@@ -478,12 +478,7 @@
   <!-- ─── Employee Training view ─────────────────────────────────────
        Recommendations and directories share the overview. The detailed
        comparisons open in a dialog and keep their existing deep links. -->
-  <section class="view" data-view="training">
-    <details class="experiment-notice" id="tr-experiment">
-      <summary>Experimental</summary>
-      <p>Employee Training is still in development. Check close calls in the game before acting on them.</p>
-    </details>
-
+  <section class="view" data-view="training" data-experimental>
     <div id="tr-steps" class="steps hidden" role="status" aria-live="polite"></div>
     <div id="tr-status" class="status hidden"></div>
 
@@ -576,12 +571,7 @@
 
   <!-- Fighting Build Optimiser, one of the Combat tools.
        Powered by FightingBuildTool (js/fighting-build.js). -->
-  <section class="view" data-view="fighting-build">
-    <details class="experiment-notice" id="fb-experiment">
-      <summary>Experimental</summary>
-      <p>The Fighting Build Optimiser is still in development. Check close calls in the game before acting on them.</p>
-    </details>
-
+  <section class="view" data-view="fighting-build" data-experimental>
     <div id="fb-steps" class="steps hidden"></div>
     <div id="fb-restore-steps" class="steps hidden"></div>
     <div id="fb-replay" class="fb-replay hidden" role="status"></div>
@@ -613,21 +603,13 @@
     <div id="spa-out"></div>
   </section>
 
-  <section class="view" data-view="loot">
-    <div class="wip-banner" role="note">
-      🧪 <strong>Work in progress.</strong> This tool is experimental and still being built. Expect rough edges, and check close calls against the game before you act on them.
-    </div>
-
+  <section class="view" data-view="loot" data-experimental>
     <div id="loot-steps" class="steps hidden"></div>
     <div id="loot-status" class="status hidden"></div>
     <div id="loot-out" class="loot-out"></div>
   </section>
 
-  <section class="view" data-view="battle-loot">
-    <div class="wip-banner" role="note">
-      🧪 <strong>Work in progress.</strong> This tool is experimental and still being built. Expect rough edges, and check close calls against the game before you act on them.
-    </div>
-
+  <section class="view" data-view="battle-loot" data-experimental>
     <div id="bl-steps" class="steps hidden"></div>
     <div id="bl-status" class="status hidden"></div>
     <div id="bl-out"></div>

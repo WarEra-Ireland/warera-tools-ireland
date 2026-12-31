@@ -24,7 +24,6 @@ const SkillPointAdvisorCore = (() => {
   // The last player level that brings skill points; each level past it
   // brings a mastery point instead.
   const SKILL_POINT_LEVELS = 50;
-  const DAY_MS = 864e5;
   // A gain smaller than this is no gain.
   const EPS = 1e-9;
 
@@ -46,18 +45,16 @@ const SkillPointAdvisorCore = (() => {
     const leveling = user.leveling || {};
     const level = leveling.level ?? 0;
     const budget = leveling.totalSkillPoints ?? spent;
-    const u = gameConfig?.user || {};
-    const last = Date.parse(user.dates?.lastSkillsResetAt);
-    const cooldown = (u.resetSkillDaysCooldown ?? 7) * DAY_MS;
+    const reset = Skills.resetOf(user, gameConfig);
     return {
       level, budget, spent, free: Math.max(0, budget - spent), levels, skills, tables,
       // Every level up to SKILL_POINT_LEVELS gives the same points (184 at
       // level 46, 200 from level 50 on).
       pointsPerLevel: level > 0 ? Math.round(budget / Math.min(level, SKILL_POINT_LEVELS)) : 4,
       reset: {
-        cost: leveling.freeReset ? 0 : spent * (u.resetSkillsCostPerPoint ?? 0.5),
-        free: !!leveling.freeReset,
-        availableAt: Number.isFinite(last) && last + cooldown > now ? new Date(last + cooldown).toISOString() : null,
+        cost: reset.cost,
+        free: reset.free,
+        availableAt: Date.parse(reset.allowedAt) > now ? reset.allowedAt : null,
       },
     };
   }

@@ -2238,7 +2238,6 @@ const EmployeeTrainingTool = (() => {
     });
     window.addEventListener('hashchange', () => {
       if (onPage()) return;
-      arrived = false;
       if ($inspector.open) $inspector.close();
     });
     // Closed by the browser (Escape, a phone's Back) or by leaving the page.
@@ -2309,7 +2308,7 @@ const EmployeeTrainingTool = (() => {
     mounted = true;
   }
 
-  let activation = 0, arrived = false;
+  let activation = 0;
   const tool = {
     summary,
     // The account's tool history (cached per account).
@@ -2320,14 +2319,6 @@ const EmployeeTrainingTool = (() => {
       if (!mounted) mount();
       const token = ++activation;
       handCareers.next();
-      // A dashboard preload is not a visit to Employee Training.
-      // Back and Forward within the page leave the notice as it is.
-      const notice = document.getElementById('tr-experiment');
-      if (!arrived) try {
-        notice.open = !localStorage.getItem('tr-experiment-seen');
-        localStorage.setItem('tr-experiment-seen', '1');
-      } catch { notice.open = true; }
-      arrived = true;
       // The router puts the active player in the link when there is one.
       const who = params.get('u') || '';
       const tab = params.get('tab');

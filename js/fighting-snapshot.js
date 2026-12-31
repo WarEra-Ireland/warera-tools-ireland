@@ -36,8 +36,7 @@ const FightingSnapshot = (() => {
     incomeToggles: { production: true, employees: true, manager: true, bounty: true, league: true, unitLeague: true, cases: true, scrap: true },
     // A manager job's pay per Management point an hour; null = the market average.
     managerRate: null,
-    // Search: role-pick targets (coins a day), pills, budget and locks.
-    savingsTarget: 100,
+    // Search: the spending picks' limit (coins a day), pills, budget and locks.
     lossAllowance: 200,
     includeStale: false,     // stale-priced builds stay out of role picks
     pillMode: 'both',        // 'both' | 'unpilled' | 'pilled'
@@ -118,7 +117,8 @@ const FightingSnapshot = (() => {
     return null;
   }
 
-  function profileOf(u, skillNames, equipped, unit) {
+  function profileOf(u, gameConfig, equipped, unit) {
+    const skillNames = Object.keys(gameConfig.skills);
     const perSkill = (field) => Object.fromEntries(skillNames.map(k => [k, u.skills?.[k]?.[field] || 0]));
     return {
       userId: u._id, username: u.username, countryId: u.country ?? null,
@@ -134,6 +134,7 @@ const FightingSnapshot = (() => {
       // The unit's type when it loaded; unknown (null) if it didn't.
       unitType: u.mu ? (unit ? unitTypeOf(unit.data) : null) : unitTypeOf(null),
       currentSkills: perSkill('level'),
+      reset: Skills.resetOf(u, gameConfig),
       equipped: equippedOf(equipped?.data),
     };
   }
@@ -257,7 +258,7 @@ const FightingSnapshot = (() => {
       asOf: fetchTimes[fetchTimes.length - 1] ?? null,
       fetchedAt: { profile: iso(raw.profile.fetchedAt) },
       profile: {
-        ...profileOf(raw.profile.data, Object.keys(config.skills), raw.equipped, raw.unit),
+        ...profileOf(raw.profile.data, raw.gameConfig.data, raw.equipped, raw.unit),
         pillEffect: pillEffect(raw.profile.data.buffs, config.items, raw.equipped?.fetchedAt ?? raw.profile.fetchedAt),
       },
       config,
