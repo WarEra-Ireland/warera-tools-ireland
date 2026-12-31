@@ -5,21 +5,21 @@ The extension runs a game's companion tools inside the game's own pages. This pa
 ## What is built, and from what
 
 - `extension/dist/firefox/` is the extension.
-- `content.js` puts the files that `userscript/parts.list` names together into one file, in that order. No file is minified or changed on the way.
-- `page.js` does the same with `userscript/src/game-data.js`, `userscript/src/page-probes.js` and `extension/src/page-main.js`. It runs in the page's own world, where it reads what the game's page has loaded and drawn, for `content.js`.
+- `content.js` puts the files that `extension/parts.cjs` lists under `content` together into one file, in that order. No file is minified or changed on the way.
+- `page.js` does the same with those under `page`. It runs in the page's own world, where it reads what the game's page has loaded and drawn, for `content.js`.
 - `model/` holds the employee model's worker:
-  - the site's modules from `js/`, and the tools' own from `userscript/src/` that `userscript/model-worker.list` names, copied unchanged;
-  - `model/worker.js`, which loads them in order: `extension/build.sh` writes it;
+  - the site's modules from `js/`, and the tools' own from `extension/src/` that it lists under `planner` and `worker`, copied unchanged;
+  - `model/worker.js`, which loads them in order: `extension/build.cjs` writes it;
   - `model/wasm/employee_model_bg.wasm` and its glue `employee_model.js`. These are built from the Rust crate in `wasm/` by `wasm/build.sh`: cargo, then wasm-bindgen, then wasm-opt.
 - `gear/` holds pictures copied from `images/`.
-- The other files are copied from `extension/src/`, except `release.js`, which `extension/build.sh` writes.
-- The manifest is written by `extension/build.sh`. Its version comes from `SOURCE_DATE_EPOCH`, which `package.json` sets.
+- The other files are copied from `extension/src/shell/`, except `release.js`, which `extension/build.cjs` writes.
+- The manifest is `extension/manifest.cjs`'s, with the settings in `extension/config.cjs`. Its version comes from `SOURCE_DATE_EPOCH`, which `package.json` sets.
 
 ## Tools
 
 Any Linux with bash and the GNU tools (Ubuntu 24.04 works), plus:
 
-- **Node.js** 24 or later. The build runs Node scripts but installs no npm packages.
+- **Node.js** 24 or later. The build is a Node script and installs no npm packages.
 - **Rust** through rustup. `wasm/rust-toolchain.toml` pins the toolchain (1.99.1) and the `wasm32-unknown-unknown` target, and rustup installs them on the first cargo command.
 - **wasm-bindgen-cli** at the version `wasm/Cargo.lock` pins (0.2.130):
   `cargo install --locked wasm-bindgen-cli --version 0.2.130`
@@ -35,4 +35,4 @@ From this folder:
 npm run build-for-amo
 ```
 
-That runs `wasm/build.sh` and then `extension/build.sh firefox`. The extension is then in `extension/dist/firefox/`, the same files as the submitted package.
+That runs `wasm/build.sh` and then `node extension/build.cjs firefox`. The extension is then in `extension/dist/firefox/`, the same files as the submitted package.

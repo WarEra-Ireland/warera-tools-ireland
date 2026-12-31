@@ -12,9 +12,9 @@
  */
 const FightingBrief = (() => {
   const inNode = typeof module !== 'undefined' && module.exports;
-  const Core = inNode ? require('../../js/fighting-core.js') : FightingCore;
-  const Search = inNode ? require('../../js/fighting-search.js') : FightingSearch;
-  const Compare = inNode ? require('../../js/fighting-compare.js') : FightingCompare;
+  const Core = inNode ? require('../../../js/fighting-core.js') : FightingCore;
+  const Search = inNode ? require('../../../js/fighting-search.js') : FightingSearch;
+  const Compare = inNode ? require('../../../js/fighting-compare.js') : FightingCompare;
 
   /**
    * The player's own build, valued: their skills and the gear and

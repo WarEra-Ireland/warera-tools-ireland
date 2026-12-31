@@ -10,8 +10,6 @@
 #   .github/              CI config and these scripts
 #   wasm/                 the model's Rust sources: its build ships in js/wasm/
 #   worker/               the Cloudflare Worker, deployed with wrangler
-#   userscript/           the in-game tools' sources, which the browser
-#                         extension is built from
 #   extension/            the browser extension's sources: what ships is its
 #                         page (extension/site/) and, once
 #                         .github/scripts/extension-release.sh has fetched it
@@ -49,7 +47,7 @@ node .github/scripts/check-views.cjs .
 # The one thing this deletes: its own previous output, at a fixed path.
 rm -rf -- _site
 mkdir -- _site
-git ls-files -z -- . ':!.github/' ':!wasm/' ':!worker/' ':!userscript/' ':!extension/' ':!*.py' ':!README.md' ':!.gitignore' ':!js/wasm/' |
+git ls-files -z -- . ':!.github/' ':!wasm/' ':!worker/' ':!extension/' ':!*.py' ':!README.md' ':!.gitignore' ':!js/wasm/' |
   tar -cf - --null -T - | tar -xf - -C _site
 mkdir -p -- _site/js/wasm
 cp -- "${model[@]}" _site/js/wasm/

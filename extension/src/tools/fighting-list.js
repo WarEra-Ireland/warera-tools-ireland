@@ -1,4 +1,18 @@
-// One saved plan per player. Retain progress, never the transaction history.
+/*
+ *  THE FIGHTING BUILD'S SHOPPING LIST  (no DOM)
+ *  What a picked build uses over a number of days, and how much of it the
+ *  player has got: from the inventory the game loaded, their purchases since
+ *  that was read, and what they ticked off by hand. FightingView keeps one
+ *  list a player and draws it.
+ *
+ *    create(pick, days, now)   a new list
+ *    stock(plan, items, …)     the list with what the inventory holds
+ *    check(plan, …)            the list with the purchases made since
+ *    remaining(row)            how much of a row is still to get
+ *    marketEvent(address)      whether a request the game made may have bought something
+ *
+ *  A list keeps how far the player is, never their transactions.
+ */
 const FightingList = (() => {
   const same = (a, b) => a && b && Object.keys(a).length === Object.keys(b).length &&
     Object.keys(a).every(key => a[key] === b[key]);

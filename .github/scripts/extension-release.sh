@@ -41,10 +41,11 @@ if [[ -f $zip ]]; then
   cp -- "$zip" "$out/irish-tools.zip"
   chrome=irish-tools.zip
 fi
-node - "$out" "$version" "sha256:$(sha256sum < "$xpi" | cut -d' ' -f1)" "$chrome" <<'JS'
-const fs = require('node:fs'), [out, version, hash, chrome] = process.argv.slice(2);
-const update = { version, update_link: `https://we.hawtre.net/extension/irish-tools-${version}.xpi`, update_hash: hash };
-fs.writeFileSync(`${out}/updates.json`, `${JSON.stringify({ addons: { 'irish-tools@we.hawtre.net': { updates: [update] } } }, null, 2)}\n`);
+config=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/extension/config.cjs
+node - "$config" "$out" "$version" "sha256:$(sha256sum < "$xpi" | cut -d' ' -f1)" "$chrome" <<'JS'
+const fs = require('node:fs'), [file, out, version, hash, chrome] = process.argv.slice(2), config = require(file);
+const update = { version, update_link: `${config.installPage}irish-tools-${version}.xpi`, update_hash: hash };
+fs.writeFileSync(`${out}/updates.json`, `${JSON.stringify({ addons: { [config.fixed.firefoxId]: { updates: [update] } } }, null, 2)}\n`);
 fs.writeFileSync(`${out}/latest.json`, `${JSON.stringify({ version, firefox: 'irish-tools.xpi', chrome: chrome || null }, null, 2)}\n`);
 JS
 echo "extension-release: $tag into $out${chrome:+, with the zip for Chrome}"

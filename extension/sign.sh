@@ -12,9 +12,9 @@
 # from the environment.
 #
 # From the commit checked out, which must have no changes:
-#   1. builds the model (wasm/build.sh) and the extension (extension/build.sh);
+#   1. builds the model (wasm/build.sh) and the extension (extension/build.cjs);
 #   2. writes the source package Mozilla asks for with every version, the
-#      commit's wasm/, js/, userscript/, extension/ and images/ with a README
+#      commit's wasm/, js/, extension/ and images/ with a README
 #      (extension/amo/README.md) and a package.json whose build-for-amo
 #      script builds it;
 #   3. builds that package again in a new folder, and stops unless the
@@ -33,7 +33,7 @@
 # notice (.github/scripts/extension-release.sh). Only for a commit on
 # origin/main.
 #
-# --store does 1 to 3 with the store's build (extension/build.sh store), then
+# --store does 1 to 3 with the store's build (extension/build.cjs store), then
 # uploads it with its source as a listed version, and stops there: Mozilla
 # publishes it, at once or after a person has reviewed it, and serves it
 # itself. Only for a commit on origin/main.
@@ -44,6 +44,8 @@
 # them. Later versions keep them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+setting() { node -p "require('./extension/config.cjs').$1"; }
+web_ext=$(setting webExt)
 
 release= store= pack=
 for arg in "$@"; do
@@ -69,7 +71,7 @@ target=firefox
 [[ -z $store ]] || target=store
 build=extension/dist/$target
 wasm/build.sh
-if [[ -n $store ]]; then extension/build.sh store; else extension/build.sh; fi
+if [[ -n $store ]]; then node extension/build.cjs store; else node extension/build.cjs; fi
 version=$(node -p 'require(process.argv[1]).version' "./$build/manifest.json")
 
 out=extension/dist/signed
@@ -86,13 +88,13 @@ const pkg = {
   version,
   private: true,
   description: 'The source of the Irish tools Firefox extension, as Mozilla asks for it: see README.md.',
-  scripts: { 'build-for-amo': `wasm/build.sh && SOURCE_DATE_EPOCH=${stamp} extension/build.sh ${target}` },
+  scripts: { 'build-for-amo': `wasm/build.sh && SOURCE_DATE_EPOCH=${stamp} node extension/build.cjs ${target}` },
 };
 fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
 JS
-sed -e "s#extension/dist/firefox#$build#g" -e "s#extension/build.sh firefox#extension/build.sh $target#g" extension/amo/README.md > "$work/README.md"
+sed -e "s#extension/dist/firefox#$build#g" -e "s#extension/build.cjs firefox#extension/build.cjs $target#g" extension/amo/README.md > "$work/README.md"
 source=$out/$name-source.tar.gz
-git archive --format=tar.gz --prefix="$name/" --add-file="$work/README.md" --add-file="$work/package.json" -o "$source" "$commit" wasm js userscript extension images
+git archive --format=tar.gz --prefix="$name/" --add-file="$work/README.md" --add-file="$work/package.json" -o "$source" "$commit" wasm js extension images
 
 # --- Built again from the package ---
 mkdir "$work/again"
@@ -110,7 +112,7 @@ if [[ -n $pack ]]; then
 fi
 if [[ -n $store ]]; then
   # Not waited for: a person at Mozilla may review it first, which can take days.
-  npx --yes web-ext@10.10.0 sign --channel listed --approval-timeout 0 --source-dir "$build" --artifacts-dir "$work/web-ext" --upload-source-code "$source"
+  npx --yes "$web_ext" sign --channel listed --approval-timeout 0 --source-dir "$build" --artifacts-dir "$work/web-ext" --upload-source-code "$source"
   echo "sign: $version submitted to the store; its state is on the Developer Hub"
   exit 0
 fi
@@ -119,7 +121,7 @@ fi
 # web-ext keeps the upload's id in the build (.amo-upload-uuid), and takes it
 # up again if signing is run again on the same build. The signed file goes
 # straight to extension/dist/signed/, so a failed check below keeps it.
-npx --yes web-ext@10.10.0 sign --channel unlisted --source-dir "$build" --artifacts-dir "$out/web-ext" --upload-source-code "$source"
+npx --yes "$web_ext" sign --channel unlisted --source-dir "$build" --artifacts-dir "$out/web-ext" --upload-source-code "$source"
 xpi=$out/$name.xpi
 shopt -s nullglob
 signed=("$out"/web-ext/*-"$version".xpi)
@@ -140,5 +142,5 @@ if [[ -n $release ]]; then
   zip=extension/dist/irish-tools-$version.zip
   gh release create "extension-v$version" "$xpi" "$zip" --target "$commit" --latest=false \
     --title "Extension $version" \
-    --notes "The in-game tools as a browser extension, built from $commit: for Firefox, signed by Mozilla; for Chrome and Brave, a zip to load unpacked. Install either from https://we.hawtre.net/extension/."
+    --notes "The in-game tools as a browser extension, built from $commit: for Firefox, signed by Mozilla; for Chrome and Brave, a zip to load unpacked. Install either from $(setting installPage)."
 fi

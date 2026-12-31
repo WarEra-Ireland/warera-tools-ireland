@@ -28,7 +28,7 @@
  *  title, about, on() (null while it can't be said, or changed), set(on) }.
  */
 const Dock = (() => {
-  const SITE = 'https://we.hawtre.net/';
+  const SITE = EXTENSION_BUILD.website;
   // The tab's side, in pixels, and how far a press may wander and still be a tap.
   const TAB = 30, SLOP = 8;
   // Where the tab may settle by itself, as shares of the window's height, the likeliest first.

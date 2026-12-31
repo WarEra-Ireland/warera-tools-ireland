@@ -99,6 +99,7 @@ sw.js             Service worker that answers with those files (live site only)
 images/           Item and skill pictures
 worker/           Cloudflare Worker: the API proxy with the key pool
 wasm/             Rust crate of the employee model; see wasm/README.md
+extension/        The tools inside the game's own pages, as a browser extension; see extension/README.md
 ```
 
 Script load order in `index.html` matters and is fixed: `shared.js` first, then the tools, then `view-router.js` last. Shared helpers must exist before any tool runs.
