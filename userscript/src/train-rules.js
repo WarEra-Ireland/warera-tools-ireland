@@ -5,7 +5,9 @@
  *  the profit a day it adds over the employee's career, averaged over their
  *  working days left, from the careers the worker plays out (the price where
  *  they couldn't run); green with a tick on the card to take, amber on each
- *  the careers can't tell from it. Under the cards, one short line says
+ *  the careers can't tell from it, red on one that loses. A loss the
+ *  careers can't tell from nothing (`nothing`, EmployeeSummary.aboutNothing)
+ *  reads "about 0", in gray. Under the cards, one short line says
  *  which card, over what span the figures count, and any caveat. No DOM, no
  *  model.
  *  Runs in the extension and in Node (module.exports).
@@ -19,14 +21,27 @@ const TrainRules = (() => {
   /** A card's figure: its profit a day over the career (≈ for a card whose outcome is rolled), or its PP. */
   function figure(c) {
     if (c.value == null) return 'not valued';
+    if (c.nothing) return 'about 0';
     const v = c.perDay != null ? `${coins(c.perDay)}/day` : pp(c.value);
     return `${c.random ? '≈ ' : ''}${v}`;
   }
 
   /**
+   * What to do with a priced hand: { act: 'take', slot }, { act: 'first',
+   * slot, who, to } when the card to take keeps them where they are and
+   * they are to be moved before it, or { act: null } when none can be told
+   * from the others.
+   */
+  function pick(train) {
+    if (train.error || train.best == null) return { act: null };
+    return train.contract?.to ? { act: 'first', slot: train.best, who: train.name || 'this employee', to: train.contract.to } : { act: 'take', slot: train.best };
+  }
+
+  /**
    * Each card's mark by its slot: { text, scheme ('green' on the card to
    * take, 'amber' on each within sampling error of it, 'red' on one that
-   * loses, 'gray' otherwise) }. None until the hand is priced.
+   * loses by more than sampling error, 'gray' otherwise) }. None until the
+   * hand is priced.
    */
   function marks(train) {
     const out = new Map();
@@ -34,7 +49,7 @@ const TrainRules = (() => {
     for (const c of train.cards) {
       const pick = train.best === c.slot, close = !pick && train.closes.includes(c.slot);
       out.set(c.slot, { text: `${pick ? '✓ ' : close ? 'close ' : ''}${figure(c)}`,
-        scheme: pick ? 'green' : close ? 'amber' : c.value != null && c.value < 0 ? 'red' : 'gray' });
+        scheme: pick ? 'green' : close ? 'amber' : c.value != null && c.value < 0 && !c.nothing ? 'red' : 'gray' });
     }
     return out;
   }
@@ -88,6 +103,6 @@ const TrainRules = (() => {
     return parts.join(' ');
   }
 
-  return { marks, legend };
+  return { pick, marks, legend };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = TrainRules;

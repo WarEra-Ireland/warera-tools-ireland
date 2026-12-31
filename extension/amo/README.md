@@ -6,6 +6,7 @@ The extension runs a game's companion tools inside the game's own pages. This pa
 
 - `extension/dist/firefox/` is the extension.
 - `content.js` puts the files that `userscript/parts.list` names together into one file, in that order. No file is minified or changed on the way.
+- `page.js` does the same with `userscript/src/game-data.js`, `userscript/src/page-probes.js` and `extension/src/page-main.js`. It runs in the page's own world, where it reads what the game's page has loaded and drawn, for `content.js`.
 - `model/` holds the employee model's worker:
   - the site's modules from `js/`, and the tools' own from `userscript/src/` that `userscript/model-worker.list` names, copied unchanged;
   - `model/worker.js`, which loads them in order: `extension/build.sh` writes it;

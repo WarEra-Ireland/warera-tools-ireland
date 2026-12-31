@@ -12,49 +12,60 @@
  *  worked out. Until then a bar under the cards shows how far that is.
  */
 const TrainMarks = (() => {
-  // The hand last asked about (its key), since when it waits, what for
+  // From a hand coming up to its being asked about, in ms: what the game changes together can come in more than one update.
+  const SETTLE = 50;
+  // The hand on the page (its key), since when it waits, what for
   // (HandBar.progress), the answer, and how long it took.
-  let asked = null, since = 0, at = null, train = null, marked = false, took = null;
+  let asked = null, since = 0, at = null, train = null, took = null;
+  // Whether the window was opened since the employees were last asked for.
+  let opened = true;
 
-  function clear() {
-    if (marked) TrainWindow.clear();
-    marked = false;
+  // Has the hand priced, once the employees are read.
+  function ask(key, hand) {
+    if (asked !== key) return;
+    if (!hand) train = { error: "couldn't tell whose hand this is." };
+    else if (!TrainingView.teamAt()) { if (opened || !TrainingView.failed()) TrainingView.ensure(); }
+    else {
+      ModelWorker.train(hand, { onProgress: p => { if (asked === key) { at = p; marks.changed(); } } }).then(t => {
+        if (asked !== key) return;
+        train = t;
+        took = (Date.now() - since) / 1000;
+        marks.changed();
+      }, e => { if (asked === key) { train = { error: e.message || String(e) }; marks.changed(); } });
+    }
+    opened = false;
+    marks.changed();
   }
 
-  /** Looks for the Train window and keeps its marks up to date; called often. */
-  function keep() {
-    if (!Player.gate().ok) { clear(); return; }
-    const found = TrainWindow.look();
+  // What the window's marks say (HandMarks.keep's `judge`).
+  function judge(found) {
     // Once a card is taken the window shows how it went: nothing to judge.
-    if (!found || found.picked) { clear(); asked = train = null; return; }
-    const hand = found.hand;
+    if (!found || found.picked) { asked = train = null; opened = true; return null; }
     // Asked again when the hand or the employees read change.
-    const key = JSON.stringify([hand, TrainingView.teamAt()]);
+    const { hand } = found, key = JSON.stringify([hand, TrainingView.teamAt()]);
     if (key !== asked) {
-      const opened = asked == null;
-      if (opened || train) since = Date.now();
+      if (asked == null || train) since = Date.now();
       asked = key;
       train = at = null;
-      if (!hand) train = { error: "couldn't tell whose hand this is." };
-      else if (!TrainingView.teamAt()) { if (opened || !TrainingView.failed()) TrainingView.ensure(); }
-      else {
-        ModelWorker.train(hand, { onProgress: p => { if (asked === key) at = p; } }).then(t => {
-          if (asked !== key) return;
-          train = t;
-          took = (Date.now() - since) / 1000;
-        }, e => { if (asked === key) train = { error: e.message || String(e) }; });
-      }
+      setTimeout(ask, SETTLE, key, hand);
     }
-    // Nothing to price on: the read failed, or is still under way.
-    if (!train) train = TrainingView.unread();
-    TrainWindow.mark(found, TrainRules.marks(train), train ? TrainRules.legend(train) : null, train ? null : HandBar.progress(TrainingView.waitsAt(at, 'cards')));
-    marked = true;
+    const known = answer();
+    return { marks: TrainRules.marks(known), line: known && TrainRules.legend(known), bar: known ? null : HandBar.progress(TrainingView.waitsAt(at, 'cards')) };
   }
+  // The answer, or that there is nothing to price on: the read failed.
+  const answer = () => train || TrainingView.unread();
+
+  const marks = TrainWindow.keep(judge);
+  TrainingView.onChange(marks.changed);
+  Player.onGate(marks.changed);
+
+  /** What to do with the hand in the open window (TrainRules' pick); null while it is priced, and with none open. */
+  const pick = () => asked && answer() ? TrainRules.pick(answer()) : null;
 
   /** What the marks last priced, in words; for the diagnostics. */
   const report = () => !asked ? 'no hand priced' : !train ? 'pricing' : train.error ? `not priced (${train.error})`
     : `${train.best == null ? 'no card to take' : `take slot ${train.best + 1}`}, ${train.pricing === 'done' ? 'with the plan' : 'where everyone is'}, `
       + `${train.careers} careers, in ${took?.toFixed(1)} s (careers ${((train.ms?.sim || 0) / 1000).toFixed(1)} s)`;
 
-  return { keep, report };
+  return { look: marks.look, pick, report };
 })();

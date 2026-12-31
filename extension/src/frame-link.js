@@ -37,8 +37,13 @@ const FrameLink = (() => {
   // The frame now: { el, port (once it said it is there), waiting (messages
   // for it until then), began, readyMs, pinged (not answered yet), waited }.
   let frame = null, next = 1, lost = 0, lastLoss = null, permissions = null, settings = {}, watching = false;
+  // How often each setting was written here, by name.
+  const writes = new Map();
   // The site's newest version, as last heard: { at, of (this version, which asked), version, page }.
   let latest = null;
+  // Told when note() may say something else.
+  const noted = new Set();
+  const tellNote = () => { for (const fn of noted) fn(); };
   // Requests not yet answered, by id: { message, resolve, reject }. Those for the newest version, by id. Model workers, by id.
   const requests = new Map(), asks = new Map(), workers = new Map();
 
@@ -102,7 +107,7 @@ const FrameLink = (() => {
   // and each time the page is seen again (it may have been allowed meanwhile).
   function askGranted() {
     ext.runtime.sendMessage({ kind: 'irish-tools:permissions' })
-      .then(answer => { permissions = answer || { error: 'no answer' }; }, error => { permissions = { error: error?.message || String(error) }; });
+      .then(answer => { permissions = answer || { error: 'no answer' }; }, error => { permissions = { error: error?.message || String(error) }; }).then(tellNote);
   }
 
   // Takes a frame off. One that had said it was there was lost: what it
@@ -212,17 +217,19 @@ const FrameLink = (() => {
   function lookForNewer() {
     if (EXTENSION_BUILD.updatesItself) return;
     const kept = get(LATEST, null);
-    if (kept?.of === SCRIPT_VERSION && Date.now() - kept.at < LATEST_EVERY && Date.now() >= kept.at) { latest = kept; return; }
+    if (kept?.of === SCRIPT_VERSION && Date.now() - kept.at < LATEST_EVERY && Date.now() >= kept.at) { latest = kept; tellNote(); return; }
     askLatest().then(found => {
       if (!/^\d+(\.\d+){0,3}$/.test(found.version)) return;
       latest = { at: Date.now(), of: SCRIPT_VERSION, version: found.version, page: found.page };
       set(LATEST, latest);
+      tellNote();
     }, () => { /* asked again on the next page */ });
   }
 
   const get = (name, fallback) => Object.hasOwn(settings, name) ? structuredClone(settings[name]) : fallback;
   function set(name, value) {
     settings[name] = structuredClone(value);
+    writes.set(name, (writes.get(name) || 0) + 1);
     ext.storage.local.set({ [name]: value }).catch(() => { /* not kept */ });
   }
 
@@ -249,12 +256,23 @@ const FrameLink = (() => {
     return `${state}${lost ? ` · frame lost ${lost}× (last: ${lastLoss})` : lastLoss ? ` · last frame failed: ${lastLoss}` : ''} · allowed: ${granted}${site}`;
   }
 
+  function take(name, value) {
+    if (value === undefined) delete settings[name]; else settings[name] = value;
+  }
+  // The browser tells this page of its own writes too, some time after each: of one that a later write has already replaced as well.
+  // So a setting written here is read again instead, and left alone when it was written once more meanwhile (that write is told of too).
+  function reread(name) {
+    const n = writes.get(name);
+    ext.storage.local.get(name).then(kept => { if (writes.get(name) === n) take(name, kept[name]); }, () => { /* stays as it is */ });
+  }
+
   // The settings read, then kept in step with other tabs.
   const settled = ext.storage.local.get(null).then(all => { settings = all; }, () => { /* starts from none */ }).then(() => {
     ext.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local') return;
       for (const [name, { newValue }] of Object.entries(changes)) {
-        if (newValue === undefined) delete settings[name]; else settings[name] = newValue;
+        if (writes.has(name)) reread(name);
+        else take(name, newValue);
       }
     });
   });
@@ -262,6 +280,6 @@ const FrameLink = (() => {
   askGranted();
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') askGranted(); });
 
-  return { settled, worker, extension: { name: `${EXTENSION_BUILD.browser} extension`, request, get, set, note, report } };
+  return { settled, worker, extension: { name: `${EXTENSION_BUILD.browser} extension`, request, get, set, note, onNote: fn => { noted.add(fn); }, report } };
 })();
 const EXTENSION = FrameLink.extension;

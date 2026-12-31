@@ -34,12 +34,14 @@
 #     all runs inside one async function,
 #     which reads the extension's settings before the script starts.
 #     EXTENSION_BUILD says which browser it is for.
-#   - Chrome's alone: page.js, run in the page's own world, before content.js
-#     and the game's own scripts. Chrome shows a content script neither the
-#     game's components (React's fibers on its elements) nor the page's
-#     fetch, so page.js reads them for it: GameData, PageProbes and
-#     extension/src/page-main.js, inside one function. Chrome's @host also
-#     has extension/src/page-link.js, content.js's side of that talk.
+#   - page.js, run in the page's own world, before content.js and the game's
+#     own scripts. A content script is shown neither the game's components
+#     (React's fibers on its elements) nor the page's fetch, so page.js reads
+#     them for it, hears of React's updates and follows the game's own copy
+#     of its data: GameData, PageProbes, extension/src/react-updates.js,
+#     live-data.js and page-main.js, inside one function.
+#     content.js's side of that talk is extension/src/page-link.js, after
+#     frame-link.js at @host.
 #   - site-link.js, run on the tools' own website: it gives the site a
 #     player's tools and plan, which it can't see, when the site asks.
 #   - frame.html and frame.js, the frame; options.html and options.js, the
@@ -124,8 +126,8 @@ for target in "${targets[@]}"; do
   version=$commit_version
   [[ $target != store ]] || version+=.1
   case $target in
-    firefox|store) browser=Firefox host=(extension/src/frame-link.js) updates_itself=true latest=null page=$site ;;
-    chrome) browser=Chrome host=(extension/src/frame-link.js extension/src/page-link.js) updates_itself=false latest="'${site}latest.json'" page="${site}#chrome" ;;
+    firefox|store) browser=Firefox updates_itself=true latest=null page=$site ;;
+    chrome) browser=Chrome updates_itself=false latest="'${site}latest.json'" page="${site}#chrome" ;;
   esac
 
   # The content script.
@@ -133,7 +135,7 @@ for target in "${targets[@]}"; do
   while read -r part; do
     case $part in
       ''|'#'*) ;;
-      @host) parts+=("${host[@]}") ;;
+      @host) parts+=(extension/src/frame-link.js extension/src/page-link.js) ;;
       @settled) parts+=(extension/src/settled.js) ;;
       @model-worker) parts+=("$parts_dir/model-worker.js") ;;
       *) parts+=("$part") ;;
@@ -153,17 +155,17 @@ for target in "${targets[@]}"; do
   } > "$out/content.js"
   node --check "$out/content.js"
 
-  # Chrome's script in the page's own world, and its service worker.
+  # The script in the page's own world, and Chrome's service worker.
+  {
+    printf "// The Irish tools' script in the game's own page, for the extension's content script: written by extension/build.sh.\n(() => {\n"
+    for part in userscript/src/game-data.js userscript/src/page-probes.js extension/src/react-updates.js extension/src/live-data.js extension/src/page-main.js; do
+      printf '\n// --- %s ---\n' "$(basename "$part")"
+      cat -- "$part"
+    done
+    printf '\n})();\n'
+  } > "$out/page.js"
+  node --check "$out/page.js"
   if [[ $target == chrome ]]; then
-    {
-      printf "// The Irish tools' script in the game's own page, for the Chrome extension's content script: written by extension/build.sh.\n(() => {\n"
-      for part in userscript/src/game-data.js userscript/src/page-probes.js extension/src/page-main.js; do
-        printf '\n// --- %s ---\n' "$(basename "$part")"
-        cat -- "$part"
-      done
-      printf '\n})();\n'
-    } > "$out/page.js"
-    node --check "$out/page.js"
     printf "// Chrome's service worker: the extension's background.\nimportScripts('sites.js', 'background.js');\n" > "$out/service-worker.js"
   fi
 
@@ -182,6 +184,11 @@ for target in "${targets[@]}"; do
   node - "$out/manifest.json" "$target" "$version" "$worker" "$chrome_key" <<'JS'
 const fs = require('node:fs'), [file, target, version, worker, key] = process.argv.slice(2);
 const game = ['https://app.warera.io/*'];
+// The page's own world first: it goes under the game's fetch before the game's scripts start.
+const tools = [
+  { matches: game, js: ['page.js'], run_at: 'document_start', world: 'MAIN' },
+  { matches: game, js: ['content.js'], run_at: 'document_start' },
+];
 const website = { matches: ['https://we.hawtre.net/*'], js: ['site-link.js'], run_at: 'document_start' };
 const common = {
   manifest_version: 3,
@@ -208,7 +215,7 @@ const manifest = target !== 'chrome' ? {
     gecko_android: { strict_min_version: '142.0' },
   },
   background: { scripts: ['sites.js', 'background.js'] },
-  content_scripts: [{ matches: game, js: ['content.js'], run_at: 'document_start' }, website],
+  content_scripts: [...tools, website],
   content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'" },
   action: { default_title: 'Irish tools', default_icon: 'icon.svg', default_popup: 'options.html' },
 } : {
@@ -219,12 +226,7 @@ const manifest = target !== 'chrome' ? {
   minimum_chrome_version: '111',
   icons: { 16: 'icon-16.png', 32: 'icon-32.png', 48: 'icon-48.png', 128: 'icon-128.png' },
   background: { service_worker: 'service-worker.js' },
-  // The page's own world first: it goes under the game's fetch before the game's scripts start.
-  content_scripts: [
-    { matches: game, js: ['page.js'], run_at: 'document_start', world: 'MAIN' },
-    { matches: game, js: ['content.js'], run_at: 'document_start' },
-    website,
-  ],
+  content_scripts: [...tools, website],
   content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
   action: { default_title: 'Irish tools', default_icon: { 16: 'icon-16.png', 32: 'icon-32.png' }, default_popup: 'options.html' },
 };

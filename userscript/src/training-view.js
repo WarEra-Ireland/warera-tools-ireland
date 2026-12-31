@@ -31,6 +31,9 @@ const TrainingView = (() => {
   let hurried = false;
   // How long the last summary took, in milliseconds: reading, then until the planner's steps, then until whole.
   let timing = null;
+  // Told when what a hand waits for changed: the reading, the team the worker has, or why there is none.
+  const changes = new Set();
+  const tell = () => { for (const fn of changes) fn(); };
 
   // --- Reading and working out ---
 
@@ -48,7 +51,7 @@ const TrainingView = (() => {
   async function load({ hurry = false } = {}) {
     hurried = hurry;
     const token = ++loadToken, began = performance.now(), mine = () => token === loadToken;
-    const at = (stage, note = '') => { if (mine()) { busy = { stage, note }; render(); } };
+    const at = (stage, note = '') => { if (mine()) { busy = { stage, note }; render(); tell(); } };
     const { _id, username } = Player.me();
     asked = username;
     error = '';
@@ -63,10 +66,11 @@ const TrainingView = (() => {
       if (!mine()) return;
       const readAt = Date.now(), readMs = performance.now() - began;
       let planned = null;
-      at('plan');
       // The better plans the planner found on earlier reads, kept with the extension, whose script on the site passes them on there.
       const plans = `kept-plans:${team.user._id}`;
+      // Known before the reading is said to be over, so a hand waiting for it is never told of the team before.
       given = { at: readAt, username };
+      at('plan');
       // The hands rerolled today make the next reroll dearer.
       const last = await ModelWorker.summary({ team, market, rerolls: HireMarks.rerollsToday(), kept: Bridge.get(plans, null), longer: !hurried }, {
         onKept: kept => Bridge.set(plans, kept),
@@ -91,6 +95,7 @@ const TrainingView = (() => {
     coming = null;
     busy = null;
     render();
+    tell();
   }
 
   // --- Drawing ---
@@ -108,7 +113,8 @@ const TrainingView = (() => {
   }
 
   // The view waits for the game to load the player and the alliance to answer, and follows who they are.
-  GameData.onChange(names => { if (names.includes('user.getMe')) render(); });
+  // A hit or a meal changes neither.
+  GameData.onChange((names, answers) => { if (names.some((name, i) => name === 'user.getMe' && !answers[i].inPlace)) { render(); tell(); } });
   Player.onGate(render);
   Guide.onChange(render);
   // Something was done that changes what the rest is worth: read again, the last list staying meanwhile.
@@ -131,10 +137,16 @@ const TrainingView = (() => {
     hidden() { visible = false; },
     /** When the employees of the player playing were last read for a whole summary, or null. */
     readAt: () => whole && whole.username === Player.me()?.username ? whole.at : null,
+    /** Calls fn() when teamAt, unread or waitsAt may answer something else. */
+    onChange(fn) { changes.add(fn); },
     /** When the team the worker has for the player playing was read, or null: hands are judged on it before its summary is whole. */
     teamAt: () => given && given.username === Player.me()?.username ? given.at : null,
     /** Why the last read or summary failed, or null. */
     failed: () => error || null,
+    /** Whether the employees are being read. */
+    reading: () => ['player', 'companies', 'employees'].includes(busy?.stage),
+    /** Reads them again however fresh they are, unless they are being read: for a hand that shows they are behind the game. */
+    again() { if (Player.gate().ok && !api.reading()) load({ hurry: true }); },
     /** For a hand in one of the game's windows: { error } when there is no team to judge it on and none is being read, or null. */
     unread: () => error && !busy && !api.teamAt() ? { error: `your employees couldn't be read: ${error}` } : null,
     /** And what it waits for (HandBar.progress's `at`): what the worker said, `at`, else what reading is at, else `then`, its own stage. */

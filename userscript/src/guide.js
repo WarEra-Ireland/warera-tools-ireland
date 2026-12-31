@@ -7,8 +7,9 @@
  *  press is GuideRules'; this module hears the game's answers (GameData),
  *  looks at the page (PageProbes' guide), and draws.
  *
- *  It presses nothing: the player does every step. The one thing it does of
- *  itself is scroll the thing to press into view, once.
+ *  It presses nothing and scrolls nothing: the player does both. What is to
+ *  be pressed out of sight has an arrow at the edge it is beyond, and the
+ *  bar a Show button, which goes there.
  *
  *  After a step that changes what the rest is worth (a card, a hire, a
  *  firing, the last of the plan) the employees are read again in the
@@ -20,22 +21,25 @@
  *  onChange(fn), onStale(fn)   the list changed; the team should be read again
  */
 const Guide = (() => {
-  const TAG = 'data-irish-guide', RING = 'data-irish-ring', OWN = `[${TAG}], [${RING}]`;
-  // The page is looked at when it changes: this soon after, and with this many times as long as a look takes between
-  // two, fewer right after a press. Changes nothing on the page shows are found by a look now and then.
-  const SOON_MS = 60, REST = 6, REST_PRESSED = 2, PRESSED_MS = 1200, IDLE_MS = 2000, IDLE_REST = 40, SCROLL_MS = 150;
+  const TAG = 'data-irish-guide', RING = 'data-irish-ring';
+  // The page is looked at after React's updates: this soon, and with this many times as long as a look takes between two,
+  // fewer right after a press. The game's countdowns are updates too: while looks find what the ones before did, each waits
+  // longer than the last, up to IDLE_MS, until a press, an answer of the game's or more or fewer elements. What no update
+  // told of is found by a look every IDLE_MS, or every BLIND_MS where updates aren't heard.
+  const EDGE = 8, SOON_MS = 60, REST = 6, REST_PRESSED = 2, PRESSED_MS = 1200, IDLE_MS = 2000, BLIND_MS = 500, IDLE_REST = 40, SCROLL_MS = 150;
+  // A window of the game's slides in for a quarter of a second; after this long it is taken to be in place, whatever it says.
+  const ARRIVE_MS = 600;
   // For how long after a page opens the guide goes on by itself.
   const RESUME_MS = 30 * 60 * 1000;
-  // What of the page's elements tells of a change, besides which there are.
-  const TELLING = ['class', 'id', 'disabled', 'aria-modal', 'data-visible'];
   // An open window of the game's: drawn beside its page, over it, so nothing under it is to be pressed.
   const PAGE = '#__next', WINDOW = '[role="dialog"][aria-modal="true"]:not([data-visible="false"])', BESIDE = `body > :not(${PAGE})`;
   // Facts kept to lay over later reads.
   const FACTS = 400;
   // Moves named in the list for a step not being done yet.
   const FEW = 3;
-  // Between a step done and the team read again: the server may show it late.
-  const SETTLE_MS = 4000;
+  // Between a step done and the team read again: the server may show it late. While a window is open it waits on, and
+  // looks this often whether it still is.
+  const SETTLE_MS = 4000, OPEN_MS = 500;
   const KEPT = 'guide';
   const GROUPS = { now: 'Do now', plan: 'Assignments', energy: 'Spend energy' };
   const esc = escapeHtml;
@@ -46,7 +50,7 @@ const Guide = (() => {
   // The player's tools with some use left, as the game last listed them: { at, ids }; and those its tool window didn't have, by when.
   let tools = null;
   const lost = new Map();
-  let aimed = null, timer = null, staleAt = 0, trouble = null;
+  let aimed = null, timer = null, trouble = null;
   // The looks at the page so far and what they took, in milliseconds, all told and the longest: those at all of it, and those after a change; for the diagnostics.
   const whole = { looks: 0, spent: 0, longest: 0 }, quick = { looks: 0, spent: 0, longest: 0 };
   const changes = new Set(), stale = new Set();
@@ -60,17 +64,20 @@ const Guide = (() => {
   GameData.onChange((names, answers) => {
     const { data, at } = answers[names.lastIndexOf('tool.getMine')] || {};
     if (Array.isArray(data?.free)) { tools = { at, ids: ToolHistory.usable(data) }; check(); }
+    // What was bought for a step is there.
+    if (aimed?.key.startsWith('buy') && Player.INVENTORIES.some(name => names.includes(name))) news();
     if (!team) return;
-    let news = false;
+    let told = false;
     names.forEach((name, i) => {
-      if (!GuideRules.ACTS.includes(name) && !GuideRules.READS.includes(name)) return;
+      // What the game lays over its own copy once a step is accepted says no more than the step itself.
+      if (answers[i].inPlace || (!GuideRules.ACTS.includes(name) && !GuideRules.READS.includes(name))) return;
       for (const fact of GuideRules.factsOf(name, answers[i].input, answers[i].data, team, answers[i].at)) {
         facts.push(fact);
         GuideRules.apply(team, fact);
-        news = true;
+        told = true;
       }
     });
-    if (!news) return;
+    if (!told) return;
     facts = facts.slice(-FACTS);
     settle();
   });
@@ -81,7 +88,17 @@ const Guide = (() => {
   const planned = new Set();
   const missing = id => !planned.has(id) && (lost.get(id) > list.at || (tools?.at > list.at && !tools.ids.includes(id)));
   const wrong = () => !!list && GuideRules.lacks(list.steps, team, missing);
-  const check = () => { if (wrong()) staleAt = Date.now() - SETTLE_MS - 1; };
+  const check = () => { if (wrong()) readAgain(0); };
+
+  // Has the team read again in `ms`, once no window is open; the last one to ask says when.
+  let reading = null;
+  function readAgain(ms) {
+    clearTimeout(reading);
+    reading = setTimeout(() => {
+      reading = null;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) readAgain(OPEN_MS); else tell(stale);
+    }, ms);
+  }
 
   const isDone = step => GuideRules.done(step, team);
   const open = () => list ? list.steps.filter(s => !isDone(s) && !skipped.has(s.id)) : [];
@@ -96,11 +113,12 @@ const Guide = (() => {
       // The plan was made as a whole: it is read again after the last of it.
       if (step.group !== 'plan' || !open().some(s => s.group === 'plan')) fresh = true;
     }
-    if (fresh) staleAt = Date.now();
+    if (fresh) readAgain(SETTLE_MS);
     const left = open();
     if (!left.some(s => s.id === current)) current = left[0]?.id ?? null;
     if (on && !left.length && list.whole) stop({ finished: true });
     draw();
+    news();
     tell(changes);
   }
 
@@ -142,19 +160,15 @@ const Guide = (() => {
     keepOn();
     // On a phone the drawer lies over what is to be pressed.
     if (!quiet && Dock.covers()) Dock.close();
-    watcher?.disconnect();
-    watcher = new MutationObserver(changed);
-    watcher.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: TELLING });
     look();
     tell(changes);
   }
 
   function stop({ finished: all = false } = {}) {
     on = false;
-    watcher?.disconnect();
     clearTimeout(timer);
     timer = null;
-    aimed = target = drop = far = null;
+    aimed = target = drop = far = panel = null;
     place();
     untag();
     if (!all) skipped = new Set();
@@ -175,10 +189,15 @@ const Guide = (() => {
 
   // --- Looking at the page ---
 
-  // The element an aim names, and where it was scrolled to already.
-  let target = null, drop = null, shownKey = null;
-  // The list to scroll to what it doesn't draw yet, and the key it was scrolled for already.
-  let far = null, reached = null;
+  // The elements an aim names.
+  // `aimKey`: what is aimed at now; `beatKey`: what the ring last beat for.
+  let target = null, drop = null, aimKey = null, beatKey = null;
+  // The list to scroll to what it doesn't draw yet, and how far down that is.
+  let far = null;
+  // The open window on top, whose buttons at its foot the bar keeps off.
+  let panel = null, panelAt = 0;
+  // Whether the player is dragging what the ring is on: then the way is to where it goes.
+  let held = false;
 
   // When the next look is due, when the last one ended and what it took, and when the player last pressed something.
   // `freshAt`: the last look that took nothing about the page as known from the ones before; `scrolled`: the last scroll.
@@ -190,17 +209,30 @@ const Guide = (() => {
     due = at;
     timer = setTimeout(look, ms);
   }
-  // A look for something new on the page: soon, but never so often that the page is held up by it.
+  // Looks in a row that found what the one before did, what the last one found, and how many elements the page had then.
+  let alike = 0, before = null, size = 0;
+  // All the page's elements, whose number the browser keeps.
+  let all = null;
+  // A look for what may be new on the page: soon, but never so often that the page is held up by it.
   function wake() {
-    const now = performance.now(), rest = took * (now - pressed < PRESSED_MS ? REST_PRESSED : REST);
+    const now = performance.now(), hurry = now - pressed < PRESSED_MS;
+    const rest = Math.max(took * (hurry ? REST_PRESSED : REST), hurry || !alike ? 0 : Math.min(SOON_MS * 2 ** alike, IDLE_MS));
     plan(Math.max(SOON_MS, ended + rest - now));
+  }
+  // Something is new for certain.
+  function news() {
+    if (!on) return;
+    alike = 0;
+    wake();
     stir();
   }
-  const mine = node => node.nodeType === 1 && node.matches(OWN);
-  const changed = records => {
-    if (records.some(r => r.type === 'attributes' ? !r.target.closest(OWN) : [...r.addedNodes, ...r.removedNodes].some(n => !mine(n)))) wake();
-  };
-  let watcher = null;
+  // One of React's updates, which may be no more than a countdown's: the ring is only put right with the next drawing then.
+  function updated() {
+    if (!on) return;
+    if (all.length !== size || performance.now() - pressed < PRESSED_MS) { news(); return; }
+    wake();
+    frame = frame || requestAnimationFrame(step);
+  }
 
   function look() {
     clearTimeout(timer);
@@ -215,6 +247,9 @@ const Guide = (() => {
       trouble = null;
       // The game goes on to the next hand by itself: the guide follows it there.
       const top = data.windows.at(-1);
+      const was = panel;
+      panel = top ? els[top.at] || null : null;
+      if (panel !== was) panelAt = began;
       if (top?.kind === 'train' || top?.kind === 'recruit') {
         const about = s => top.kind === 'train' ? ['hand', 'train'].includes(s.kind) && s.emp === top.emp : s.kind === 'recruit' && s.company === top.company;
         const step = list.steps.find(s => s.id === current);
@@ -223,25 +258,26 @@ const Guide = (() => {
       }
       const step = list.steps.find(s => s.id === current);
       if (!step) { target = drop = far = null; draw(); return; }
-      const was = aimed?.key;
-      aimed = GuideRules.aim(step, team, data, { path: location.pathname.replace(/(.)\/$/, '$1'), from: aimed, duration: formatDuration, judging: judging(), wrong: wrong() });
+      const stage = aimed?.key;
+      aimed = GuideRules.aim(step, team, data, { path: location.pathname.replace(/(.)\/$/, '$1'), from: aimed, duration: formatDuration, pick: pickOf(top), held: Player.inventory()?.items.basics ?? null, wrong: wrong() });
       if (aimed.lost && !lost.has(aimed.lost)) { lost.set(aimed.lost, Date.now()); ToolHistory.gone(aimed.lost); check(); }
-      target = aimed.at == null ? null : els[aimed.at] || null;
-      drop = aimed.drop == null ? null : els[aimed.drop] || null;
+      target = drawn(els[aimed.at]);
+      drop = drawn(els[aimed.drop]);
       far = aimed.reach && els[aimed.reach.at] ? { list: els[aimed.reach.at], part: aimed.reach.part } : null;
-      tag(aimed.tags.map(t => ({ ...t, el: els[t.at] })).filter(t => t.el));
+      tag(aimed.tags.map(t => ({ ...t, el: drawn(els[t.at]) })).filter(t => t.el));
       const key = `${current}|${aimed.key}`;
       house(ring, target);
       house(ringTo, drop);
-      if (target && key !== shownKey) { shownKey = key; beat(); if (!inSight(target)) bring(target); }
-      // Once for each time its window is open: the player may scroll away from it.
-      if (far && reached !== current) { reached = current; reach(far); plan(SOON_MS); }
-      if (!aimed.key.startsWith('tool') || aimed.key === 'tool:open') reached = null;
-      if (was !== aimed.key) tell(changes);
+      if (key !== aimKey) { aimKey = key; held = false; if (target && Dock.covers(target)) Dock.close(); }
+      if (stage !== aimed.key) tell(changes);
+      const seen = [key, target, drop, panel, aimed.text, aimed.tags.map(t => `${t.tone}|${t.text}`).join()];
+      alike = before?.every((x, i) => x === seen[i]) ? alike + 1 : 0;
+      before = seen;
     } catch (error) {
       trouble = String(error?.message || error).slice(0, 160);
       target = drop = far = null;
     }
+    size = all.length;
     draw();
     place();
     stir();
@@ -252,11 +288,27 @@ const Guide = (() => {
     tally.looks++;
     tally.spent += took;
     tally.longest = Math.max(tally.longest, took);
-    plan(Math.max(IDLE_MS, took * IDLE_REST));
+    plan(Math.max(PAGE_LINK.hears() ? IDLE_MS : BLIND_MS, took * IDLE_REST));
   }
 
-  // Whether the marks on the hand in the open Train or Recruit window are still being worked out.
-  const judging = () => [...document.querySelectorAll('[data-irish-train], [data-irish-hire]')].some(m => m.textContent.includes('…'));
+  // What the marks say of the hand in the open Train or Recruit window. Null while they are being worked out, and with
+  // any other window. They have looked at the window with each of React's updates: where those aren't heard, now.
+  function pickOf(top) {
+    const marks = top?.kind === 'train' ? TrainMarks : top?.kind === 'recruit' ? HireMarks : null;
+    if (!PAGE_LINK.hears()) marks?.look();
+    return marks?.pick() ?? null;
+  }
+
+  // What is seen of an element: itself, or what is in it when it has no box of its own. The game puts such elements round
+  // whatever its tutorial can point at, an employee's row among them, and the component's first element is then one of those.
+  function drawn(el) {
+    let at = el;
+    while (at && getComputedStyle(at).display === 'contents') at = [...at.children].find(c => getComputedStyle(c).display !== 'none');
+    return at || el || null;
+  }
+
+  // Whether the open window is still sliding in, from below the screen on a phone: where its buttons are says nothing yet.
+  const arriving = () => !!panel?.isConnected && performance.now() - panelAt < ARRIVE_MS && (!panel.hasAttribute('data-visible') || panel.getAnimations().length > 0);
 
   // Whether an element can be seen: its middle on the screen, and some of it under nothing but the tools' tab.
   function inSight(el) {
@@ -272,19 +324,63 @@ const Guide = (() => {
       return !!on && (el.contains(on) || on.contains(el) || Dock.holds(on));
     });
   }
-  // Scrolled into view at once (a smooth scroll stalls on a busy phone), the drawer closed when it lies over it there.
+  // For the Show button: scrolled into view at once (a smooth scroll stalls on a busy phone), the drawer closed when it lies over it there.
   function bring(el) {
     el.scrollIntoView({ block: 'center', behavior: 'instant' });
     if (Dock.covers(el)) Dock.close();
   }
 
-  // Scrolls the box a long list is in to a part of it.
+  // For the same button: scrolls the box a long list is in to a part of it.
   function reach({ list: long, part }) {
     let box = long.parentElement;
     while (box && !(box.scrollHeight > box.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
     if (!box) return;
     const b = long.getBoundingClientRect();
     box.scrollTop += b.top + b.height * part - box.getBoundingClientRect().top - box.clientHeight / 2;
+  }
+
+  const scrolls = (el, s = getComputedStyle(el)) => el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(s.overflowY) || el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(s.overflowX);
+  // What stays put as the page scrolls and lies over a place: one of the game's own bars, not what `el` is in.
+  function lidAt(x, y, el) {
+    for (let up = document.elementFromPoint(x, y); up && up !== document.body && !up.contains(el); up = up.parentElement) {
+      if (/fixed|sticky/.test(getComputedStyle(up).position)) return up;
+    }
+    return null;
+  }
+  // The way to an element out of sight, or to `part` of a long list: { dir, box (what is to be scrolled, as seen), el }, or null.
+  function wayOf(el, part = null) {
+    const b = el.getBoundingClientRect(), screen = { top: 0, bottom: innerHeight, left: 0, right: innerWidth }, boxes = [];
+    if (!b.width) return null;
+    for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+      if (scrolls(up)) boxes.push(up.getBoundingClientRect());
+      if (getComputedStyle(up).position === 'fixed') break;
+    }
+    boxes.push(screen);
+    const y = b.top + b.height * part, thing = part == null ? b : { top: y, bottom: y, left: b.left, right: b.right };
+    const way = GuideRules.wayTo(thing, boxes), box = boxes[way?.at ?? boxes.length - 1];
+    if (way) return { dir: way.dir, box, el };
+    // On the screen, but under one of the game's bars.
+    const mid = (thing.top + thing.bottom) / 2;
+    return part == null && !Dock.covers(el) && !inSight(el) && lidAt((b.left + b.right) / 2, mid, el) ? { dir: mid < innerHeight / 2 ? 'up' : 'down', box, el } : null;
+  }
+
+  // The arrow at the edge what is to be pressed is beyond, clear of the game's bars and the guide's own.
+  function point() {
+    const way = !on || bar.hidden || arriving() ? null : far ? wayOf(far.list, far.part) : !target?.isConnected ? null
+      : (held ? null : wayOf(target)) || (drop?.isConnected ? wayOf(drop) : null);
+    arrow.hidden = !way;
+    if (!way) { arrow.dataset.says = ''; return; }
+    const { dir, box, el } = way, says = `${el === drop ? 'Drag' : 'Scroll'} ${dir}`;
+    if (arrow.dataset.says !== says) {
+      arrow.dataset.says = says;
+      arrow.innerHTML = `<div data-dir="${dir}"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 4v15M5 12l7 7 7-7" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><span>${says}</span></div>`;
+    }
+    const w = arrow.offsetWidth, h = arrow.offsetHeight, top = Math.max(0, box.top), bottom = Math.min(innerHeight, box.bottom), left = Math.max(0, box.left), right = Math.min(innerWidth, box.right);
+    const x = dir === 'left' ? left + EDGE : dir === 'right' ? right - w - EDGE : (left + right - w) / 2;
+    let y = dir === 'up' ? top + EDGE : dir === 'down' ? bottom - h - EDGE : (top + bottom - h) / 2;
+    const own = bar.getBoundingClientRect(), under = at => at < own.bottom && at + h > own.top || [at, at + h].some(edge => lidAt(x + w / 2, Math.min(innerHeight - 1, Math.max(0, edge)), el));
+    if (dir === 'up' || dir === 'down') for (const by = dir === 'up' ? EDGE : -EDGE, start = y; Math.abs(y - start) < (bottom - top) / 2 && under(y);) y += by;
+    arrow.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
   }
 
   // A few beats of the ring where it is new, then it stays still.
@@ -319,8 +415,9 @@ const Guide = (() => {
 
   // --- Drawing ---
 
+  // Over the game's page, and under the drawer.
   const CSS = `
-    .gd-bar { position: fixed; z-index: 4; left: 50%; transform: translateX(-50%); width: min(440px, calc(100vw - 16px)); padding: 8px 10px; background: var(--page); border-radius: 8px;
+    .gd-bar { position: fixed; z-index: 2; left: 50%; transform: translateX(-50%); width: min(440px, calc(100vw - 16px)); padding: 8px 10px; background: var(--page); border-radius: 8px;
       box-shadow: 0 0 0 1px var(--line), 0 4px 18px rgb(0 0 0 / .7); }
     .gd-bar[data-at="bottom"] { bottom: calc(10px + env(safe-area-inset-bottom, 0px)); }
     .gd-bar[data-at="top"] { top: calc(10px + env(safe-area-inset-top, 0px)); }
@@ -333,9 +430,16 @@ const Guide = (() => {
     .gd-bar .key { flex: none; min-height: 30px; padding: 0 9px; font-size: .75rem; }
     .gd-bar .key.main { color: var(--go); }
     .gd-bar .track { height: 4px; margin-top: 8px; }
-    .gd-bar[hidden] { display: none; }
+    .gd-bar[hidden], .gd-way[hidden] { display: none; }
+    .gd-way { position: fixed; z-index: 1; left: 0; top: 0; pointer-events: none; }
+    .gd-way > div { display: flex; align-items: center; gap: 6px; padding: 6px 12px 6px 8px; border-radius: 999px; background: var(--page); color: ${GameLook.schemes.green.lit}; font-weight: 700; white-space: nowrap;
+      box-shadow: 0 0 0 2px ${GameLook.schemes.green.lit}, 0 4px 18px rgb(0 0 0 / .7); animation: gd-nudge .6s ease-in-out 8 alternate; }
+    .gd-way [data-dir="up"] { --by: 0, -6px; } .gd-way [data-dir="down"] { --by: 0, 6px; } .gd-way [data-dir="left"] { --by: -6px, 0; } .gd-way [data-dir="right"] { --by: 6px, 0; }
+    .gd-way [data-dir="up"] svg { rotate: 180deg; } .gd-way [data-dir="left"] svg { rotate: 90deg; } .gd-way [data-dir="right"] svg { rotate: -90deg; }
+    @keyframes gd-nudge { to { transform: translate(var(--by)); } }
+    @media (prefers-reduced-motion: reduce) { .gd-way > div { animation: none; } }
   `;
-  let bar = null, farewell = 0;
+  let bar = null, arrow = null, farewell = 0;
 
   // The rings are drawn in the game's page, beside what they mark, so that
   // the browser scrolls them with it: drawn over the page, they would
@@ -360,7 +464,7 @@ const Guide = (() => {
       const s = getComputedStyle(up), placed = s.position !== 'static' || s.transform !== 'none';
       if (placed) { home = up; free = false; }
       if (s.position === 'fixed' || s.position === 'sticky') break;
-      if (up.scrollHeight > up.clientHeight + 1 && /auto|scroll/.test(s.overflowY) || up.scrollWidth > up.clientWidth + 1 && /auto|scroll/.test(s.overflowX)) {
+      if (scrolls(up, s)) {
         if (home) break;
         free = true;
       }
@@ -372,8 +476,9 @@ const Guide = (() => {
 
   function mount() {
     const box = document.createElement('div');
-    box.innerHTML = `<div class="gd-bar" data-at="bottom" role="status" aria-label="Next step" hidden></div>`;
-    bar = box.firstElementChild;
+    box.innerHTML = `<div class="gd-bar" data-at="bottom" role="status" aria-label="Next step" hidden></div><div class="gd-way" aria-hidden="true" hidden></div>`;
+    [bar, arrow] = box.children;
+    all = document.getElementsByTagName('*');
     ring = ringed('press', 'solid');
     ringTo = ringed('drop', 'dashed');
     Dock.over(box, CSS);
@@ -388,8 +493,12 @@ const Guide = (() => {
     });
     const heed = { capture: true, passive: true };
     // What a press changes is looked at sooner than other changes.
-    document.addEventListener('click', () => { if (on) { pressed = performance.now(); wake(); } }, heed);
-    document.addEventListener('visibilitychange', () => { if (on) wake(); });
+    document.addEventListener('click', () => { if (on) { pressed = performance.now(); news(); } }, heed);
+    document.addEventListener('pointerdown', e => { held = on && !!drop && !!target?.contains(e.target); }, heed);
+    for (const end of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) addEventListener(end, () => { if (held) { held = false; sight(); } }, heed);
+    document.addEventListener('visibilitychange', news);
+    PAGE_LINK.onUpdate(updated);
+    HandMarks.onVerdict(news);
     addEventListener('resize', () => { if (on) { stir(); sight(); } }, heed);
     document.addEventListener('scroll', () => { if (on) { scrolled = performance.now(); sight(); } }, heed);
   }
@@ -410,16 +519,18 @@ const Guide = (() => {
   // The rings kept on what they mark for a moment, frame by frame, after anything that can move it on the page: a
   // window sliding in, a card opening above it. Scrolling needs none of it.
   const STIR_MS = 500;
-  let frame = 0, until = 0;
+  let frame = 0, until = 0, stirred = false;
   function stir() {
     until = performance.now() + STIR_MS;
+    stirred = true;
     frame = frame || requestAnimationFrame(step);
-    function step() {
-      frame = 0;
-      if (!on) return;
-      settleRings();
-      if (performance.now() < until) frame = requestAnimationFrame(step);
-    }
+  }
+  function step() {
+    frame = 0;
+    if (!on) return;
+    settleRings();
+    if (performance.now() < until) frame = requestAnimationFrame(step);
+    else if (stirred) { stirred = false; draw(); place(); }
   }
 
   // Each ring moved by how far it is from where it belongs, wherever it is placed from.
@@ -439,13 +550,29 @@ const Guide = (() => {
     }
   }
 
-  // The rings on what they mark, and the bar on whichever end of the page is clear of it.
+  // The rings on what they mark, the bar on whichever end of the page is clear of it and, where it can be, of the open window's foot, and the arrow to it when it is out of sight.
   function place() {
     settleRings();
     const b = target?.isConnected && !bar.hidden && inSight(target) ? target.getBoundingClientRect() : null;
-    if (!b) return;
-    const h = bar.offsetHeight + 20, low = b.bottom > innerHeight - h, high = b.top < h;
-    if (low && bar.dataset.at === 'bottom' && !high) bar.dataset.at = 'top';
+    if (!bar.hidden) clear(b);
+    point();
+    if (b && beatKey !== aimKey) { beatKey = aimKey; beat(); }
+  }
+  // Whether the bar at the bottom would lie over a button of the open window that stays put as its content scrolls:
+  // Pick, Hire, Close. They are pressed next, or by a player who wants something else.
+  function footUnder(h) {
+    if (!panel?.isConnected) return false;
+    const { left, right } = bar.getBoundingClientRect();
+    return [...panel.querySelectorAll('button, [type="button"]')].some(el => {
+      const b = el.getBoundingClientRect();
+      if (!b.width || b.bottom <= innerHeight - h || b.top >= innerHeight || b.right <= left || b.left >= right) return false;
+      for (let up = el.parentElement; up && up !== panel; up = up.parentElement) if (scrolls(up)) return false;
+      return true;
+    });
+  }
+  function clear(b) {
+    const h = bar.offsetHeight + 20, low = !!b && b.bottom > innerHeight - h, high = !!b && b.top < h;
+    if (bar.dataset.at === 'bottom' && !high && (low || footUnder(h))) bar.dataset.at = 'top';
     else if (high && bar.dataset.at === 'top' && !low) bar.dataset.at = 'bottom';
   }
 
@@ -458,12 +585,13 @@ const Guide = (() => {
     if (!step) {
       for (const el of [ring, ringTo]) el.style.display = 'none';
       bar.hidden = !last;
+      arrow.hidden = true;
       bar.dataset.html = '';
       if (last) { bar.innerHTML = `<div class="gd-top"><b class="verb go">✓</b><span class="gd-who">${esc(last)}</span></div>`; farewell = setTimeout(() => { bar.hidden = true; }, 5000); }
       return;
     }
     const t = GuideRules.title(step, team), { n, of } = progress();
-    const away = target ? !inSight(target) : !!far;
+    const away = !arriving() && (target ? !inSight(target) : !!far);
     const say = trouble ? "Can't read the game's page. Follow the list in the drawer instead." : aimed?.text || 'Looking at the page…';
     const html = `<div class="gd-top"><b class="verb ${t.tone || 'go'}">${esc(t.verb)}</b><span class="gd-who">${esc(t.who)}</span><small>${n + 1} of ${of}</small>
         <button type="button" class="key" data-guide="stop" aria-label="Stop guiding" title="Stop guiding">✕</button></div>
@@ -538,13 +666,11 @@ const Guide = (() => {
     return false;
   }
 
-  /** Called often: asks for the team again once what was done has settled and no window is open; goes on after a reload. */
+  /** To be called when the page or the player is another: goes on after a reload, for which the team has to be read. */
   function keep() {
-    if (!on && !list && Player.gate().ok) {
-      const kept = Bridge.get(KEPT, null);
-      if (kept && Date.now() - kept.at < RESUME_MS) TrainingView.ensure();
-    }
-    if (staleAt && Date.now() - staleAt > SETTLE_MS && !document.querySelector('[role="dialog"][aria-modal="true"]')) { staleAt = 0; tell(stale); }
+    if (on || list || !Player.gate().ok) return;
+    const kept = Bridge.get(KEPT, null);
+    if (kept && Date.now() - kept.at < RESUME_MS) TrainingView.ensure();
   }
 
   const told = ({ looks, spent, longest }) => `${looks} looks${looks ? ` (${(spent / looks).toFixed(1)} ms each, ${longest.toFixed(0)} at most)` : ''}`;

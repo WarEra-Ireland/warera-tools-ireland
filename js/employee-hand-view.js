@@ -165,6 +165,9 @@ const EmployeeHandView = (() => {
     const v = value * ppValue / days;
     return `${v < 0 ? '−' : '+'}₿${num(Math.abs(v))}/day`;
   }
+  // A card's figure (EmployeeSummary.handFigures) per day, or "about 0" for a
+  // loss the careers can't tell from nothing.
+  const figureText = (f, days, ppValue) => Summary.aboutNothing(f) ? 'about 0' : perDayText(f.value, days, ppValue);
 
   // Long shot's hit: the model deals the hit first and the miss after,
   // whatever each is worth (a hit can be worth less than a miss). Null for
@@ -195,7 +198,8 @@ const EmployeeHandView = (() => {
    * The hand as the game shows it, with each card's figure as a footer
    * (`pick`, the verdict's: the careers' figure once they are in, the price
    * until then, muted while they run). The bars share one scale, with a
-   * tick at zero; the whisker is a careers figure's 95% sampling range.
+   * tick at zero; the whisker is a careers figure's 95% sampling range. A
+   * loss is red, or gray and "about 0" when that range reaches zero.
    *   rarity, ppValue   the hand's, and the market's value of a PP
    *   running           the hand waits for its first careers
    *   esc               escapes text for HTML
@@ -212,7 +216,8 @@ const EmployeeHandView = (() => {
     return `<div class="tr-hand-view" style="--tier: var(--tr-${rarity})">${hand.map(x => {
       const f = figures.get(x) || null;
       const isBest = x === best, isClose = closes.includes(x);
-      const daily = f ? perDayText(f.value, hand.days, ppValue) : null;
+      const daily = f ? figureText(f, hand.days, ppValue) : null;
+      const nothing = !!f && Summary.aboutNothing(f), loss = !!f && f.value < 0 && !nothing;
       const leftOut = x.leftOut ? `${esc(traitName(x.leftOut))} not counted` : '';
       const idle = esc(recruiterNote(x, on));
       // A Long contract's move, where its figure counts it.
@@ -233,7 +238,7 @@ const EmployeeHandView = (() => {
           : f.unseen ? `The careers found that no card of this hand changes anything for ${on.who} where ${hand.kept && !hand.counted ? 'they work now' : 'the plan puts them'}, so the price stands.`
           : 'The careers\' figure replaces it once they are in.'}`;
       const range = !f ? '' : `<div class="tr-gc-range" aria-hidden="true"><i class="tr-gc-zero" style="left:${pct(0)}"></i>
-        <i class="tr-gc-fill${f.value < 0 ? ' neg' : ''}${running && !f.careers ? ' muted' : ''}" style="left:${pct(Math.min(0, f.value))};width:${(Math.abs(at(f.value) - at(0))).toFixed(2)}%"></i>
+        <i class="tr-gc-fill${loss ? ' neg' : ''}${nothing || running && !f.careers ? ' muted' : ''}" style="left:${pct(Math.min(0, f.value))};width:${(Math.abs(at(f.value) - at(0))).toFixed(2)}%"></i>
         ${f.ci ? `<i class="tr-gc-whisk" style="left:${pct(f.value - f.ci)};width:${(at(f.value + f.ci) - at(f.value - f.ci)).toFixed(2)}%"></i>` : ''}</div>`;
       return `<div class="tr-gc${isBest ? ' best' : isClose ? ' close' : ''}"${x.when ? ` title="${esc(x.when)}"` : ''}>
         ${isBest ? '<span class="tr-take">TAKE</span>' : isClose ? '<span class="tr-take tr-close" title="Within sampling error of the card to take. More careers can tell them apart.">CLOSE</span>' : ''}
@@ -241,7 +246,7 @@ const EmployeeHandView = (() => {
         <div class="tr-gc-face">${face(x)}</div>
         <div class="tr-gc-value">
           ${!f ? `<div class="tr-gc-pp muted">not priced</div><div class="tr-gc-note">${esc(x.note || 'depends on the trait')}</div>`
-            : `<div class="tr-gc-pp${f.value < 0 ? ' neg' : ''}${running && !f.careers ? ' pending' : ''}" title="${esc(title)}">${leftOut ? '<em>at least</em> ' : ''}<span class="tr-gc-num">${rolled ? '≈ ' : ''}${daily || `${signedPP(f.value)} PP`}</span>${rolled ? ' <em>avg</em>' : ''}${f.careers ? '' : ' <em>price</em>'}</div>
+            : `<div class="tr-gc-pp${loss ? ' neg' : nothing ? ' muted' : ''}${running && !f.careers ? ' pending' : ''}" title="${esc(title)}">${leftOut ? '<em>at least</em> ' : ''}<span class="tr-gc-num">${rolled && !nothing ? '≈ ' : ''}${daily || `${signedPP(f.value)} PP`}</span>${rolled && !nothing ? ' <em>avg</em>' : ''}${f.careers ? '' : ' <em>price</em>'}</div>
                ${daily ? `<div class="tr-gc-note">${signedPP(f.value)} PP</div>` : ''}
                ${range}${odds}
                ${leftOut ? `<div class="tr-gc-note">${leftOut}</div>` : ''}
@@ -256,6 +261,6 @@ const EmployeeHandView = (() => {
     }).join('')}</div>`;
   }
 
-  return { STAT, STAT_SHORT, statGainText, longShotPct, effectText, basisText, verdict, refineLine, cards, perDayText };
+  return { STAT, STAT_SHORT, statGainText, longShotPct, effectText, basisText, verdict, refineLine, cards, figureText };
 })();
 if (typeof module !== 'undefined') module.exports = EmployeeHandView;

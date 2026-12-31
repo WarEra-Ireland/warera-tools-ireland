@@ -4,8 +4,8 @@
 # function. Three lines are the build's own:
 #   @host          what the script runs in: the extension's link to its
 #                  frame (extension/src/frame-link.js), which starts reading
-#                  the settings, and in Chrome its link to its script in the
-#                  page's own world (extension/src/page-link.js)
+#                  the settings, and its link to its script in the page's
+#                  own world (extension/src/page-link.js)
 #   @settled       where the settings must have been read: GameData
 #                  listening and holding the game's first answers, then the
 #                  wait for the settings (extension/src/settled.js)
@@ -25,6 +25,8 @@ js/fighting-inputs.js
 userscript/src/game-data.js
 @settled
 userscript/src/game-look.js
+userscript/src/live-marks.js
+userscript/src/game-windows.js
 userscript/src/player.js
 userscript/src/dock.js
 userscript/src/item-tiles.js
@@ -43,6 +45,7 @@ userscript/src/guide.js
 userscript/src/tool-history.js
 userscript/src/training-view.js
 userscript/src/hand-bar.js
+userscript/src/hand-marks.js
 userscript/src/hire-rules.js
 userscript/src/candidate-cards.js
 userscript/src/hire-marks.js
@@ -58,5 +61,12 @@ userscript/src/damage-outlook.js
 userscript/src/damage-view.js
 userscript/src/damage-ranges.js
 userscript/src/battle-bonus.js
+userscript/src/players.js
+userscript/src/reading-marks.js
+userscript/src/row-readings.js
+userscript/src/battle-ties.js
+userscript/src/group-builds.js
+userscript/src/profile-readings.js
 userscript/src/battle-intel.js
+userscript/src/pill-check.js
 userscript/src/main.js

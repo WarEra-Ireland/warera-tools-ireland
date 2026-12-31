@@ -433,7 +433,14 @@ const FightingView = (() => {
   }
 
   // The view waits for the game to load the player and the alliance to answer, and follows who they are.
-  GameData.onChange(names => { if (names.some(n => Player.INVENTORIES.includes(n) || n === 'inventory.equippedItems' || n === 'user.getMe')) render(); });
+  // Of what the game changes by itself, only the items held and those worn are shown here.
+  let stock = [];
+  GameData.onChange((names, answers) => {
+    if (!names.some(n => Player.INVENTORIES.includes(n) || n === 'inventory.equippedItems' || n === 'user.getMe')) return;
+    const before = stock;
+    stock = [Player.inventory()?.items, [...Player.equipped()].join()];
+    if (answers.some(a => !a.inPlace) || stock.some((x, i) => x !== before[i])) render();
+  });
   Player.onGate(render);
   new PerformanceObserver(entries => {
     if (entries.getEntries().some(entry => FightingList.marketEvent(entry.name))) purchaseCompleted();

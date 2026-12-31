@@ -4,7 +4,8 @@
  *  best they own and in gear they could buy, as bars, up to all they own
  *  with every coin they have put into more. Builds that cost more than
  *  their coins are drawn apart, under a line. In a pill's debuff each bar
- *  goes on to what they could do once it ends.
+ *  goes on to what they could do once it ends. With no health or food left
+ *  for a hit, the bars are what they could do once both are full again.
  *
  *  The bars are DamageRules'. This module reads what they need from the
  *  tools' server (the gear worn, the player's gear transactions, what gear
@@ -89,15 +90,15 @@ const DamageView = (() => {
   // --- What the bars need ---
 
   let configRead = null;
-  /** The game's configuration, from the game when it has loaded it; null until it is here. */
-  function config() {
+  /** The game's configuration, from the game when it has loaded it; null until it is here. It is asked for unless `ask` is false. */
+  function config(ask = true) {
     const loaded = GameData.get('gameConfig.getGameConfig');
     if (loaded?.items && loaded.skills) return loaded;
-    if (!configRead) {
+    if (!configRead && ask) {
       configRead = { value: null };
       trpc('gameConfig.getGameConfig', {}, { retry: true }).then(c => { configRead.value = c; }, () => { configRead = null; });
     }
-    return configRead.value;
+    return configRead?.value ?? null;
   }
 
   let goodsRead = null;
@@ -226,28 +227,34 @@ const DamageView = (() => {
    * what its ammunition, food and pill cost, or null; the last one of kind
    * 'all' has all their gear and coins to fight with), spend, wealth, cash, ends
    * (when the debuff they are in does, or null), own (whether it is the
-   * player's own profile) }.
+   * player's own profile), full (with nothing left to fight with now:
+   * DamageRules.refilled()'s, `ends` then being its time; else null) }.
    */
-  function figures(user, { worn, spares, spend }, { priced, prices }, settings, tax) {
-    const f = user.fight;
+  function figures(user, gear, goods, settings, tax) {
+    const f = user.fight, now = valued(user, f, f.rested ? new Date(f.buffs.debuffEndAt).getTime() : null, gear, goods, settings, tax);
+    const full = most(now.builds.at(-1)) ? null : DamageRules.refilled(f, settings);
+    return { ...(full ? valued(user, { ...f, rested: full }, full.at, gear, goods, settings, tax) : now), full };
+  }
+  // The figures of a fighter `f`, whose `rested` is how they are at `ends`.
+  function valued(user, f, ends, { worn, spares, spend }, { priced, prices }, settings, tax) {
     const builds = DamageRules.builds(f, { worn, spares, goods: priced, config: settings, tax });
     for (const b of builds) {
       const ammo = b.ammo && (b.kind !== 'now' || DamageRules.shoots(worn?.weapon)) ? b.hits * prices[b.ammo] : 0;
       const cost = ammo + b.food * prices[DamageRules.FOOD] + (b.pill && b.hits ? prices[b.pill] : 0);
       b.supplies = Number.isFinite(cost) ? cost : null;
     }
-    const now = f.at, ends = f.rested ? new Date(f.buffs.debuffEndAt).getTime() : null;
+    const now = f.at;
     const kit = DamageOutlook.kit(f, { worn, spares, value: user.gearValue, cash: user.cash, tax, goods: priced, config: settings, until: ends ?? now });
     const all = DamageOutlook.at(kit, now, now).most, later = ends === null ? null : DamageOutlook.at(kit, now, ends).most;
-    const most = (key) => Math.max(...builds.filter(b => b.gear <= (user.cash || 0)).map(b => b[key]));
-    builds.push({ kind: 'all', damage: Math.max(all, most('damage')), plain: null, later: ends === null ? null : Math.max(later, most('later')), gear: 0, supplies: null });
+    const within = (key) => Math.max(...builds.filter(b => b.gear <= (user.cash || 0)).map(b => b[key]));
+    builds.push({ kind: 'all', damage: Math.max(all, within('damage')), plain: null, later: ends === null ? null : Math.max(later, within('later')), gear: 0, supplies: null });
     return { builds, spend, wealth: user.wealth, cash: user.cash, ends, own: !!user.own };
   }
 
   // --- The panel ---
 
   const most = (b) => b.later ?? b.damage;
-  const figure = (x) => `<b>${x ? short(x) : 'spent'}</b>`;
+  const figure = (x) => `<b>${x ? short(x) : 'none'}</b>`;
   // Whose it is: the player's own profile speaks to them.
   const they = (own) => own ? 'you' : 'they', their = (own) => own ? 'your' : 'their';
   const name = (b, own) => b.kind === 'all' ? `All ${their(own)} gear and cash` : b.kind === 'now' ? 'Wearing now' : b.kind === 'owned' ? `Best ${they(own)} own`
@@ -259,10 +266,10 @@ const DamageView = (() => {
     return `<div class="kit"><div class="kit" style="margin:0" role="img" aria-label="${esc(words)}">${pieces.map(p => p
       ? `<span style="background:${GameLook.ground(p.rarity)}"><img src="${esc(GameLook.gearPicture(p.slot, p.code))}" alt="">${p.n > 1 ? `<b>×${p.n}</b>` : ''}</span>` : '<span></span>').join('')}</div>${b.kind === 'bought' && b.own ? `<em>+ ${their(own)} own gear</em>` : ''}</div>`;
   }
-  function build(b, widest, left, own) {
+  function build(b, widest, left, own, full) {
     const wide = (x) => `${Math.max(0, x / widest * 100).toFixed(2)}%`;
     const bar = widest ? `<div class="bar" aria-hidden="true"><i class="now" style="width:${wide(b.damage)}"></i>${b.later === null ? '' : `<i class="later" style="width:${wide(b.later - b.damage)}"></i>`}${b.plain ? `<i class="plain" style="left:${wide(b.plain)}"></i>` : ''}</div>` : '';
-    const total = b.later === null ? figure(b.damage) + (b.plain ? ` · no pill ${short(b.plain)}` : '') : `${figure(b.damage)} now → ${figure(b.later)} in ${left}`;
+    const total = b.later === null ? figure(b.damage) + (b.plain ? ` · no pill ${short(b.plain)}` : '') : full ? figure(b.later) : `${b.damage ? `${figure(b.damage)} now → ` : ''}${figure(b.later)} in ${left}`;
     return `<div class="build${widest ? '' : ' over'}"><div class="line"><span class="name">${name(b, own)}</span>
       <span class="${b.gear ? 'pay' : 'free'}">${b.kind === 'all' ? `the most ${they(own)} can do` : b.gear ? `${coins(b.gear)} · ${b.pieces} piece${b.pieces === 1 ? '' : 's'}` : 'no gear to buy'}</span></div>${b.set ? kit(b, own) : ''}${bar}
       <div class="line under"><span>${total}</span><span>${b.supplies == null ? '' : `${coins(b.supplies)} ${b.pill ? 'ammo, food, pill' : 'ammo and food'}`}</span></div></div>`;
@@ -273,31 +280,34 @@ const DamageView = (() => {
   /**
    * The bar's inside for `m`, figures()'s or null while there are none, as
    * markup: what they do in what they wear, up to the most they can do, in
-   * the debuff once it ends. `rough` marks the figures as an estimate.
+   * the debuff once it ends, and with nothing left once their bars are full.
+   * `rough` marks the figures as an estimate.
    */
   function barHtml(m, { open = false, rough = false } = {}, now = Date.now()) {
     const way = `<span class="way" aria-hidden="true">${open ? '▴' : '▾'}</span>`;
     if (!m?.builds) return `<span class="words"><span>Damage</span>${way}</span>`;
     const worn = m.builds[0], full = most(m.builds.at(-1)), left = leftUntil(m.ends, now);
     const wide = (x) => `${(full ? Math.min(1, x / full) * 100 : 0).toFixed(1)}%`;
-    const say = (x) => `<b>${x ? (rough ? '≈' : '') + short(x) : 'spent'}</b>`;
+    const say = (x) => `<b>${x ? (rough ? '≈' : '') + short(x) : 'none'}</b>`;
     return `<i class="rest"></i>${worn.later === null ? '' : `<i class="later" style="width:${wide(worn.later)}"></i>`}<i class="now" style="width:${wide(worn.damage)}"></i>
-      <span class="words"><span>Damage ${say(worn.damage)}</span> <span>${left ? `in ${left}` : 'all in'} ${say(full)}${way}</span></span>`;
+      <span class="words"><span>${m.builds.at(-1).damage ? `Damage ${say(worn.damage)}` : 'No damage left'}</span> <span>${full ? `${left ? `in ${left}` : 'all in'} ${say(full)}` : ''}${way}</span></span>`;
   }
 
   /** The opened panel's inside for `m`: { wait, own }, { error } or figures()'s, as markup. */
   function html(m, now = Date.now()) {
     if (m.wait) return `<div class="note" role="status">Reading ${their(m.own)} gear…</div>`;
     if (m.error) return `<div class="note line" role="status"><span>${esc(m.error)}</span><button type="button" class="retry" data-retry>Retry</button></div>`;
-    const { builds, spend, wealth, cash = 0, ends, own } = m, within = builds.filter(b => b.gear <= cash), over = builds.filter(b => b.gear > cash);
+    const { builds, spend, wealth, cash = 0, ends, own, full } = m, within = builds.filter(b => b.gear <= cash), over = builds.filter(b => b.gear > cash);
     const widest = Math.max(1, ...within.map(most)), left = leftUntil(ends, now);
-    const since = spend.since === null ? '' : Figures.day(spend.since, { timeZone: 'UTC' });
-    return `${left ? `<div class="key"><span><i class="now"></i>now, in the debuff</span><span><i class="later"></i>in ${left}, with a new pill</span></div>`
+    // Nothing now and no refill to look ahead to: bars would all be empty.
+    if (!most(builds.at(-1))) return `<div class="note" role="status">${own ? 'You have' : 'They have'} no health or food left for a hit.</div>`;
+    const then = full && (full.phase === 'debuff' ? ', in the debuff' : builds[0].pill ? ', with a pill' : '');
+    return `${full ? `<div class="key"><span>No damage left now</span><span><i class="later"></i>in ${left}, health and food full${then}</span></div>`
+        : left ? `<div class="key"><span><i class="now"></i>now, in the debuff</span><span><i class="later"></i>in ${left}, with a new pill</span></div>`
         : builds[0].plain ? '<div class="key"><span><i class="now"></i>with a pill</span><span><i class="plain"></i>without one</span></div>' : ''}
-      <div class="means"><div><b>${Number.isFinite(wealth) ? `₿${short(wealth)}` : '—'}</b>wealth</div><div><b>${coins(cash)}</b>cash</div><div><b>${coins(spend.day)}</b>most on gear in a day</div></div>
-      ${within.map(b => build(b, widest, left, own)).join('')}
-      ${over.length ? `<div class="cut">More than the cash ${they(own)} have</div>${over.map(b => build(b, 0, left, own)).join('')}` : ''}
-      <div class="note">All food eaten, before battle bonuses.${left ? ` The later figure counts the health and food ${they(own)} win back by then.` : ''}${since ? ` Gear read back to ${since}.` : ''}</div>`;
+      <div class="means"><div><b>${Number.isFinite(wealth) ? `₿${short(wealth)}` : '—'}</b>wealth</div><div><b>${coins(cash)}</b>cash</div><div><b>${coins(spend)}</b>most on gear in a day</div></div>
+      ${within.map(b => build(b, widest, left, own, full)).join('')}
+      ${over.length ? `<div class="cut">More than the cash ${they(own)} have</div>${over.map(b => build(b, 0, left, own, full)).join('')}` : ''}`;
   }
 
   function create() {
@@ -335,13 +345,19 @@ const DamageView = (() => {
       looking = false;
       if (bar.isConnected) draw();
     }
-    function draw() {
+    // Reads what is missing or old, and draws. Drawing alone never asks for anything.
+    function follow() {
       const settings = config();
       if (settings && open && !busy && !error && !(read && Date.now() - read.at < GEAR_MS)) load(settings);
       // Once read in full, that stands for as long as the profile is open.
       if (settings && !open && !read && !looking && Date.now() >= lookAt) look(settings);
+      if (open) taxOf(true);
+      draw();
+    }
+    function draw() {
+      const settings = config(false);
       // Worked out again only for a new reading of the gear or the player, or the tax once it is known.
-      const from = read || seen, tax = taxOf(open), state = from && settings ? `${!!read} ${from.at} ${tax} ${JSON.stringify(user.fight)}` : '';
+      const from = read || seen, tax = taxOf(false), state = from && settings ? `${!!read} ${from.at} ${tax} ${JSON.stringify(user.fight)}` : '';
       if (state !== at) {
         at = state;
         worked = null;
@@ -363,12 +379,12 @@ const DamageView = (() => {
       open = !open;
       // Folded again before it was all read: the rest is left.
       if (!open && busy) { run++; busy = false; }
-      draw();
+      follow();
     });
     box.addEventListener('click', e => {
       if (!e.target.closest('[data-retry]')) return;
       error = null; read = null; at = null;
-      draw();
+      follow();
     });
     return {
       /** The panel, seen only while it is open, and the bar that opens it. */
@@ -378,6 +394,8 @@ const DamageView = (() => {
        * `tax(ask)` gives their country's market tax, 0 while it isn't known: with `ask` it is read, once the panel is open.
        */
       show(next, tax) { user = next; taxOf = tax; draw(); },
+      /** Reads what the figures shown need, where that is missing or old, and counts down the times: to be called about twice a second. */
+      follow,
       close() { open = false; run++; host.remove(); bar.remove(); },
       report: () => !open ? `folded, ${read ? 'read' : seen ? 'estimated' : looking ? 'loading' : 'no estimate'}`
         : error ? `failed (${error})` : busy ? 'loading' : read ? `${read.gear.moves} gear transactions` : 'waiting',

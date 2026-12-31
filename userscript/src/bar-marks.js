@@ -8,21 +8,25 @@
  *  amount: amber when it is lost at the next tick, red when a debuff holds
  *  the bar back. A bar with nothing to use is left as the game drew it.
  *
- *  The game changes a bar in place as the player fights, eats or works,
- *  without loading anything, so each bar is read from the component that
- *  draws it: the bar's own, which is given the value, the size and the
- *  refill, under the one that names the skill. A bar of anything else has
- *  no such component over it and is left alone. The next tick is the time
- *  the game loaded for its own countdown, and the debuff the player's.
+ *  Each bar is read from the component that draws it: the bar's own, which
+ *  is given the value, the size and the refill, under the one that names
+ *  the skill. A bar of anything else has no such component over it and is
+ *  left alone. Marks are kept by LiveMarks, so they move with the bar as
+ *  the player fights, eats or works. The next tick is the time the game
+ *  loaded for its own countdown, and the debuff the player's.
  */
 const BarMarks = (() => {
   const MARK = 'data-irish-bar';
   // A bar's fill, as the game draws one: a box scaled along its track.
   const FILL = 'div[style*="scaleX("]';
+  // The two buttons that hit in a battle, which draw the health bar again, small, on their lower edge.
+  const HIT_BUTTONS = '[id="attacker-hit-button"],[id="defender-hit-button"]';
   // The smallest track, in pixels, a tag can sit on and leave the bar's own figure to be read.
   const TAG_HEIGHT = 12, TAG_WIDTH = 120;
-  // The bars of the last look: { skill, value, why, marked }.
-  let last = [];
+  // The bars of the last look: { skill, value, why, el }. The picture of food by the hunger bar, for a mark that says to eat.
+  let last = [], foodIcon = null;
+  // The return timer's place and what it is to say, while there is one: { clock, plan }.
+  let timed = null;
 
   GameData.want('gameConfig.getDates');
   GameData.want('gameConfig.getGameConfig');
@@ -77,7 +81,7 @@ const BarMarks = (() => {
       event.preventDefault();
       event.stopPropagation();
       action();
-      keep();
+      marks.look();
     };
     return button;
   }
@@ -87,10 +91,11 @@ const BarMarks = (() => {
   function countdown(root) {
     for (let node = root; node.parentElement && node.parentElement !== document.body; node = node.parentElement) {
       for (const row of node.parentElement.children) {
-        if (row === node || !row.firstElementChild || row.clientHeight > 40 || !row.clientHeight) continue;
-        const first = row.firstElementChild;
-        if (/^(?:\d+\s*m\s*)?(?:\d+\s*s)?$/.test(first.textContent.trim()) &&
-            /\d/.test(first.textContent) && first.querySelector('svg') && getComputedStyle(row).display === 'flex')
+        // Drawn anew, the countdown comes after our button.
+        const first = row === node ? null : row.firstElementChild === trigger ? trigger?.nextElementSibling : row.firstElementChild;
+        // What makes the browser lay the page out comes last: this can be looked for at every update.
+        if (first?.querySelector('svg') && /^(?=.*\d)(?:\d+\s*m\s*)?(?:\d+\s*s)?$/.test(first.textContent.trim()) &&
+            row.clientHeight && row.clientHeight <= 40 && getComputedStyle(row).display === 'flex')
           return first;
       }
     }
@@ -145,8 +150,18 @@ const BarMarks = (() => {
     document.body.append(panel);
   }
 
-  function planner(root, plan, now) {
-    if (anchor !== root || !trigger?.isConnected || !panel?.isConnected) createPlanner(root);
+  // Keeps the button beside the countdown, and says on it and in the panel
+  // what `plan` comes to. `sized`: the row may have another width now.
+  function planner(root, plan, now, sized) {
+    if (!trigger || !panel?.isConnected) createPlanner(root);
+    else if (anchor !== root || trigger.parentElement !== root.parentElement) {
+      // The game drew its row anew: the button goes along, with the panel as it was.
+      const focused = document.activeElement === trigger;
+      anchor = root;
+      root.after(trigger);
+      if (focused) trigger.focus({ preventScroll: true });
+      sized = true;
+    }
     const minutes = Math.ceil((returnAt - now) / 60000);
     const hours = Math.ceil(minutes / 60);
     const duration = !returnAt ? 'Auto' : (minutes >= 60 ? Math.floor(minutes / 60) + 'h' : '') +
@@ -162,7 +177,7 @@ const BarMarks = (() => {
     // While the panel is open the button keeps its caption: a new one would
     // change its width, move the header's row and the panel with it. The
     // panel says the same, and the button catches up once it is closed.
-    if (panel.hidden && (trigger.dataset.caption !== caption || trigger.dataset.width !== String(root.parentElement.clientWidth))) {
+    if (panel.hidden && (trigger.dataset.caption !== caption || (sized && trigger.dataset.width !== String(root.parentElement.clientWidth)))) {
       trigger.dataset.width = root.parentElement.clientWidth;
       trigger.dataset.caption = caption;
       trigger.textContent = caption;
@@ -197,134 +212,155 @@ const BarMarks = (() => {
   }
 
   document.addEventListener('pointerdown', e => {
-    if (panel && !panel.hidden && !panel.contains(e.target) && !trigger.contains(e.target)) open(false);
+    if (panel && !panel.hidden && !panel.contains(e.target) && !trigger.contains(e.target)) { open(false); marks.changed(); }
   }, true);
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && panel && !panel.hidden) { open(false); trigger.focus(); }
+    if (e.key === 'Escape' && panel && !panel.hidden) { open(false); trigger.focus(); marks.changed(); }
   });
 
-  // Draws a bar's mark, or with nothing to use takes it off. The stripes
-  // and the notch go in the bar's track, which clips them to its shape; the
-  // tag over the bar's far end, where the game writes the refill. All of it
-  // lets clicks through to the bar. True when the bar carries a mark.
-  function mark(fill, bar, plan, foodIcon, timer) {
-    const track = fill.parentElement, root = track?.parentElement;
-    if (!root) return false;
-    let band = track.querySelector(`:scope > [${MARK}]`), tag = root.querySelector(`:scope > [${MARK}]:not([data-irish-meal])`);
-    let meal = root.querySelector(':scope > [data-irish-meal]');
-    if (!plan) { band?.remove(); tag?.remove(); meal?.remove(); return false; }
-    // Attack and Defend centre a small HP track on their lower edge.
-    // Leave its number visible and use the space alongside the track.
-    const button = bar.skill === 'health' && /^\/battle\//.test(location.pathname)
-      ? root.closest('button,[role="button"]') : null;
-    const space = button ? Math.floor(button.getBoundingClientRect().right - root.getBoundingClientRect().right) : 0;
-    const beside = space >= 28;
-    const tagged = !timer && (beside || (track.clientHeight >= TAG_HEIGHT && track.clientWidth >= TAG_WIDTH));
-    const from = share(plan.target / bar.max), to = share(bar.value / bar.max), text = plan.hits
-      ? `${plan.hits} hit${plan.hits === 1 ? '' : 's'}` : `use ${BarRules.amount(plan.use)}`;
-    const showMeal = beside && plan.meals > 0;
-    const sign = [plan.why, from, to, text, tagged, space, bar.reverse, plan.meals, !!foodIcon].join('|');
-    if (!showMeal) meal?.remove();
-    else if (meal?.getAttribute(MARK) !== sign) {
-      meal?.remove();
-      meal = document.createElement('span');
-      meal.setAttribute(MARK, sign);
-      meal.setAttribute('data-irish-meal', '');
-      meal.setAttribute('aria-label', 'Eat ' + plan.meals + ' food');
-      meal.style.cssText = GameLook.badge('red', true) + 'position:absolute;right:calc(100% + 2px);top:50%;'
-        + 'transform:translateY(-50%);height:15px;z-index:2;pointer-events:none;gap:2px;padding:0 2px;font-size:10px';
-      meal.append(foodIcon ? foodIcon.cloneNode(true) : 'Eat ', String(plan.meals));
-      root.append(meal);
-    }
-    if (!plan.use) { band?.remove(); tag?.remove(); return showMeal; }
-    if (band?.getAttribute(MARK) === sign && !!tag === tagged) return true;
-    const near = bar.reverse ? 'right' : 'left', far = bar.reverse ? 'left' : 'right';
-    if (!band) {
-      if (getComputedStyle(track).position === 'static' || getComputedStyle(root).position === 'static') return false;
-      band = document.createElement('div');
-      track.append(band);
-    }
-    band.setAttribute(MARK, sign);
-    band.style.cssText = `position:absolute;top:0;bottom:0;${near}:${from}%;width:${Math.max(0, to - from)}%;min-width:2px;pointer-events:none;`
-      + 'background:repeating-linear-gradient(135deg,rgb(0 0 0/.7) 0 2px,transparent 2px 4px);'
-      + `box-shadow:inset ${bar.reverse ? '-2px' : '2px'} 0 0 #fff;transition:${near} .3s ease,width .3s ease;`;
-    band.style.display = from >= to ? 'none' : '';
-    if (!tagged) { tag?.remove(); return true; }
-    if (!tag) {
-      tag = document.createElement('span');
-      root.append(tag);
-    }
-    tag.setAttribute(MARK, sign);
-    tag.style.cssText = `position:absolute;top:0;${far}:0;height:100%;z-index:2;pointer-events:none;`
-      + `${GameLook.badge(plan.why === 'debuff' ? 'red' : 'amber', true)}line-height:1;`;
-    if (beside) {
-      tag.style.cssText += 'right:auto;left:calc(100% + 2px);top:50%;transform:translateY(-50%);height:15px;'
-        + 'padding:0 2px;font-size:10px;letter-spacing:normal;text-transform:none;font-variant-numeric:tabular-nums;';
-      tag.setAttribute('aria-label', text);
-      tag.textContent = text;
-      if (tag.offsetWidth > space - 3) tag.textContent = '×' + plan.hits;
-    } else {
-      tag.removeAttribute('aria-label');
-      tag.textContent = text;
-    }
-    return true;
-  }
+  // --- The marks on the bars ---
 
-  /** Takes every mark off the page. */
-  function clear() {
-    removePlanner();
-    for (const el of document.querySelectorAll(`[${MARK}]`)) el.remove();
+  // A bar's track and what stands beside it. Attack and Defend centre a small
+  // health track on their lower edge: `space` is what is left of the button
+  // to its right.
+  function size(fill) {
+    const track = fill.parentElement, root = track.parentElement, button = root.closest('button,[role="button"]');
+    return { width: track.clientWidth, height: track.clientHeight,
+      space: button ? Math.floor(button.getBoundingClientRect().right - root.getBoundingClientRect().right) : 0 };
   }
 
   /**
-   * Looks at the bars on the page and marks them as they stand now: called
-   * again and again, since the game redraws them at any time. Nothing is
-   * read until the player is known to be one the tools are for.
+   * What each bar is to carry, from what the game gave it and what the tools
+   * know of the player: { why (BarRules.plan's), from and to
+   * (the stretch to use, in % of the track; null for none), text, short (for
+   * where the text doesn't fit), tag ('over' the bar's end, 'beside' it, or
+   * null), space, reverse, meals (food to eat, said beside the bar; 0 for
+   * none), icon }. Null for a bar with nothing to use.
    */
-  function keep() {
-    try {
-      last = [];
-      if (!document.querySelector(FILL)) return removePlanner();
-      if (!Player.gate().ok) { clear(); return; }
-      const now = Date.now(), tick = time(GameData.get('gameConfig.getDates')?.nextRegenAt), { buffEnd, debuffEnd } = Player.effects();
-      // Each fill's bar, as the bar's component and the skill's over it were given it.
-      const { data: bars, els: fills } = PageProbes.read('bars', document, FILL);
-      const armor = Player.me()?.skills?.armor;
-      const base = GameData.get('gameConfig.getGameConfig')?.battle?.healthCost ??
-        Math.max(0, ...bars.filter(b => b.skill === 'health').map(b => b.minimum || 0));
-      const cost = base * (1 - (armor?.totalAfterSoftCap ?? armor?.total ?? 0) / 100);
-      const hunger = bars.find(b => b.skill === 'hunger');
-      const timing = { now, tick, buffEnd, debuffEnd, returnAt: deadline(now) };
-      const header = bars.find(b => b.skill === 'health' && fills[b.at].parentElement.clientWidth >= TAG_WIDTH &&
-        !fills[b.at].closest('[data-intel]') && !/attack|defend/i.test(fills[b.at].closest('button,[role="button"]')?.textContent || ''));
-      const clock = header && (anchor?.isConnected && anchor.parentElement.parentElement.contains(fills[header.at]) ? anchor : countdown(fills[header.at]));
-      let mounted = false;
-      const allowance = hunger && BarRules.plan({ ...hunger, ...timing })?.use;
-      const foodIcon = hunger && fills[hunger.at].parentElement.parentElement.querySelector('svg');
-      const meals = allowance ? Math.min(allowance, Math.floor(hunger.value)) : 0;
-      for (const { at, ...bar } of bars) {
-        let plan = BarRules.plan({ ...bar, ...timing });
-        if (bar.skill === 'health' && plan) {
-          plan = BarRules.fight(plan, bar.value, cost, meals);
-        }
-        const timer = clock?.parentElement.parentElement.contains(fills[at]);
-        if (clock && header.at === at && plan) { planner(clock, plan, now); mounted = true; }
-        last.push({ skill: bar.skill, value: bar.value, why: plan?.use ? plan.why : null, marked: mark(fills[at], bar, plan, foodIcon, timer) });
-      }
-      if (!mounted) removePlanner();
-    } catch { clear(); }
+  function wanted(found) {
+    const now = Date.now(), tick = time(GameData.get('gameConfig.getDates')?.nextRegenAt), { buffEnd, debuffEnd } = Player.effects();
+    const armor = Player.me()?.skills?.armor;
+    const base = GameData.get('gameConfig.getGameConfig')?.battle?.healthCost ??
+      Math.max(0, ...found.filter(b => b.given.skill === 'health').map(b => b.given.minimum || 0));
+    const cost = base * (1 - (armor?.totalAfterSoftCap ?? armor?.total ?? 0) / 100);
+    const hunger = found.find(b => b.given.skill === 'hunger');
+    const timing = { now, tick, buffEnd, debuffEnd, returnAt: deadline(now) };
+    const header = found.find(b => b.given.skill === 'health' && b.size.width >= TAG_WIDTH && !b.el.closest('[data-intel]') && !b.el.closest(HIT_BUTTONS));
+    const clock = header && (anchor?.isConnected && anchor.parentElement.parentElement.contains(header.el) ? anchor : countdown(header.el));
+    const allowance = hunger && BarRules.plan({ ...hunger.given, ...timing })?.use;
+    const meals = allowance ? Math.min(allowance, Math.floor(hunger.given.value)) : 0;
+    foodIcon = hunger?.el.parentElement.parentElement.querySelector('svg') ?? null;
+    timed = null;
+    last = [];
+    return found.map(({ el, given: bar, size: { width, height, space } }) => {
+      let plan = BarRules.plan({ ...bar, ...timing });
+      if (bar.skill === 'health' && plan) plan = BarRules.fight(plan, bar.value, cost, meals);
+      if (clock && header.el === el && plan) timed = { clock, plan };
+      last.push({ skill: bar.skill, value: bar.value, why: plan?.use ? plan.why : null, el });
+      const beside = bar.skill === 'health' && /^\/battle\//.test(location.pathname) && space >= 28, eat = beside && plan?.meals > 0 ? plan.meals : 0;
+      if (!plan?.use && !eat) return null;
+      const timer = clock?.parentElement.parentElement.contains(el), amount = `use ${BarRules.amount(plan.use)}`;
+      return { why: plan.why, from: plan.use ? share(plan.target / bar.max) : null, to: share(bar.value / bar.max),
+        text: plan.hits ? `${plan.hits} hit${plan.hits === 1 ? '' : 's'}` : amount, short: plan.hits ? '×' + plan.hits : amount,
+        tag: timer || !plan.use ? null : beside ? 'beside' : height >= TAG_HEIGHT && width >= TAG_WIDTH ? 'over' : null,
+        space, reverse: bar.reverse, meals: eat, icon: !!foodIcon };
+    });
   }
+
+  function piece(tag) {
+    const el = document.createElement(tag);
+    el.setAttribute(MARK, '');
+    return el;
+  }
+
+  /*
+   * Draws a bar's mark, { band, tag, meal }, each there or null, on the bar
+   * of `fill`. The stripes and the notch go in the bar's track, which clips
+   * them to its shape; the tag over the bar's far end, where the game writes
+   * the refill. All of it lets clicks through to the bar.
+   */
+  function draw(mark, fill, want) {
+    const track = fill.parentElement, root = track.parentElement;
+    // Each piece at the end of its place, made when it is first wanted there.
+    const part = (name, host, tag, needed) => {
+      if (!needed) { mark[name]?.remove(); mark[name] = null; return null; }
+      mark[name] ||= piece(tag);
+      if (mark[name].parentElement !== host) host.append(mark[name]);
+      return mark[name];
+    };
+    const meal = part('meal', root, 'span', want.meals > 0);
+    if (meal) {
+      meal.setAttribute('data-irish-meal', '');
+      meal.setAttribute('aria-label', 'Eat ' + want.meals + ' food');
+      meal.style.cssText = GameLook.badge('red', true) + 'position:absolute;right:calc(100% + 2px);top:50%;'
+        + 'transform:translateY(-50%);height:15px;z-index:2;pointer-events:none;gap:2px;padding:0 2px;font-size:10px';
+      meal.replaceChildren(foodIcon ? foodIcon.cloneNode(true) : 'Eat ', String(want.meals));
+    }
+    const near = want.reverse ? 'right' : 'left', far = want.reverse ? 'left' : 'right';
+    const band = part('band', track, 'div', want.from != null);
+    if (band) {
+      band.style.cssText = `position:absolute;top:0;bottom:0;${near}:${want.from}%;width:${Math.max(0, want.to - want.from)}%;min-width:2px;pointer-events:none;`
+        + 'background:repeating-linear-gradient(135deg,rgb(0 0 0/.7) 0 2px,transparent 2px 4px);'
+        + `box-shadow:inset ${want.reverse ? '-2px' : '2px'} 0 0 #fff;transition:${near} .3s ease,width .3s ease;`;
+      band.style.display = want.from >= want.to ? 'none' : '';
+    }
+    const tag = part('tag', root, 'span', !!want.tag);
+    if (!tag) return;
+    tag.style.cssText = `position:absolute;top:0;${far}:0;height:100%;z-index:2;pointer-events:none;`
+      + `${GameLook.badge(want.why === 'debuff' ? 'red' : 'amber', true)}line-height:1;`;
+    tag.textContent = want.text;
+    if (want.tag === 'beside') {
+      tag.style.cssText += 'right:auto;left:calc(100% + 2px);top:50%;transform:translateY(-50%);height:15px;'
+        + 'padding:0 2px;font-size:10px;letter-spacing:normal;text-transform:none;font-variant-numeric:tabular-nums;';
+      tag.setAttribute('aria-label', want.text);
+      if (tag.offsetWidth > want.space - 3) tag.textContent = want.short;
+    } else tag.removeAttribute('aria-label');
+  }
+
+  // When the clock alone changes an amount: the next tick, the end of a pill's effect, and each minute of the return timer. While
+  // the timer's panel is open it stays by its button, wherever that is.
+  function next() {
+    const now = Date.now(), { buffEnd, debuffEnd } = Player.effects();
+    if (panel && !panel.hidden) return now + 500;
+    const minute = returnAt > now ? returnAt - (Math.ceil((returnAt - now) / 60000) - 1) * 60000 : null;
+    return Math.min(...[BarRules.nextTick(now, time(GameData.get('gameConfig.getDates')?.nextRegenAt)), buffEnd, debuffEnd, minute].filter(t => t > now));
+  }
+
+  const marks = LiveMarks.kind({
+    name: 'bars', attribute: MARK, probe: 'bars', select: FILL,
+    key: bar => bar.skill,
+    // Nothing is read until the player is known to be one the tools are for.
+    ready: () => Player.gate().ok === true,
+    size, wanted, next,
+    add(fill, want) {
+      // Only on a bar placed as the game's are: the pieces go by its edges.
+      if ([fill.parentElement, fill.parentElement.parentElement].some(el => getComputedStyle(el).position === 'static')) return null;
+      const mark = {};
+      draw(mark, fill, want);
+      return mark;
+    },
+    update: draw,
+    remove(mark) { for (const el of [mark.band, mark.tag, mark.meal]) el?.remove(); },
+    stands: mark => [mark.band, mark.tag, mark.meal].every(el => !el || el.isConnected),
+    after(found, sized) {
+      if (!found.length) { last = []; timed = null; }
+      if (timed) planner(timed.clock, timed.plan, Date.now(), sized); else removePlanner();
+    },
+  });
+  // The amounts go by these too. A bar the game changed is told of by React.
+  GameData.onChange(names => { if (names.some(name => name === 'user.getMe' || name.startsWith('gameConfig.'))) marks.changed(); });
+  Player.onGate(marks.changed);
 
   /** The last look in a line: the bars by name, which are marked and why, and where the times came from. */
   function report() {
     const { debuffEnd, buffEnd } = Player.effects(), now = Date.now();
-    const bars = last.map(b => `${b.skill}${b.why ? ` (${b.why}${b.marked ? '' : ', not drawn'})` : ''}`).join(', ') || 'none';
-    return `${bars} · next tick ${Number.isFinite(time(GameData.get('gameConfig.getDates')?.nextRegenAt)) ? 'as the game loaded it' : 'not loaded: taken as the next hour'}`
+    const bars = last.map(b => `${b.skill}${b.why ? ` (${b.why}${b.el.parentElement?.querySelector(`:scope > [${MARK}]`) ? '' : ', not drawn'})` : ''}`).join(', ') || 'none';
+    return `${bars} · ${last.length} of the ${document.querySelectorAll(FILL).length} bars drawn are the player's · next tick ${Number.isFinite(time(GameData.get('gameConfig.getDates')?.nextRegenAt)) ? 'as the game loaded it' : 'not loaded: taken as the next hour'}`
       + ` · debuff ${debuffEnd > now ? (buffEnd > now ? 'after the buff' : 'running') : 'none'}`;
   }
 
   /** What is left in one of the player's bars, as the game drew it at the last look; null when none was on the page. */
   const left = (skill) => last.find(b => b.skill === skill && Number.isFinite(b.value))?.value ?? null;
 
-  return { keep, left, report };
+  return { left, report };
 })();

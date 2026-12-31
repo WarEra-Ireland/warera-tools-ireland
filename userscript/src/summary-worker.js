@@ -38,14 +38,16 @@
  *        (more of them take about half as much memory again).
  *    { kind: 'summary:hurry' }  someone waits for the summary: it goes on with the best
  *                               plan found so far, and tries no other ways
- *    { kind: 'summary:hand', n, company, slots, boost, scoutKept, rerolls, benchKept }
+ *    { kind: 'summary:hand', n, company, slots, boost, scoutKept, rerolls, benchKept, fired }
  *        → { type: 'summary:hand', n, hand }: a paid hand in `company` (by
  *          id) judged as the site's Hire tab judges one, on the team of
  *          the last summary asked for (handOf); `slots` the candidates as
  *          the game's recruiting answers carry them, `boost` the hand's
  *          Recruiter boost, `scoutKept` whether Reroll all has been seen
  *          to keep one, `benchKept` the new hands on the bench kept from
- *          an earlier answer's `benchKept` (EmployeeSummary.benchShelf's)
+ *          an earlier answer's `benchKept` (EmployeeSummary.benchShelf's),
+ *          `fired` the ids of people fired since that team was read, whose
+ *          slots count as free
  *    { kind: 'summary:train', n, employee, offers, drawnAt, potential, potentialMax, boosted }
  *        → { type: 'summary:train', n, train }: a dealt hand priced and
  *          picked from as the site's Train tab does it, on the team of the
@@ -267,6 +269,14 @@
     let leave;
     const kept = { rerolls, team, waiters, tells, judging: 0, over: new Promise(resolve => { leave = resolve; }), planned: new Promise(resolve => { settled = resolve; }),
       hurry() { hurried = true; },
+      // People fired since the team was read leave it and its plan, which is not
+      // made again: their slot stays free for the hand dealt to fill it.
+      dismiss(ids) {
+        const stays = id => !ids.includes(id);
+        if (kept.team.companies.every(x => x.employees.every(e => stays(e._id)))) return;
+        kept.team = { ...kept.team, companies: kept.team.companies.map(x => ({ ...x, employees: x.employees.filter(e => stays(e._id)) })) };
+        if (plan && !plan.running) plan = { ...plan, moves: plan.moves.filter(m => stays(m.employee)), tools: plan.tools.filter(t => stays(t.employee)) };
+      },
       // A newer summary takes over: what waits on this one is told so.
       abandon() { kept.gone = true; settled(); leave(); actions.stopJudging(); for (const look of [...waiters]) look(); } };
     const actions = EmployeeSummary.create({
@@ -386,7 +396,8 @@
   // dealt where nobody works waits for new hands to be judged by the plan
   // (benchReady), the first time for this team today. `tell(stage, done, of)`
   // hears what it waits for: 'plan', 'values', then 'hands' with how many of
-  // those new hands' candidates are judged.
+  // those new hands' candidates are judged. `full` beside an error: the
+  // company was full as read, so the employees are to be read again.
   async function handOf(data, tell) {
     const kept = held;
     if (!kept) return { error: 'Your employees have not been read yet.' };
@@ -398,7 +409,8 @@
     try { return await judged(kept, data); } finally { kept.tells.delete(tell); kept.judging--; resume(); }
   }
   const AGAIN = { error: 'Your employees were read again: judging this hand again.' };
-  async function judged(kept, { company, slots, boost = 0, scoutKept = false, rerolls, benchKept }) {
+  async function judged(kept, { company, slots, boost = 0, scoutKept = false, rerolls, benchKept, fired = [] }) {
+    kept.dismiss(fired);
     const { actions, team, market } = kept;
     if (Number.isFinite(rerolls)) kept.rerolls = rerolls;
     if (benchKept && typeof benchKept === 'object' && kept.benchTold !== false) kept.bench = benchKept;
@@ -415,6 +427,10 @@
       if (kept.gone) return AGAIN;
       workers = 1 + helped;
       v = actions.handVerdict(cands, entry, { management });
+    }
+    // The game deals a hand only where a slot is free: the team is from before it was.
+    if (!v.take && !v.bench && entry.employees.length >= EmployeeSummary.headcountCap(entry.company)) {
+      return { error: 'This company was full when your employees were read. Read them again in Employee Training to judge this hand.', full: true };
     }
     const name = x => actions.companyName(x.company);
     const pp = market.ppValue;
@@ -534,7 +550,7 @@
     // Each card's figure is the careers' once they are in, as on the Train tab.
     const card = x => {
       const f = pick.figures?.get(x), value = f ? f.value : null;
-      return { slot: x.slot, card: x.c.card, title: EmployeeSummary.cardTitle(x.c), value,
+      return { slot: x.slot, card: x.c.card, title: EmployeeSummary.cardTitle(x.c), value, nothing: !!f && EmployeeSummary.aboutNothing(f),
         perDay: value == null || !days ? null : value * pp / days, careers: !!f?.careers, newPlan: !!f?.newPlan, onPlan: !!f?.onPlan, moves: f?.onPlan ? planMoves(x) : null,
         // Played in the plan's arrangement: its moves count where the pricer fell back.
         planned: !!(f?.careers && f.arrangement),

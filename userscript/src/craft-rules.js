@@ -34,6 +34,15 @@ const CraftRules = (() => {
     return { rarities, options };
   }
 
-  return { RANDOM, percent, marks };
+  /**
+   * The craft whose mark shows more than the one to go for, or null. The two
+   * pay about the same, and the one to go for sells faster (LootCore's pick).
+   */
+  function outdone(f) {
+    const most = f.opts[0], shown = (o) => percent(o.value / f.p.scrapPrice - 1);
+    return f.top && most.value > f.top.value && shown(most) !== shown(f.top) ? most : null;
+  }
+
+  return { RANDOM, percent, marks, outdone };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = CraftRules;

@@ -86,14 +86,16 @@ const LootView = (() => {
   }
 
   // The loot and its figures on the market read, worked out again only when
-  // the market or what the game loaded has changed: { own, f }, f null
-  // without a market or without a scrap or steel price on it.
-  let judgedAt = '', judgedAs = null;
+  // the market, the items held or those worn have changed: { own, f }, f
+  // null without a market or without a scrap or steel price on it.
+  let judgedOn = [], judgedAs = null;
+  const basis = () => [market, Player.inventory()?.items, [...Player.equipped()].join()];
+  const alike = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
   function judged() {
-    const now = [market?.at.getTime(), Player.inventory()?.at, GameData.at('user.getMe'), GameData.at('inventory.equippedItems')].join('|');
-    if (now !== judgedAt) {
+    const now = basis();
+    if (!alike(now, judgedOn)) {
       const own = holdings();
-      judgedAt = now;
+      judgedOn = now;
       judgedAs = { own, f: market ? LM.figures(market, { cases: Object.fromEntries(LM.CASES.map(c => [c.code, { n: own?.cases[c.code] }])) }) : null };
     }
     return judgedAs;
@@ -112,6 +114,7 @@ const LootView = (() => {
     }
     loading = false;
     render();
+    remark();
   }
 
   // --- Drawing ---
@@ -206,65 +209,72 @@ const LootView = (() => {
 
   // --- On the game's own tiles ---
 
-  // Whether the page is the player's inventory, and whether it carries marks.
-  let onInventory = false, marked = false;
+  // The page that is the player's own inventory, by its address, as last told: on any other nothing is marked.
+  let inventoryPage = null;
+  const onInventory = () => inventoryPage != null && inventoryPage === location.pathname;
+
+  // An item held against the market (LootMarket.held), looked up once: the
+  // tiles are gone through at every update of the page.
+  let judgedItems = new Map(), judgedBy = null;
+  function judgeItem(f, record) {
+    if (judgedBy !== f) { judgedBy = f; judgedItems = new Map(); }
+    const key = `${record._id} ${record.state}/${record.maxState}`;
+    if (!judgedItems.has(key)) judgedItems.set(key, LM.held(market, f, record));
+    return judgedItems.get(key);
+  }
 
   // The mark for a tile, or none: scraps and a case by their code, a
   // weapon or a piece of equipment by the item the tile itself carries.
   // That item is the one the game shows now, so a tile is judged rightly
   // even when the game has changed its inventory since the script last
   // heard it loaded. An equipped item gets no mark, nor one with no price
-  // to judge it by (worn down, say). Null with nothing to go by yet.
-  function tileMarks() {
-    const { f } = judged();
-    if (!f) return null;
+  // to judge it by (worn down, say).
+  function tileMarks({ f }) {
     const byCode = new Map([['scraps', { action: f.top ? 'Craft' : 'Sell' }]]), equipped = Player.equipped();
     for (const c of f.cases) if (c.price != null) byCode.set(c.code, { action: c.opens ? 'Open' : 'Sell' });
     return (tile) => {
-      if (!tile.record) return byCode.get(tile.code);
-      const item = tile.equipped || equipped.has(tile.id) ? null : LM.held(market, f, tile.record);
-      if (!item || item.worn) return undefined;
+      if (!tile.record) return byCode.get(tile.code) ?? null;
+      const item = tile.equipped || equipped.has(tile.id) ? null : judgeItem(f, tile.record);
+      if (!item || item.worn) return null;
       return { action: item.sell ? 'Sell' : 'Dismantle' };
     };
   }
 
   // The line under the craft window's items: what its marks' figures are,
   // then, when no craft beats selling, that the scraps are to be sold, or
-  // how many scraps the craft to go for is short of.
+  // how many scraps the craft to go for is short of, and why it is not the
+  // one with the highest figure when it isn't.
   function craftLegend(f, own) {
-    const short = f.top && own?.scraps > 0 ? f.top.scraps - own.scraps : 0;
+    const short = f.top && own?.scraps > 0 ? f.top.scraps - own.scraps : 0, more = CraftRules.outdone(f);
     return `<span>% a scrap crafted, against sold at ${money(f.p.scrapPrice, 3)}</span>`
       + (f.top ? '' : `<span style="${GameLook.badge('gray', true)}">Sell</span><span>the scraps: no craft pays more</span>`)
-      + (short > 0 ? `<span style="${GameLook.badge('amber')}">${count(short)} scraps short of ${cap(f.top.rarity)}</span>` : '');
+      + (short > 0 ? `<span style="${GameLook.badge('amber')}">${count(short)} scraps short of ${cap(f.top.rarity)}</span>` : '')
+      + (more ? `<span style="flex-basis:100%">${cap(f.top.rarity)} ${craftOf(f.top)}: about the same as ${more.rarity === f.top.rarity ? '' : `${cap(more.rarity)} `}${craftOf(more)}, sells faster</span>` : '');
   }
 
-  // Marks the tiles drawn now and, when the game has it open, its craft
-  // window, or takes the marks off when the page is not the player's
-  // inventory or the tool is not theirs to use. In the craft window a tile
-  // that stands for a craft carries that craft's figure; an item just
+  // The craft window's marks, and those on the tiles, while the page is the
+  // player's inventory and the tool is theirs to use. In the craft window a
+  // tile that stands for a craft carries that craft's figure; an item just
   // crafted there is judged as any item held.
-  function markTiles() {
-    const markFor = onInventory && Player.gate().ok ? tileMarks() : null;
-    if (!markFor) {
-      if (marked) { ItemTiles.clear(); CraftWindow.clear(); }
-      marked = false;
-      return;
-    }
-    const craft = CraftWindow.look(), { f, own } = judged(), rules = craft ? CraftRules.marks(f) : null;
-    const craftMark = (tile) => {
-      const m = rules.options[craft.shown]?.[tile.code];
-      return m ? { text: CraftRules.percent(m.x), go: m.go } : undefined;
-    };
-    for (const tile of ItemTiles.all()) ItemTiles.mark(tile.box, craft && !tile.record && craft.dialog.contains(tile.box) ? craftMark(tile) : markFor(tile));
-    if (craft) CraftWindow.mark(craft, rules, craftLegend(f, own));
-    marked = true;
-  }
+  const ready = () => onInventory() && Player.gate().ok === true && !!judged().f;
+  const craftMarks = CraftWindow.keep(() => { if (!ready()) return null; const { f, own } = judged(); return { figures: f, legend: craftLegend(f, own) }; });
+  const itemMarks = ItemTiles.keep({ ready, judge(tiles) {
+    const markFor = tileMarks(judged()), { options } = CraftRules.marks(judged().f);
+    return tiles.map(tile => {
+      const listed = tile.record ? null : CraftWindow.listing(tile.box);
+      if (!listed) return markFor(tile);
+      const m = options[listed]?.[tile.code];
+      return m ? { text: CraftRules.percent(m.x), go: m.go } : null;
+    });
+  } });
+  const remark = () => { craftMarks.changed(); itemMarks.changed(); };
 
   GameData.want('inventory.getMyInventory');
   // Another's inventory is asked for by its owner: only the player's own has none.
   GameData.want('inventory.getById', input => !!input && typeof input === 'object' && !Object.keys(input).length);
-  GameData.onChange(render);
-  Player.onGate(render);
+  // Most of what the game changes by itself, a hit's damage say, leaves the loot as it was.
+  GameData.onChange((names, answers) => { if (!alike(basis(), judgedOn)) remark(); else if (answers.every(a => a.inPlace)) return; render(); });
+  Player.onGate(() => { render(); remark(); });
 
   return {
     name: 'loot', title: 'Loot Advisor', href: '#loot', css: CSS,
@@ -277,12 +287,12 @@ const LootView = (() => {
     /**
      * Told, again and again, whether the game's page is the player's own
      * inventory: there the market is read without the drawer being opened,
-     * and the tiles the game has drawn since the last call are marked.
+     * and the tiles the game draws are marked.
      */
     beside(inventory) {
-      onInventory = inventory;
+      const page = inventory ? location.pathname : null;
+      if (page !== inventoryPage) { inventoryPage = page; remark(); }
       if (inventory && Player.gate().ok && !market && !loading && !error) load();
-      markTiles();
     },
   };
 })();

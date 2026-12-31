@@ -8,8 +8,14 @@
  *  Every other answer is left unread: only its procedure's name is
  *  counted, for the diagnostics. Listings of equipment for sale are never
  *  read.
- *  Runs in the extension and in Node (module.exports); in the Chrome
- *  extension tap() also runs in the page's own world.
+ *
+ *  The game also changes what it loaded by itself, as the player fights,
+ *  eats or works. Where the page's side finds the game's own copy
+ *  (LiveData), those changes come here too (change): the answer kept is
+ *  then the game's own as it stands, and `inPlace` tells a listener that
+ *  nothing was loaded.
+ *  Runs in the extension and in Node (module.exports); tap() runs in the
+ *  extension's script in the page's own world.
  */
 const GameData = (() => {
   // The game's API hosts, and the procedures a request names in its path.
@@ -42,6 +48,10 @@ const GameData = (() => {
     want(name);
     acts.add(name);
   }
+
+  /** Whether a procedure may be read at all. */
+  const mayRead = (name) => !BARRED.test(name);
+  const wants = (name, input) => { const when = wanted.get(name); return when !== undefined && (!when || !!when(input)); };
 
   function proceduresOf(url) {
     const m = API.exec(url);
@@ -80,17 +90,65 @@ const GameData = (() => {
     const entries = Array.isArray(body) ? body : [body], inputs = inputsOf(url, sent, names.length);
     const kept = [], answers = [];
     names.forEach((name, i) => {
-      const when = wanted.get(name);
-      if (when === undefined || (when && !when(inputs[i]))) return;
+      if (!wants(name, inputs[i])) return;
       const data = entries[i]?.result?.data;
       if (data === undefined && !(acts.has(name) && entries[i]?.result)) return;
-      const answer = { data, at: Date.now(), input: inputs[i] };
+      const at = Date.now(), answer = { data, at, changed: at, input: inputs[i], inPlace: false };
       latest.set(name, answer);
       answers.push(answer);
       kept.push(name);
     });
-    if (kept.length) for (const fn of [...listeners]) { try { fn(kept, answers); } catch (e) { console.error('[irish-tools]', e); } }
+    if (kept.length) tell(kept, answers);
     return kept;
+  }
+  function tell(names, answers) {
+    for (const fn of [...listeners]) { try { fn(names, answers); } catch (e) { console.error('[irish-tools]', e); } }
+  }
+
+  // --- The game's own copy ---
+
+  const record = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+  const sameInput = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  // `was` with a patch of LiveData's laid over it. What the patch doesn't name stays the same object.
+  function patched(was, { set, into = {}, gone = [] }) {
+    const is = { ...was, ...set };
+    for (const key of Object.keys(into)) is[key] = patched(is[key], into[key]);
+    for (const key of gone) delete is[key];
+    return is;
+  }
+
+  /**
+   * Takes a change of the game's own copy, as LiveData tells it. False when
+   * it is a patch and what it is to be laid over isn't here: the whole then
+   * has to come. What the game had loaded before anything listened comes
+   * this way too, and is told as any answer is.
+   */
+  function change({ name, input, at = null, inPlace, data, patch }) {
+    if (!mayRead(name) || !wants(name, input)) return true;
+    const had = latest.get(name), same = !!had && sameInput(had.input, input);
+    if (patch) {
+      if (!same || !record(had.data)) return false;
+      data = patched(had.data, patch);
+    }
+    const answer = { data, at: inPlace && same ? had.at : at, changed: inPlace ? Date.now() : at ?? Date.now(), input, inPlace: !!inPlace };
+    // An older answer, of another thing the same procedure serves, is told and not kept.
+    if (inPlace || !(had?.at > at)) latest.set(name, answer);
+    tell([name], [answer]);
+    return true;
+  }
+
+  // The procedures whose every change is heard, once the page's side has found where the game keeps them.
+  let covered = new Set();
+  /** Whether what the game changes of this procedure's answer by itself is heard, so that get() is what the game shows. */
+  const isLive = (name) => covered.has(name);
+
+  /**
+   * Follows the game's own copy: `under(hooks)` starts the page's side with
+   * { wants(name, input), read (change), covers(names) } (PAGE_LINK.follow).
+   * To be called once every tool has said what it wants.
+   */
+  function follow(under) {
+    under({ wants: (name, input) => mayRead(name) && wants(name, input), read: change, covers: names => { covered = new Set(names); } });
   }
 
   /**
@@ -98,18 +156,17 @@ const GameData = (() => {
    * goes out and its answer comes back untouched. For each request
    * `wants(url)` says whether its answer is to be read, and a copy of that
    * answer's text goes to `read(url, text, sent)` on the side (`sent`: the
-   * body the request sent, when it was text). `give(fn)` hands the page a
-   * function it may call, or call back: needed where the script runs apart
-   * from the page. False when the page has no fetch to go under.
-   * In Chrome the extension runs this in the page's own world, and `wants`
-   * and `read` ask and tell the script across.
+   * body the request sent, when it was text). False when the page has no
+   * fetch to go under.
+   * The extension runs this in the page's own world, and `wants` and `read`
+   * ask and tell the tools across (PAGE_LINK).
    */
-  function tap(page, give, { wants, read }) {
+  function tap(page, { wants, read }) {
     const native = page.fetch;
     if (typeof native !== 'function') return false;
-    const quietly = (fn) => give((...args) => { try { fn(...args); } catch { /* the game goes on regardless */ } });
-    const ignore = give(() => {});
-    const watched = function (input, init) {
+    const quietly = (fn) => (...args) => { try { fn(...args); } catch { /* the game goes on regardless */ } };
+    const ignore = () => {};
+    page.fetch = function (input, init) {
       const answer = native.call(page, input, init);
       try {
         const url = typeof input === 'string' ? input : String(input?.url ?? input);
@@ -120,16 +177,14 @@ const GameData = (() => {
       } catch { /* the game's request goes on regardless */ }
       return answer;
     };
-    page.fetch = give(watched);
     return true;
   }
 
   /**
    * Starts listening to the game's answers: `under(hooks)` goes under the
-   * page's fetch with the hooks tap() takes (Bridge.tap: tap() on the
-   * page's window, or the extension's script in the page's world) and says
-   * whether it could. Only a wanted answer is read, and every procedure is
-   * counted.
+   * page's fetch with the hooks tap() takes (PAGE_LINK.tap, through the
+   * extension's script in the page's world) and says whether it could. Only
+   * a wanted answer is read, and every procedure is counted.
    *
    * `hold`: for a script that listens before its tools have all said what
    * they want. Every answer of the game's API (the equipment for sale
@@ -149,10 +204,17 @@ const GameData = (() => {
   }
 
   const get = (name) => latest.get(name)?.data;
+  /** When the server said it: what the game changed of it since leaves that as it was. Null when that isn't known. */
   const at = (name) => latest.get(name)?.at ?? null;
+  /** When it last changed, by the server's word or by the game's own hand. */
+  const changed = (name) => latest.get(name)?.changed ?? null;
   // The input the latest kept answer was asked with, where it could be read.
   const inputOf = (name) => latest.get(name)?.input;
-  /** Calls fn(procedures, answers) in batch order, including repeated procedures; returns the way to stop. */
+  /**
+   * Calls fn(procedures, answers) in batch order, including repeated
+   * procedures; returns the way to stop. An answer is { data, at, changed,
+   * input, inPlace }: `inPlace` for one the game changed by itself.
+   */
   function onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 
   /** Takes the answers held since listening began (listen's hold), now that the tools have said what they want. */
@@ -162,6 +224,6 @@ const GameData = (() => {
     for (const [url, text, sent] of answers) take(url, text, sent);
   }
 
-  return { want, wantAct, take, tap, listen, settle, get, at, inputOf, onChange, seen: () => new Map(seen), isListening: () => listening };
+  return { want, wantAct, take, tap, listen, settle, follow, get, at, changed, inputOf, isLive, onChange, mayRead, proceduresOf, seen: () => new Map(seen), isListening: () => listening };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = GameData;

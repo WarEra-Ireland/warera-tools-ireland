@@ -19,7 +19,7 @@ const EmployeePriorities = (() => {
   const EC = node ? require('./employee-core.js') : EmployeeCore;
   const Summary = node ? require('./employee-summary.js') : EmployeeSummary;
   const { num } = node ? require('./figures.js') : Figures;
-  const { effectText, basisText, perDayText } = node ? require('./employee-hand-view.js') : EmployeeHandView;
+  const { effectText, basisText, figureText } = node ? require('./employee-hand-view.js') : EmployeeHandView;
   const { RARITY_NAME, cardTitle, traitName, headcountCap, plural, signedPP, gainLabel, fireWhy, keepWhy, runText, countedText } = Summary;
 
   function create(host) {
@@ -44,7 +44,7 @@ const EmployeePriorities = (() => {
           <small>${x === best ? '✓ Pick' : pick.closes?.includes(x) && !pending ? 'Close' : 'Card ' + (x.slot + 1)}</small>
           <strong>${esc(cardTitle(x.c))}</strong>
           <span>${esc(effectText(x.c, { coworker: host.coworker, subject: () => model.employee }))}</span>
-          <b>${!figure(x) ? 'Not valued' : perDayText(figure(x).value, rows.days, host.market.ppValue)}</b></div>`).join('')}</div>
+          <b>${!figure(x) ? 'Not valued' : figureText(figure(x), rows.days, host.market.ppValue)}</b></div>`).join('')}</div>
         <p>${pending ? 'Comparing careers…' : `Average over ${plural(rows.days, 'working day')} left.`}
           ${esc(basisText(rows, emp.name))}
           ${batch.status === 'fallback' && (pending || Summary.stayingFigures(pick).length) ? rows.counted ? 'With everyone where the plan puts them.' : 'Current company only.' : ''}

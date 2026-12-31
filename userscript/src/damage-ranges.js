@@ -370,14 +370,11 @@ const DamageRanges = (() => {
        * null; the battle's bonus counted), cash, pill (whether one is still
        * to be taken), ends (when their debuff does), scale (what a full bar
        * is) }. Whoever hasn't been read is left out, and all are until the
-       * button is pressed.
+       * button is pressed. Nothing is read for it: follow() does that.
        */
       show(rows) {
         if (!goods || !model) return new Map();
-        const now = Date.now(), missing = rows.filter(id => !gears.has(id) && !tried.has(id));
-        if (missing.length && state === 'done') join(missing);
-        if (now - model.now > STANDS && state === 'done') { model.now = now; work(); }
-        const out = new Map();
+        const now = Date.now(), out = new Map();
         for (const id of rows) {
           const p = ready(id);
           if (!p) continue;
@@ -390,6 +387,13 @@ const DamageRanges = (() => {
         for (const r of out.values()) r.scale = scale;
         shown = out.size;
         return out;
+      },
+      /** Reads whoever has turned up in the rows since everyone was read, and works the sides out again once time has moved them. */
+      follow(rows) {
+        if (!goods || !model || state !== 'done') return;
+        const now = Date.now(), missing = rows.filter(id => !gears.has(id) && !tried.has(id));
+        if (missing.length) join(missing);
+        if (now - model.now > STANDS) { model.now = now; work(); }
       },
       close() { open = false; job++; host.remove(); },
       report: () => state === 'done' ? `${model?.sides.reduce((n, s) => n + s.list.length, 0) ?? 0} of ${ids.length} fighters, ${shown} ranges` : `ranges ${state}`,

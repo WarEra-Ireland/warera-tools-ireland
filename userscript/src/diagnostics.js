@@ -93,8 +93,7 @@ const DiagnosticsView = (() => {
   }
 
   async function report() {
-    const world = Bridge.pageLink ? `apart from the page, which the extension's script in it reads (${Bridge.pageLink.report()})`
-      : 'apart from the page';
+    const world = `apart from the page, which the extension's script in it reads (${PAGE_LINK.report()})`;
     const [healthz, extension] = await Promise.all([server(), Bridge.extension.report()]);
     // After the others, so its times are its own.
     const model = await modelWorker();
@@ -102,6 +101,9 @@ const DiagnosticsView = (() => {
     return [
       `Irish tools ${SCRIPT_VERSION} · ${Bridge.extension.name} · running ${world}`,
       `Page: ${location.pathname} · started while the page was ${STARTED}`,
+      `React's updates: ${PAGE_LINK.updates()}`,
+      `Marks that follow them: ${LiveMarks.report()}`,
+      `The game's build: ${GameWindows.build() || 'not found'}`,
       `Extension: ${extension}`,
       `Tools server: ${healthz}`,
       `Model worker: ${model}`,
@@ -109,11 +111,13 @@ const DiagnosticsView = (() => {
       `Fighting Build: ${FightingView.timing()}`,
       `Bars of the player's on this page: ${BarMarks.report()}`,
       `Battle Intel: ${BattleIntel.report()}`,
+      `Pill check: ${PillCheck.report()}`,
       `Craft window: ${CraftWindow.report()}`,
       `Recruit window: ${CandidateCards.report()} · ${HireMarks.report()}`,
       `Train window: ${TrainWindow.report()} · ${TrainMarks.report()}`,
       `Guide: ${Guide.report()}`,
       `Listening to the game: ${GameData.isListening() ? 'yes' : 'no'}`,
+      `The game's own copy of its data: ${PAGE_LINK.live()}`,
       'Game data kept:', ...gameData(),
       `Procedures the game has called (${seen.length}):`, ...seen.map(([name, n]) => `  ${name} ×${n}`),
     ].join('\n');

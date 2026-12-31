@@ -14,24 +14,27 @@
  *  anything else of the window's, goes inside its card instead, clear of
  *  the card's writing. Under the items goes one line saying what the
  *  marks' figures are. All of it lets clicks through.
+ *
+ *  LiveMarks keeps the marks. Where a card's mark goes depends on what lies
+ *  over the card, which can change with nothing drawn: scrolled, or a
+ *  button that slides in. So that is looked at again and again, while the
+ *  window is open.
  */
 const CraftWindow = (() => {
   const MARK = 'data-irish-craft';
+  // From one look at where the marks go to the next, in ms.
+  const AGAIN = 500;
 
-  /**
-   * `clear` takes the marks off the page (the items' tiles are cleared with
-   * the other tiles'); `look` gives the craft window, when the game has it open: { dialog, cards (a Map
-   * of rarity to its card), random (the random tile, or null), shown (the
-   * rarity whose items are listed, or null), chosen (the item chosen
-   * there, null for the random one) }. Null when it is not open.
-   */
-  const { put, clear, look, report } = GameLook.windowMarks(MARK, dialog => {
+  // The window when the game has it open: { dialog, cards (a Map of rarity to its card), random (the random tile, or null),
+  // shown (the rarity whose items are listed), chosen (the item chosen there, null for the random one) }.
+  const seen = GameWindows.watch(MARK, 'craft', dialog => {
     const { data, els } = PageProbes.read('craft', dialog, '*', LootCore.RARITIES);
     const { shown, chosen } = data, cards = new Map(data.cards.map(([rarity, at]) => [rarity, els[at]])), random = data.random == null ? null : els[data.random];
     // A window with rarity cards alone could be another's: the craft window also lists a rarity's items.
-    if (!cards.size || !shown) return null;
-    return [{ dialog, cards, random, shown, chosen },
-      `${cards.size} rarities, ${shown} listed, ${chosen ? 'an item chosen' : 'random chosen'}, random tile ${random ? 'found' : 'not found'}`];
+    if (!cards.size && !shown) return 'the rarities\' cards';
+    if (!cards.size || !shown) return { found: null, words: shown ? `${shown} listed` : `${cards.size} rarities`, missing: [shown ? 'the rarities\' cards' : 'the list of items'] };
+    return { found: { dialog, cards, random, shown, chosen }, missing: [],
+      words: `${cards.size} rarities, ${shown} listed, ${chosen ? 'an item chosen' : 'random chosen'}, random tile ${random ? 'found' : 'not found'}` };
   });
 
   // Whether something of the window's own lies over a point: the close
@@ -83,38 +86,87 @@ const CraftWindow = (() => {
     return (open || places[0]).css;
   }
 
-  /**
-   * Marks a window found by look() with CraftRules' marks: each card with
-   * its rarity's figure, the random tile with the random craft's, and
-   * under the items a line with `legend` (markup of the script's own).
-   * The items' own tiles are marked as any item tile is.
-   */
-  function mark(found, rules, legend) {
-    for (const [rarity, card] of found.cards) {
-      const m = rules.rarities[rarity];
-      if (!m || getComputedStyle(card).position === 'static') { card.querySelector(`:scope > [${MARK}]`)?.remove(); continue; }
-      const text = CraftRules.percent(m.x), at = place(card, card.parentElement, text);
-      put(card, 'card', `${m.go ? 1 : 0}|${text}|${at}`, () => {
-        const el = document.createElement('span');
-        el.style.cssText = `position:absolute;${at}z-index:2;pointer-events:none;${GameLook.badge(m.go ? 'green' : 'gray', true)}padding:0 3px;`;
-        el.textContent = text;
-        return el;
-      });
-    }
-    const m = rules.options[found.shown]?.[CraftRules.RANDOM];
-    if (found.random) ItemTiles.mark(found.random, m ? { text: CraftRules.percent(m.x), go: m.go } : null);
+  // The window as last found and what its marks say; its cards' marks, each { el, card, text, scheme, css (where it was put,
+  // null when that is to be worked out) }; and when that is next done.
+  let judging = () => null, now = null, said = null, placeAt = 0;
+  const badges = new Set();
+
+  function find() {
+    said = judging();
+    now = seen.look(!!said);
+    if (!now) return [];
+    const things = [...now.cards].map(([rarity, el]) => ({ el, given: { rarity } }));
+    if (now.random) things.push({ el: now.random, given: { random: now.shown } });
     // The cards sit in a grid, and the grid in the column that also holds the items: the line goes at its end.
-    const column = found.cards.values().next().value?.parentElement?.parentElement;
-    if (column && found.dialog.contains(column) && column !== found.dialog) {
-      put(column, 'legend', legend, () => {
-        const el = document.createElement('div');
-        el.style.cssText = `display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:4px 6px;pointer-events:none;`
-          + `font-size:.75rem;line-height:1.3;color:${GameLook.colour.muted};text-align:center;`;
-        el.innerHTML = legend;
-        return el;
-      });
+    const column = now.cards.values().next().value?.parentElement?.parentElement;
+    if (column && now.dialog.contains(column) && column !== now.dialog) things.push({ el: column, given: { column: true } });
+    return things;
+  }
+
+  function wanted(things) {
+    const { rarities, options } = CraftRules.marks(said.figures), random = options[now.shown]?.[CraftRules.RANDOM];
+    const figure = m => m && { text: CraftRules.percent(m.x), go: m.go };
+    return things.map(({ given, size: placed }) => given.column ? { legend: said.legend }
+      : !placed ? null : given.rarity ? figure(rarities[given.rarity]) : random ? { random: figure(random) } : null);
+  }
+
+  function put(mark, el, want) {
+    if (want.random) { mark.el = ItemTiles.draw(mark.el, el, want.random); return; }
+    mark.el = mark.el || document.createElement(want.legend ? 'div' : 'span');
+    if (want.legend) {
+      mark.el.setAttribute(MARK, `legend|${want.legend}`);
+      mark.el.style.cssText = `display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:4px 6px;pointer-events:none;`
+        + `font-size:.75rem;line-height:1.3;color:${GameLook.colour.muted};text-align:center;`;
+      mark.el.innerHTML = want.legend;
+      mark.last = true;
+    } else {
+      mark.el.setAttribute(MARK, `card|${want.go ? 1 : 0}|${want.text}`);
+      mark.el.textContent = want.text;
+      Object.assign(mark, { card: el, text: want.text, scheme: want.go ? 'green' : 'gray', css: null });
+      badges.add(mark);
+    }
+    // The line stays the last thing in its column, whatever the game adds there.
+    if (mark.el.parentElement !== el || (mark.last && mark.el.nextElementSibling)) el.append(mark.el);
+  }
+
+  // Puts the cards' marks where they can be seen: those that were changed, and all of them each time it is due.
+  function settle(found, sized) {
+    const due = sized || Date.now() >= placeAt;
+    if (due) placeAt = Date.now() + AGAIN;
+    for (const mark of badges) {
+      if (!due && mark.css != null) continue;
+      const css = place(mark.card, mark.card.parentElement, mark.text);
+      if (css === mark.css) continue;
+      mark.css = css;
+      mark.el.style.cssText = `position:absolute;${css}z-index:2;pointer-events:none;${GameLook.badge(mark.scheme, true)}padding:0 3px;`;
     }
   }
 
-  return { look, mark, clear, report };
+  /**
+   * Keeps the marks on the window while it is open: each card's its
+   * rarity's figure, the random tile's the random craft's, and under the
+   * items a line. `judge` gives what they go by, at every look: { figures
+   * (LootMarket's), legend (markup of the script's own) }, or null for no
+   * marks. The items' own tiles are marked as any item tile is (ItemTiles).
+   * Gives LiveMarks' handle.
+   */
+  function keep(judge) {
+    judging = judge;
+    return LiveMarks.kind({
+      name: 'craft window', attribute: MARK, atOnce: true, find, wanted,
+      key: given => given.rarity || (given.column ? 'column' : 'random'),
+      size: ItemTiles.placed,
+      add(el, want) { const mark = {}; put(mark, el, want); return mark; },
+      update: put,
+      remove(mark) { badges.delete(mark); mark.el.remove(); },
+      stands: mark => mark.el.isConnected && !(mark.last && mark.el.nextElementSibling),
+      after: settle,
+      next: () => now ? Math.min(placeAt, seen.due()) : seen.due(),
+    });
+  }
+
+  /** The rarity whose items the open window lists, for an element in that window; null for any other. */
+  const listing = el => now?.dialog.contains(el) ? now.shown : null;
+
+  return { keep, listing, report: seen.report };
 })();

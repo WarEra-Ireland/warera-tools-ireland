@@ -823,6 +823,9 @@ const EmployeeSummary = (() => {
   }
   // PP: a careers' difference this small is none.
   const SAME = 1e-9;
+  // Whether a card's figure (handFigures') is a loss within the careers'
+  // sampling range: one they can't tell from nothing. A price has no range.
+  const aboutNothing = f => f.value < 0 && f.ci !== null && f.value + f.ci >= 0;
 
   /**
    * The card to take from a priced hand (create's handRows, with the
@@ -2362,7 +2365,7 @@ const EmployeeSummary = (() => {
     };
   }
 
-  return { create, companyOff, marketOf, handRarity, heldOf, slotCard, pendingHand, liveHand, cardTitle, handPick, handFigures, careerPlans, careerArms: armsOf, stayingFigures, contractMove, decisive, CAREER_SEED, CAREER_AUTO, RARITY_NAME, words, traitName, todayUtc, objectId, employeeProfit, canAct, trainedToday, headcountCap, doneToday, mayQuit,
+  return { create, companyOff, marketOf, handRarity, heldOf, slotCard, pendingHand, liveHand, cardTitle, handPick, handFigures, aboutNothing, careerPlans, careerArms: armsOf, stayingFigures, contractMove, decisive, CAREER_SEED, CAREER_AUTO, RARITY_NAME, words, traitName, todayUtc, objectId, employeeProfit, canAct, trainedToday, headcountCap, doneToday, mayQuit,
     untilReset, plural, fmtPP, signedPP, gainLabel, NEW_HIRE_HAPPINESS, respHappiness, candResponsibility, numOrNull, hourlyWage, tierOf, stat, maxStat, candMissing, candFormOf, benchPlan, judgeDealt, judgeTyped, judges, benchShelf, BENCH_DEALT, namesOf, countedText, keepVerdict, harmText, fireWhy, fireOnly, odds, rankText, keepWhy, overDays, runText, affordable, nextPrice };
 })();
 

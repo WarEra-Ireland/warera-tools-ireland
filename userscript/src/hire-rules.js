@@ -27,6 +27,17 @@ const HireRules = (() => {
   }
 
   /**
+   * What to do with a judged hand: { act: 'hire', slot } (a near tie too),
+   * { act: 'reroll' }, { act: 'empty' } (leave the slot empty) or
+   * { act: null } when it could not be judged.
+   */
+  function pick(hand) {
+    if (hand.error || !hand.take) return { act: null };
+    if (hand.take === 'hire' || nearTie(hand)) return { act: 'hire', slot: hand.best };
+    return { act: hand.take === 'reroll' ? 'reroll' : 'empty' };
+  }
+
+  /**
    * Each card's mark by its slot index: { text, scheme ('green', 'gray' or
    * 'red': one who costs more than they earn) }. Short, to fit between the
    * rarity and the slot number: the one to hire is green with a tick, as
@@ -36,11 +47,11 @@ const HireRules = (() => {
   function marks(hand) {
     const out = new Map();
     if (!hand || hand.error) return out;
-    const near = nearTie(hand);
+    const { act, slot } = pick(hand);
     for (const c of hand.cands || []) {
       if (c.rank == null) continue;
-      const pick = (hand.take === 'hire' || near) && hand.best === c.i;
-      out.set(c.i, { text: `${pick ? '✓ ' : ''}${pct(c.rank)}`, scheme: pick ? 'green' : c.total < 0 ? 'red' : 'gray' });
+      const best = act === 'hire' && slot === c.i;
+      out.set(c.i, { text: `${best ? '✓ ' : ''}${pct(c.rank)}`, scheme: best ? 'green' : c.total < 0 ? 'red' : 'gray' });
     }
     return out;
   }
@@ -85,6 +96,6 @@ const HireRules = (() => {
     return `Leave the slot empty: nobody here earns more than they cost, and rerolling is unlikely to find one who does.${scouted}`;
   }
 
-  return { marks, legend };
+  return { pick, marks, legend };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = HireRules;

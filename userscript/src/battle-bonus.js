@@ -117,6 +117,30 @@ const BattleBonus = (() => {
     };
   }
 
-  return { create, percent, ofShare };
+  /**
+   * What the battle multiplies a fighter's damage by. `counted` is that by
+   * the game's rules (BattleBonus), and stands unless three or more of their
+   * own hits say otherwise: a contract or a pact can't be read. Without it,
+   * it comes from the battle's latest hits ([{ user, side, ordered, bonus
+   * }]): their own hits' average, else the middle of the fighters like them;
+   * 1 without any hits. A country's order is most of a bonus, so `ordered`,
+   * whether their country has one for that side, comes before the side
+   * itself: alike in both, then in the order, then anyone.
+   */
+  function bonusOf(hits, { id, side, ordered, counted = null }) {
+    const mean = new Map();
+    for (const h of hits) {
+      const m = mean.get(h.user) || { side: h.side, ordered: h.ordered, sum: 0, n: 0 };
+      m.sum += h.bonus; m.n++;
+      mean.set(h.user, m);
+    }
+    const of = m => m.sum / m.n, own = mean.get(id);
+    if (counted !== null) return own?.n >= 3 && Math.abs(Math.log(of(own) / counted)) > Math.log(1.15) ? of(own) : counted;
+    if (own) return of(own);
+    const all = [...mean.values()], alike = all.filter(m => m.ordered === ordered), near = alike.filter(m => m.side === side);
+    const like = [near, alike, all].find(list => list.length);
+    return like ? DamageRules.median(like.map(of)) : 1;
+  }
+  return { create, percent, ofShare, bonusOf };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = BattleBonus;

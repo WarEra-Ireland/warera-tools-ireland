@@ -23,6 +23,9 @@
  *  track (.track), a headline figure (.figure), what a bar's colours stand
  *  for (.legend), a link to the rest on the site (.more), and what is being
  *  read or when it was (.status and .steps, both progress()'s).
+ *
+ *  A setting of the tools' is a switch under the list of views: { name,
+ *  title, about, on() (null while it can't be said, or changed), set(on) }.
  */
 const Dock = (() => {
   const SITE = 'https://we.hawtre.net/';
@@ -62,7 +65,7 @@ const Dock = (() => {
     .tab[data-side="right"]::before { left: 3px; }
     .tab[data-side="left"]::before { right: 3px; }
     .flag { width: 15px; height: 10px; border-radius: 2px; flex: none; }
-    .drawer { position: fixed; display: flex; flex-direction: column; background: var(--card);
+    .drawer { position: fixed; z-index: 3; display: flex; flex-direction: column; background: var(--card);
       box-shadow: 0 0 0 1px var(--edge), -2px 2px 14px rgb(0 0 0 / .6); }
     .drawer[data-moved] { border-radius: 6px; }
     .drawer[data-moved] .head { border-radius: 6px 6px 0 0; }
@@ -96,7 +99,17 @@ const Dock = (() => {
       font-size: .75rem; color: var(--muted); }
     .foot button { padding: 2px 8px; background: none; border: 1px solid transparent; border-bottom-width: 2px; border-radius: 6px; white-space: nowrap; }
     .foot button[aria-pressed="true"] { ${GameLook.key} }
-    .foot span { margin-left: auto; }
+    .foot > span { margin-left: auto; }
+    .foot hr { flex: 0 0 100%; height: 1px; margin: 2px 0; border: 0; background: var(--line); }
+    .foot .switch { display: flex; align-items: center; gap: 8px; color: var(--text); }
+    .foot .switch small { margin-left: 5px; font-size: .75rem; color: var(--muted); }
+    .foot .switch i { position: relative; flex: none; width: 30px; height: 16px; border-radius: 99px; background: rgb(0 0 0 / .5); border: 1px solid ${GameLook.schemes.gray.edge}; }
+    .foot .switch i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 99px; background: var(--muted); transition: left .12s; }
+    .foot .switch em { min-width: 1.6em; font-style: normal; }
+    .foot .switch[aria-checked="true"] i { background: ${GameLook.bar('green')}; border-color: ${GameLook.schemes.green.lit}; }
+    .foot .switch[aria-checked="true"] i::after { left: 16px; background: #fff; }
+    .foot .switch[aria-checked="true"] em { color: var(--go); }
+    .foot .switch:disabled { opacity: .5; cursor: default; }
     [data-tools] { display:none; }
     @media (max-width: ${NARROW - 1}px), (pointer: coarse) {
       .head h2 > .flag, .foot { display:none; }
@@ -109,7 +122,10 @@ const Dock = (() => {
         border:1px solid var(--line); border-radius:8px; box-shadow:0 6px 16px #0009; }
       .foot button { flex:none; text-align:left; font-size:.875rem; min-height:40px; }
       .foot button[aria-pressed=true]::after { content:'✓'; float:right; color:var(--go); }
-      .foot span { margin:2px 8px; }
+      .foot > span { margin:2px 8px; }
+      .foot hr { flex-basis:1px; margin:4px 0; }
+      .foot .switch > span { flex:1; line-height:1.25; }
+      .foot .switch small { display:block; margin-left:0; }
     }
     .note { margin: 0; padding: 4px; font-size: .75rem; line-height: 1.35; color: var(--muted); }
     .warn { color: var(--warn); }
@@ -145,7 +161,7 @@ const Dock = (() => {
   `;
   const FLAG = `<svg class="flag" viewBox="0 0 3 2" aria-hidden="true"><rect width="1" height="2" fill="#009A49"/><rect x="1" width="1" height="2" fill="#fff"/><rect x="2" width="1" height="2" fill="#FF7900"/></svg>`;
 
-  const views = new Map(), mounted = new Map();
+  const views = new Map(), mounted = new Map(), switches = new Map();
   let host = null, root = null, $ = null, current = null, routed = null;
   // Where the tab is: { side, at (its middle, as a share of the window's
   // height), chosen (the player put it there) }.
@@ -155,6 +171,8 @@ const Dock = (() => {
   let spot = null;
 
   function mount() {
+    // One left by an earlier version of the extension, updated while the game was open: nothing runs it any more.
+    document.getElementById('irish-tools')?.remove();
     host = document.createElement('div');
     host.id = 'irish-tools';
     root = host.attachShadow({ mode: 'open' });
@@ -167,12 +185,17 @@ const Dock = (() => {
         <p class="note" hidden></p>
         <div class="body"></div>
         <div class="foot" id="tool-list">${[...views.values()].map(v => `<button type="button" data-view="${v.name}" aria-pressed="false">${v.title}</button>`).join('')}
+          ${switches.size ? '<hr>' : ''}${[...switches.values()].map(s => `<button type="button" class="switch" role="switch" data-switch="${s.name}"><span>${s.title}<small>${s.about}</small></span><i></i><em aria-hidden="true"></em></button>`).join('')}
           <span>${SCRIPT_VERSION}</span></div>
         ${GRIPS.map(edge => `<div class="grip" data-edge="${edge}" aria-hidden="true"></div>`).join('')}
       </aside>`;
     $ = (sel) => root.querySelector(sel);
     $('[data-close]').addEventListener('click', close);
-    $('.foot').addEventListener('click', e => { const name = e.target.closest('[data-view]')?.dataset.view; if (name) open(name); });
+    $('.foot').addEventListener('click', e => {
+      const name = e.target.closest('[data-view]')?.dataset.view, setting = switches.get(e.target.closest('[data-switch]')?.dataset.switch);
+      if (name) open(name);
+      if (setting) { setting.set(!setting.on()); flick(); }
+    });
     $('[data-tools]').addEventListener('click', () => flyout(!$('.foot').hasAttribute('data-open')));
     document.addEventListener('pointerdown', e => {
       if (!$('.foot').hasAttribute('data-open')) return;
@@ -361,9 +384,20 @@ const Dock = (() => {
 
   // --- The drawer ---
 
+  /** Shows each switch as its setting now is: for whoever changes one, or whom it belongs to, elsewhere. */
+  function flick() {
+    for (const el of root?.querySelectorAll('[data-switch]') ?? []) {
+      const on = switches.get(el.dataset.switch).on();
+      el.disabled = on === null;
+      el.setAttribute('aria-checked', String(!!on));
+      el.querySelector('em').textContent = on === null ? '' : on ? 'On' : 'Off';
+    }
+  }
+
   function flyout(show) {
     const menu = $('.foot'), button = $('[data-tools]');
     if (show === menu.hasAttribute('data-open')) return;
+    if (show) flick();
     if (show) menu.style.setProperty('--menu-top', $('.head').offsetHeight + 'px');
     menu.toggleAttribute('data-open', show);
     button.setAttribute('aria-expanded', String(show));
@@ -389,6 +423,7 @@ const Dock = (() => {
     $('.full').hidden = !view.href;
     if (view.href) $('.full').href = SITE + view.href;
     for (const b of root.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed', String(b.dataset.view === current));
+    flick();
     lay();
     $('.drawer').hidden = false;
     $('.tab').hidden = true;
@@ -441,7 +476,10 @@ const Dock = (() => {
   /** Adds a view. Call before mount(). */
   function add(view) { views.set(view.name, view); }
 
-  /** Puts an element of the script's own over the page, beside the drawer, with the styles it needs. After mount(). */
+  /** Adds a switch. Call before mount(). */
+  function addSwitch(setting) { switches.set(setting.name, setting); }
+
+  /** Puts an element of the script's own over the page, with the styles it needs. The drawer, at 3, lies over whatever has a lower z-index. After mount(). */
   function over(node, css) {
     const style = document.createElement('style');
     style.textContent = css;
@@ -459,5 +497,5 @@ const Dock = (() => {
   /** Whether an element is the dock itself: what the page finds at a point the tab or the open drawer lies over. */
   function holds(el) { return el === host; }
 
-  return { add, mount, keep, note, route, open, close, over, covers, holds, progress, site: SITE };
+  return { add, addSwitch, flick, mount, keep, note, route, open, close, over, covers, holds, progress, site: SITE };
 })();

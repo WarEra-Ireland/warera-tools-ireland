@@ -16,20 +16,24 @@
  *    done(step, team)                whether a step is done
  *    lacks(steps, team, missing)     whether a step gives a tool the player doesn't have (`missing(id)`)
  *    title(step, team)               { verb, tone, who, sub, people }: a step in words
- *    aim(step, team, seen, { path, from, judging }) what to press for it now, on the page as `seen`,
- *                                    `judging` while the marks on a hand are still being worked out,
- *                                    `wrong` when the plan counts a tool the player doesn't have:
+ *    aim(step, team, seen, { path, from, pick, held }) what to press for it now, on the page as `seen`,
+ *                                    `pick` what the marks say of the hand in the open window (HireRules' and
+ *                                    TrainRules' pick), null while they are still being worked out,
+ *                                    `wrong` when the plan counts a tool the player doesn't have,
+ *                                    `held` how many of each item the player has by its code, null when not known:
  *      { key    the stage it is at, the same while the same thing is to be pressed
  *        text   what to do, in words
  *        at     the element to press, by place, or null
  *        drop   where to drag it to, or null
- *        reach  { at, part }: a list to scroll first, the thing to press being drawn only near what is seen: the list, and how far down it, 0 to 1; or null
+ *        reach  { at, part }: a list the player is to scroll first, the thing to press being drawn only near what is seen: the list, and how far down it, 0 to 1; or null
  *        tags   [{ at, text, tone }]: marks on several elements
  *        lost   a tool the game's own window doesn't have, or null
  *        link   a page of the game to go to first, or null
  *        asks   whether pressing it brings up a confirmation
  *        wait   whether there is nothing to do but wait
  *        stuck  whether the game won't allow it: the step can only be skipped }
+ *    wayTo(thing, boxes)             which way to scroll to see something: { dir ('up', 'down', 'left', 'right'),
+ *                                    at (which of the boxes to scroll) }, or null when it is in view
  *  Runs in the extension and in Node (module.exports).
  */
 const GuideRules = (() => {
@@ -191,10 +195,13 @@ const GuideRules = (() => {
 
   const stage = (key, text, at = null, more = {}) => ({ key, text: text.replace(/\.\.(?=\s|$)/g, '.'), at, drop: null, reach: null, lost: null, tags: [], link: null, asks: false, wait: false, stuck: false, ...more });
 
-  function aim(step, team, seen, { path = LIST, judging = false, wrong = false, from = null, now = Date.now(), duration = ms => `${Math.ceil(ms / 6e4)} min` } = {}) {
+  function aim(step, team, seen, { path = LIST, pick = null, held = null, wrong = false, from = null, now = Date.now(), duration = ms => `${Math.ceil(ms / 6e4)} min` } = {}) {
     const top = seen.windows.at(-1) || null, inTop = x => top && x.in === top.at;
-    const shut = () => stage('shut', 'Close this window to go on.');
-    if (wrong && step.group === 'plan') return top ? stage('wrong', "This plan has a tool you don't have any more. Close this window for a new one.") : stage('replan', 'Making a new plan with the tools you have…', null, { wait: true });
+    const button = text => seen.texts.find(t => inTop(t) && t.text === text);
+    // The way out of the window on top: a question's Cancel, the window's own button, or the one in its corner.
+    const wayOut = () => (top.kind === 'confirm' ? seen.cancel : (button('continue') || button('close'))?.at) ?? seen.closes.find(inTop)?.at ?? null;
+    const shut = () => stage('shut', 'Close this window to go on.', wayOut());
+    if (wrong && step.group === 'plan') return top ? stage('wrong', "This plan has a tool you don't have any more. Close this window for a new one.", wayOut()) : stage('replan', 'Making a new plan with the tools you have…', null, { wait: true });
     // On the page itself: the element, or the way to it.
     const onPage = (el, company, text, key, more) => {
       if (el) return stage(key, text, el.at, more);
@@ -218,26 +225,51 @@ const GuideRules = (() => {
       if (top) return shut();
       return onPage(seen.rows.find(r => r.in == null && r.emp === emp), p.company, `Open ${p.name}.`, 'row');
     };
-    // A confirmation counts only when what was pointed at last asks for one.
-    const confirming = text => top?.kind === 'confirm' ? (from?.asks || from?.key === 'confirm' ? stage('confirm', text, seen.confirm) : shut()) : null;
+    // A confirmation counts when it asks for what the step is about (`whats`), and about `who`; one that names
+    // nobody, or whose question isn't known, only when what was pointed at last asks for one.
+    const confirming = (text, whats, who = null) => {
+      if (top?.kind !== 'confirm') return null;
+      const asks = seen.asks, led = from?.asks || from?.key === 'confirm';
+      const right = !asks ? led : whats.includes(asks.what) && (asks.who == null || who == null ? led : asks.who === who);
+      return right ? stage('confirm', text, seen.confirm) : shut();
+    };
 
-    const fire = emp => confirming(`Confirm: fire ${nameOf(team, emp)}.`)
+    const fire = emp => confirming(`Confirm: fire ${nameOf(team, emp)}.`, ['fire'], nameOf(team, emp))
       || person(emp, () => menu({ emp }, 'fire', 'Press Fire.', '', { asks: true }) || stage('find', 'Looking for the menu…', null, { wait: true }));
     const energy = energyNow(team, now), regen = team.list.energy?.regen;
     const unpaid = () => energy != null && energy + 1e-9 < COST
       ? stage('energy', regen > 0 ? `Waiting for energy: ${COST} in ${duration((COST - energy) / regen * 36e5)}.` : `This needs ${COST} energy.`, null, { wait: true }) : null;
+    // The card to take of the hand in the open window: selected first, then taken with the button that says so.
+    const take = (say, text, press) => {
+      const card = seen.hands.find(h => inTop(h) && h.slot === pick.slot), go = card?.state === 'selected' ? button(text) : null;
+      return go ? stage(text, press, go.at) : stage('hand', say, card?.at ?? null);
+    };
+    const hire = () => {
+      if (!pick) return stage('judging', 'Working out who is best…', null, { wait: true });
+      if (pick.act === 'hire') return take('Pick the candidate marked ✓.', 'hire', 'Press Hire.');
+      if (pick.act === 'empty') return stage('nobody', 'Nobody here is worth hiring. Leave the slot empty: press Skip.', null, { stuck: true });
+      if (pick.act !== 'reroll') return stage('hand', 'Read the line under the candidates.');
+      const again = button('reroll');
+      return unpaid() || stage('reroll', `Nobody here is good enough. Press Reroll all: ${COST} energy.`, again && !again.off ? again.at : null);
+    };
     const recruit = company => {
-      if (top?.kind === 'recruit') return top.company === company ? judging ? stage('judging', 'Working out who is best…', null, { wait: true }) : stage('hand', 'Hire the candidate marked ✓, or do what the line under them says.') : shut();
+      if (top?.kind === 'recruit') return top.company === company ? hire() : shut();
       if (top) return shut();
-      const c = team.companies[company];
-      return unpaid() || (c && c.staff >= c.cap ? stage('full', `${placeOf(team, company)} is full. Skip this step.`, null, { stuck: true })
-        : onPage(seen.recruits.find(r => r.company === company), company, `Press Recruit in ${placeOf(team, company)}: ${COST} energy.`, 'recruit'));
+      const c = team.companies[company], at = seen.recruits.find(r => r.company === company), name = placeOf(team, company);
+      return (at?.dealt ? null : unpaid()) || (c && c.staff >= c.cap ? stage('full', `${name} is full. Skip this step.`, null, { stuck: true })
+        : onPage(at, company, at?.dealt ? `Press Pick a candidate in ${name}.` : `Press Recruit in ${name}: ${COST} energy.`, 'recruit'));
+    };
+    const card = () => {
+      if (seen.hands.some(h => inTop(h) && h.state === 'picked')) return stage('taken', 'Taking the card…', null, { wait: true });
+      if (!pick) return stage('judging', 'Working out which card is best…', null, { wait: true });
+      if (pick.act === 'first') return stage('first', `Move ${pick.who} to ${pick.to} first: the card marked ✓ keeps them where they are.`);
+      return pick.act === 'take' ? take('Pick the card marked ✓.', 'pick', 'Press Pick.') : stage('hand', 'Read the line under the cards.');
     };
 
     switch (step.kind) {
       case 'hand': case 'train': {
         const p = team.people[step.emp];
-        if (top?.kind === 'train') return top.emp === step.emp ? judging ? stage('judging', 'Working out which card is best…', null, { wait: true }) : stage('hand', 'Pick the card marked ✓.') : shut();
+        if (top?.kind === 'train') return top.emp === step.emp ? card() : shut();
         if (!p.hand) { const wait = unpaid(); if (wait) return wait; }
         const press = p.hand ? `Open ${p.name}'s hand.` : `Train ${p.name}: ${COST} energy.`;
         const badge = !top && seen.badges.find(b => b.emp === step.emp);
@@ -250,9 +282,20 @@ const GuideRules = (() => {
       case 'moves': return moves(step);
       case 'disable': case 'enable': case 'switch': {
         const { company } = step, name = placeOf(team, company);
-        if (top?.kind === 'product' && step.kind === 'switch' && top.company === company) {
+        const making = step.kind === 'switch' ? seen.windows.find(w => w.kind === 'product' && w.company === company) : null;
+        // The switch takes concrete. Without enough of it the window's button opens a trade window for what is missing, over it.
+        const cost = Object.entries(seen.costs.find(c => c.in === making?.at)?.items || {}), lacking = ([code, n]) => held ? Math.max(0, Math.ceil(n - (held[code] || 0))) : null;
+        if (top?.kind === 'trade' && making) {
+          const need = cost.find(([code]) => code === seen.trade.item), more = need && lacking(need);
+          if (!need || more === 0) return shut();
+          if (seen.trade.mode !== 'buy') return stage('buy:side', 'Press Buy.', button('buy')?.at ?? null);
+          return stage('buy:order', `Buy ${more == null ? 'the' : more} ${itemName(need[0]).toLowerCase()} for the switch: press Create order.`, seen.submits.find(inTop)?.at ?? null);
+        }
+        if (top && top === making) {
           const tile = seen.products.find(x => inTop(x) && x.item === step.product);
           if (!tile) return stage('find', `Looking for ${itemName(step.product)}…`, null, { wait: true });
+          const short = tile.active && cost.find(c => lacking(c) > 0);
+          if (short) return stage('buy', `This takes ${short[1]} ${itemName(short[0]).toLowerCase()} and you have ${Math.floor(held[short[0]] || 0)}. Press the button to buy ${lacking(short)} more.`, seen.submits.find(inTop)?.at ?? null);
           return tile.active ? stage('submit', `Change it to ${itemName(step.product)}.`, seen.submits.find(inTop)?.at ?? null) : stage('product', `Pick ${itemName(step.product)}.`, tile.at);
         }
         if (top) return shut();
@@ -285,16 +328,15 @@ const GuideRules = (() => {
       default: return stage('none', '');
     }
 
-    // The plan's moves. One move, or two people trading places, is quickest
-    // from the employee's own window; more are made together in My
-    // workforce, where nobody moves twice on the way.
+    // The plan's moves. One is made in the employee's own window; two or more,
+    // people trading places too, together in My workforce, where nobody moves
+    // twice on the way. In the window of someone who moves, theirs goes on there.
     function moves(s) {
       const left = pending(s, team), toOf = new Map(left.map(m => [m.emp, m.to]));
       const board = top?.kind === 'board';
-      const asked = confirming(from?.board ? 'Confirm: save the new setup.' : 'Confirm the move.');
+      const asked = confirming(from?.board ? 'Confirm: save the new setup.' : 'Confirm the move.', ['move', 'swap']);
       if (asked) return from?.board ? { ...asked, board: true } : asked;
-      const trade = left.length === 2 && left[0].to === team.people[left[1].emp].company && left[1].to === team.people[left[0].emp].company;
-      const single = top?.kind === 'move' || top?.kind === 'employee' ? left.find(m => m.emp === top.emp) : left.length === 1 || trade ? left[0] : null;
+      const single = top?.kind === 'move' || top?.kind === 'employee' ? left.find(m => m.emp === top.emp) : left.length === 1 ? left[0] : null;
       if (!board && single) return one(single, left);
       if (!board && top) return shut();
       if (!board) {
@@ -337,6 +379,22 @@ const GuideRules = (() => {
     }
   }
 
-  return { ACTS, READS, follow, apply, factsOf, energyNow, pending, done, lacks, title, aim, placeOf };
+  // `boxes`: what scrolls it, the innermost first, the screen last, each { top, bottom, left, right } as `thing`.
+  // The outermost that hides it is to be scrolled first: a list is only of use once it is on the screen itself.
+  function wayTo(thing, boxes) {
+    let way = null, seen = thing, whole = false;
+    boxes.forEach((box, at) => {
+      // The thing is in view with its middle, a list with any of it.
+      const [x0, x1, y0, y1] = whole ? [seen.right, seen.left, seen.bottom, seen.top] : [(seen.left + seen.right) / 2, (seen.left + seen.right) / 2, (seen.top + seen.bottom) / 2, (seen.top + seen.bottom) / 2];
+      const dir = y0 < box.top ? 'up' : y1 > box.bottom ? 'down' : x0 < box.left ? 'left' : x1 > box.right ? 'right' : null;
+      if (!dir) return;
+      way = { dir, at };
+      seen = box;
+      whole = true;
+    });
+    return way;
+  }
+
+  return { ACTS, READS, follow, apply, factsOf, energyNow, pending, done, lacks, title, aim, wayTo, placeOf };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = GuideRules;

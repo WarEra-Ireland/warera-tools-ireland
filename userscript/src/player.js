@@ -20,8 +20,10 @@ const Player = (() => {
   GameData.onChange(names => {
     const me = names.includes('user.getMe') ? GameData.get('user.getMe') : null;
     if (!me?._id) return;
+    const before = JSON.stringify(kept);
     kept = { _id: me._id, username: me.username, country: me.country, equipment: { ...me.equipment }, effects: ends(me.buffs) };
-    Bridge.set(KEPT, kept);
+    // A hit or a meal changes the player, and nothing of what is kept.
+    if (JSON.stringify(kept) !== before) Bridge.set(KEPT, kept);
   });
 
   /** The player: { _id, username, country, equipment }, or null when the game has never been heard loading them. */
@@ -53,9 +55,13 @@ const Player = (() => {
   // The player's own inventory, by the two names the game asks for it: on
   // every page with no owner given, and in its dismantle window.
   const INVENTORIES = ['inventory.getById', 'inventory.getMyInventory'];
-  /** The player's inventory as the game loaded it last: { items, at (when) }, or null until it has. */
-  const inventory = () => INVENTORIES.map(name => ({ items: GameData.get(name)?.items, at: GameData.at(name) }))
-    .filter(x => x.items).sort((a, b) => b.at - a.at)[0] || null;
+  /**
+   * The player's inventory as the game has it: { items, at (when the game
+   * loaded it: what it changed since by itself is in the items) }, or null
+   * until it has.
+   */
+  const inventory = () => INVENTORIES.map(name => ({ items: GameData.get(name)?.items, at: GameData.at(name), changed: GameData.changed(name) }))
+    .filter(x => x.items).sort((a, b) => b.changed - a.changed)[0] || null;
 
   // The alliance's answer for each player and country, by `id country`:
   // { wait } while it is asked, then { ok } or { message }. checkAlliance

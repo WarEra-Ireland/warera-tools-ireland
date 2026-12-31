@@ -68,55 +68,11 @@ const GameLook = (() => {
     return (globalThis.browser || globalThis.chrome)?.runtime?.getURL(file) ?? file;
   }
 
-  /**
-   * The marks a module keeps on the game's page, known by an attribute of
-   * their own: put() one on an element, by its `key` there, made again only
-   * when what it says (`sign`) has changed; clear() takes every one off the
-   * page, and count() says how many there are.
-   */
-  function marks(attribute) {
-    const all = () => document.querySelectorAll(`[${attribute}]`);
-    return {
-      put(host, key, sign, make) {
-        let el = host.querySelector(`:scope > [${attribute}^="${key}|"]`);
-        if (el?.getAttribute(attribute) === `${key}|${sign}`) return;
-        el?.remove();
-        el = make();
-        el.setAttribute(attribute, `${key}|${sign}`);
-        host.append(el);
-      },
-      clear() { for (const el of all()) el.remove(); },
-      count: () => all().length,
-    };
-  }
+  /** How many elements of the tools' own on the page carry `attribute`. */
+  const count = (attribute) => document.querySelectorAll(`[${attribute}]`).length;
 
-  /**
-   * The marks a module keeps on one of the game's windows, a dialog laid
-   * over the page: put() and clear() as marks() has them; look() finds the
-   * window, by `find` given each dialog open, which answers with what it
-   * found there and a few words on it ([found, words]) or nothing when the
-   * dialog is another; report() gives the last look and how many marks the
-   * window carries, for the diagnostics.
-   */
-  function windowMarks(attribute, find) {
-    const { put, clear, count } = marks(attribute);
-    let last = 'not looked for';
-    function look() {
-      try {
-        for (const dialog of document.querySelectorAll('[role="dialog"]')) {
-          const found = find(dialog);
-          if (!found) continue;
-          last = `open: ${found[1]}`;
-          return found[0];
-        }
-        last = 'not open';
-      } catch (error) {
-        last = `could not look: ${String(error?.message || error).slice(0, 120)}`;
-      }
-      return null;
-    }
-    return { put, clear, look, report: () => `${last} · ${count()} marks on it` };
-  }
+  /** What went wrong, in a few words, for the diagnostics. */
+  const trouble = (error) => String(error?.message || error).slice(0, 120);
 
   /** A line of the tools' own under the cards of one of the game's windows, saying `text`. */
   function line(text = '') {
@@ -126,6 +82,6 @@ const GameLook = (() => {
     return el;
   }
 
-  return { schemes: SCHEMES, colour, vars, titleFont, stroke, badge, key, keyLit, bar, ground, gearPicture, marks, windowMarks, line };
+  return { schemes: SCHEMES, colour, vars, titleFont, stroke, badge, key, keyLit, bar, ground, gearPicture, count, trouble, line };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = GameLook;

@@ -6,12 +6,10 @@
  *  That is read from the component, not from what the tile shows, so a mark
  *  belongs to the very item the game drew, whatever skin its picture wears.
  *  An action icon or a craft percentage sits in the empty top left corner
- *  of the picture and lets clicks through to the tile.
+ *  of the picture and lets clicks through to the tile. LiveMarks keeps them.
  */
 const ItemTiles = (() => {
   const MARK = 'data-irish-mark';
-  // `clear` takes every mark off the page, `marks` counts them.
-  const { clear, count: marks } = GameLook.marks(MARK);
   const ICONS = {
     Craft: 'M4 20 15 9l-2-2L2 18zm5-17 1-2q11 3 13 14l-2 1-5-7-1 1-3-3 1-1z',
     Open: 'M2 10h20v11H2Zm9 2v3h2v-3ZM2 9V7a4 4 0 0 1 4-4h12a4 4 0 0 1 4 4v2Z',
@@ -47,29 +45,49 @@ const ItemTiles = (() => {
     } catch { return []; }
   }
 
-  // Inventory actions get a fixed-size icon. The craft window's options
-  // keep their numeric badges, including the random option.
-  function mark(box, m) {
-    let el = box.querySelector(`:scope > [${MARK}]`);
-    if (!m || getComputedStyle(box).position === 'static') { el?.remove(); return; }
-    const sign = m.action || `${m.go ? 1 : 0}|${m.text}`;
-    if (el?.getAttribute(MARK) === sign) return;
-    el?.remove();
-    el = document.createElement('span');
-    el.setAttribute(MARK, sign);
+  /**
+   * Draws a mark in a tile's picture box: { action } (Craft, Open, Sell or
+   * Dismantle) as an icon of a fixed size, { text, go } as a figure, green
+   * where it is the one to go for: a craft's, in the craft window. `el` is
+   * the mark to change, null for a new one. Gives the mark.
+   */
+  function draw(el, box, m) {
+    el = el || document.createElement('span');
+    el.setAttribute(MARK, m.action || `${m.go ? 1 : 0}|${m.text}`);
     const corner = 'position:absolute;top:0;left:0;z-index:3;pointer-events:none;';
     if (m.action) {
       const { gray, green } = GameLook.schemes;
       const colors = m.action === 'Dismantle' ? `color:${gray.text};background:linear-gradient(115deg,${gray.flat},${gray.deep});`
         : `color:${green.text};background:linear-gradient(115deg,#20462D,${green.deep});`;
       el.style.cssText = corner + colors + `display:grid;place-items:center;width:18px;height:18px;border-radius:50%;box-shadow:0 0 0 1px ${GameLook.colour.edge};`;
-      el.append(actionIcon(m.action));
+      el.replaceChildren(actionIcon(m.action));
     } else {
       el.style.cssText = corner + GameLook.badge(m.go ? 'green' : 'gray', true);
       el.textContent = m.text;
     }
-    box.append(el);
+    if (el.parentElement !== box) box.append(el);
+    return el;
   }
 
-  return { all, mark, clear, marks };
+  // Whether a mark in this box sits by the box's own corner.
+  const placed = box => getComputedStyle(box).position !== 'static';
+
+  /**
+   * Keeps the marks on every tile the game draws: `ready` says whether
+   * there may be any, and `judge` gives the marks (as draw has them, null
+   * for none) for a list of tiles, each as all() has them, in their order.
+   * It is asked at every look. Gives LiveMarks' handle.
+   */
+  const keep = ({ ready, judge }) => LiveMarks.kind({
+    name: 'item tiles', attribute: MARK, probe: 'items', select: 'img', args: [MARK], ready,
+    key: item => item.id || item.code,
+    size: img => placed(img.parentElement),
+    wanted: found => judge(found.map(({ el, given }) => ({ box: el.parentElement, ...given }))).map((m, i) => found[i].size ? m : null),
+    add: (img, m) => draw(null, img.parentElement, m),
+    update(el, img, m) { draw(el, img.parentElement, m); },
+    remove(el) { el.remove(); },
+    stands: el => el.isConnected,
+  });
+
+  return { all, draw, placed, keep, marks: () => GameLook.count(MARK) };
 })();

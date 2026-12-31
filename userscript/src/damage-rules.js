@@ -116,8 +116,22 @@ const DamageRules = (() => {
   const pillFor = (f, config) => f.phase ? null : Object.keys(config.items).find(c => config.items[c].flatStats?.buffDurationHours) ?? null;
   // Their attack % in a fight from now on, that pill taken.
   const pilled = (f, config) => f.phase ? f.pill : percentOf(config, pillFor(f, config));
-  // The same player at the end of the debuff they are in, or null.
-  const after = (f) => f.rested && { ...f, ...f.rested, pill: 0, phase: null, rested: null };
+  // The same player rested: at the end of the debuff they are in, or as refilled() gives it. Null for one with no later time to look at.
+  const after = (f) => f.rested && { ...f, pill: 0, phase: null, ...f.rested, rested: null };
+
+  /**
+   * A fighter with both bars full again, resting until then, as builds()
+   * takes it for `rested`: { at (when that is), hp, food, phase, pill (what
+   * is left of a pill by then) }. Null for a bar that doesn't refill.
+   */
+  function refilled(f, config) {
+    const hours = Math.max(...Object.values(f.bars).map(bar => bar.now >= bar.most ? 0 : Math.ceil((bar.most - bar.now) / bar.hourly - 1e-9)));
+    if (!Number.isFinite(hours)) return null;
+    const at = hours ? (Math.floor(f.at / HOUR) + hours) * HOUR : f.at, item = pillOf(config);
+    const buff = f.phase === 'buff' ? time(f.buffs.buffEndAt) : NaN, debuff = f.phase === 'debuff' ? time(f.buffs.debuffEndAt) : buff + (item?.debuffDurationHours || 0) * HOUR;
+    const [phase, pill] = buff > at ? ['buff', f.pill] : debuff > at ? ['debuff', f.phase === 'debuff' ? f.pill : -(item?.percentAttack || 0)] : [null, 0];
+    return { at, hp: f.bars.hp.most, food: whole(f.bars.food.most), phase, pill };
+  }
 
   /**
    * A fight on so much health, as stretches in the same gear: { stretches
@@ -201,18 +215,16 @@ const DamageRules = (() => {
     return [...has.values()].filter(item => item.state > 0);
   }
 
-  /** What a player pays for gear: { day (the most in one UTC day), since (the oldest transaction read, or null) }. */
+  /** The most a player paid for gear in one UTC day. */
   function spending(rows, id, config) {
     const days = {};
-    let since = null;
     for (const t of rows) {
       const at = time(t.createdAt);
-      if (since === null || at < since) since = at;
       if (t.transactionType !== 'itemMarket' || t.buyerId !== id || !slotOf(config, t.item?.code)) continue;
       const day = Math.floor(at / (24 * HOUR));
       days[day] = (days[day] || 0) + t.money;
     }
-    return { day: Math.max(0, ...Object.values(days)), since };
+    return Math.max(0, ...Object.values(days));
   }
 
   // An item as a fight wears it, and the order the best go on in.
@@ -227,13 +239,14 @@ const DamageRules = (() => {
    * rarity from rare up that does more again. Each { kind, tier (a bought
    * build's rarity), damage (now, with a pill when one can be taken), plain
    * (that without the pill, or null when none can), later (once the debuff
-   * they are in ends, with a pill; null when in none), pill (the code of the
+   * they are in ends, or at refilled()'s time, with a pill when one can be
+   * taken; null for neither), pill (the code of the
    * one counted, or null), gear (what the bought gear costs, market tax
    * included), pieces (how many that is, replacements too), hits, food,
    * ammo, set (the piece each slot starts in: { slot, code, rarity } or
    * null), buys (what is bought: each { slot, code, rarity, n }), own
-   * (whether gear they own is used too) }. In the debuff the hits, the food
-   * and the costs are the later fight's.
+   * (whether gear they own is used too) }. With a later figure the
+   * hits, the food and the costs are that fight's.
    *
    * `worn` is their equipped gear and `spares` what else they hold, as the
    * game gives items, `goods` market()'s, `tax` the percentage their
@@ -323,6 +336,6 @@ const DamageRules = (() => {
     return x < 999.5e6 ? (x / 1e6).toFixed(x < 9.95e6 ? 1 : 0) + 'M' : (x / 1e9).toFixed(x < 9.95e9 ? 1 : 0) + 'B';
   }
 
-  return { SLOTS, GEAR_MOVES, FOOD, BEST_AMMO, HOUR, fighter, standing, hit, plus, percentOf, shoots, course, pieceOf, better, market, held, spending, builds, battleBonus, median, short, time, pillOf, refills };
+  return { SLOTS, GEAR_MOVES, FOOD, BEST_AMMO, HOUR, fighter, standing, refilled, hit, plus, percentOf, shoots, course, pieceOf, better, market, held, spending, builds, battleBonus, median, short, time, pillOf, refills };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = DamageRules;

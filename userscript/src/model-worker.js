@@ -33,7 +33,8 @@
  *                                       the best plan found so far
  *    hand({ company, slots, … }, { onProgress })
  *                                       a paid hand judged on the last summary's team,
- *                                       once it is planned; `benchKept`: the last
+ *                                       once it is planned; `fired`: who was fired
+ *                                       since it was read, by id; `benchKept`: the last
  *                                       answer's, kept; onProgress({ stage ('plan',
  *                                       'values', 'hands'), done, of })
  *    train({ employee, offers, … }, { onProgress })
@@ -226,9 +227,9 @@ const ModelWorker = (() => {
   }
   function hurry() { worker?.postMessage({ kind: 'summary:hurry' }); }
 
-  function hand({ company, slots, boost = 0, scoutKept = false, rerolls = 0, benchKept = null }, { onProgress = null } = {}) {
+  function hand({ company, slots, boost = 0, scoutKept = false, rerolls = 0, benchKept = null, fired = [] }, { onProgress = null } = {}) {
     const n = next++;
-    return ask(`hand:${n}`, { kind: 'summary:hand', n, company, slots, boost, scoutKept, rerolls, benchKept }, { onProgress });
+    return ask(`hand:${n}`, { kind: 'summary:hand', n, company, slots, boost, scoutKept, rerolls, benchKept, fired }, { onProgress });
   }
   function train({ employee, offers, drawnAt = null, potential = null, potentialMax = null, boosted = null }, { onProgress = null } = {}) {
     const n = next++;
