@@ -819,7 +819,7 @@ function trpc(endpoint, inputOrInputs = {}, {
  *  for whoever is debugging; isTransientError() reads both.
  */
 const DATA_MESSAGES = {
-  rateLimited: (secs) => `We've used up our requests to War Era for the moment. ${secs
+  rateLimited: (secs) => `${RATE_LIMIT_LEAD} ${secs
     ? `They refresh in about ${secs} seconds; try again then.` : 'They refresh within a minute; try again then.'}`,
   originNotAllowed: () => `This copy of the tools isn't allowed to load War Era data. Use the tools at https://we.hawtre.net instead.${
     location.hostname === 'we.hawtre.net' ? '' : ' (Previewing a copy? Add ?proxy=<your Worker URL> to the address.)'}`,
@@ -829,6 +829,19 @@ const DATA_MESSAGES = {
   timedOut: () => 'War Era took too long to answer. Try again in a minute.',
   unreachable: () => "Couldn't reach our data service. Check your internet connection; if you use an ad or privacy blocker, allow this site.",
 };
+
+// How every rate-limit message opens: lendLink() knows one by it.
+const RATE_LIMIT_LEAD = "We've used up our requests to War Era for the moment.";
+
+/*
+ *  For a message saying the requests ran out: a link to the page where
+ *  players raise the limit, as HTML to put after the escaped message. Empty
+ *  for any other message.
+ */
+function lendLink(message) {
+  return String(message ?? '').includes(RATE_LIMIT_LEAD)
+    ? ' <a class="lend-link" href="#lend-token">Lend a token to raise the limit</a>' : '';
+}
 
 function dataError(message, detail, props = {}) {
   console.warn(`[trpc] ${detail}`);
@@ -1293,12 +1306,12 @@ function makeRateLimitStep(rootEl) {
         '<div class="step-icon"></div>' +
         '<div class="step-body">' +
           '<div class="step-title">We\'ve used up our requests to War Era for the moment</div>' +
-          '<div class="step-sub"></div>' +
+          '<div class="step-sub">They refresh when the countdown ends, and loading carries on by itself.' +
+            lendLink(RATE_LIMIT_LEAD) + '</div>' +
         '</div>' +
         '<div class="step-count"></div>';
       rootEl.appendChild(row);
     }
-    row.querySelector('.step-sub').textContent = 'They refresh when the countdown ends, and loading carries on by itself.';
     tick();
     // The 1s interval only animates the countdown; removal is pinned to the
     // deadline itself, so the row can't outlive the wait by up to a tick.
@@ -1423,6 +1436,7 @@ function makeStatus(el) {
   return function setStatus(text, isError = false) {
     if (!text) { el.classList.add('hidden'); return; }
     el.textContent = text;
+    el.insertAdjacentHTML('beforeend', lendLink(text));
     el.classList.toggle('error', isError);
     el.classList.remove('hidden');
   };

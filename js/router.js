@@ -14,6 +14,7 @@
  *    #loot                Loot Advisor (no username)
  *    #battle-loot         Battle Loot Finder (empty)
  *    #battle-loot?u=Name  Battle Loot Finder auto-running for "Name"
+ *    #lend-token          Lend the tools an API token (linked from the footer)
  *
  *  Params live inside the hash (after a literal '?') so the whole route
  *  is portable as one fragment and survives static hosting that doesn't
@@ -39,7 +40,7 @@
   const VALID = new Set([
     'home', 'community', 'gov', 'mu', 'donation-draw',
     'advisor', 'clockin', 'softcap', 'products', 'training', 'wealth', 'battle-orders',
-    'fighting-build', 'dashboard', 'roster',
+    'fighting-build', 'dashboard', 'roster', 'lend-token',
   ]);
   const LANDING = new Set(['dashboard', 'home', 'community', 'gov']);
   const DEFAULT_VIEW = 'dashboard';
@@ -62,6 +63,7 @@
     'battle-orders': BattleOrdersGate,
     dashboard: DashboardTool,
     roster: RosterTool,
+    'lend-token': TokenPoolPage,
   };
 
   function parseRoute(hash = location.hash) {

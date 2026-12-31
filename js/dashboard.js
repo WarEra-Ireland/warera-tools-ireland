@@ -51,6 +51,7 @@ const DashboardTool = (() => {
   function setStatus(text, isError = false) {
     if (!text) { $status.classList.add('hidden'); return; }
     $status.textContent = text;
+    $status.insertAdjacentHTML('beforeend', lendLink(text));
     $status.classList.toggle('error', isError);
     $status.classList.remove('hidden');
   }
@@ -283,7 +284,7 @@ const DashboardTool = (() => {
   const body = (key) => document.getElementById(`dash-body-${key}`);
   function setBody(key, html) { const el = body(key); if (el) el.innerHTML = html; }
   function setNote(key, text) { const el = document.getElementById(`dash-note-${key}`); if (el) el.textContent = text || ''; }
-  function setError(key, msg) { setBody(key, `<div class="dash-err">${escapeHtml(msg)}</div>`); }
+  function setError(key, msg) { setBody(key, `<div class="dash-err">${escapeHtml(msg)}${lendLink(msg)}</div>`); }
   function setHref(key, href) { const a = document.querySelector(`#dash-card-${key} .dash-open`); if (a) a.setAttribute('href', href); }
   // The card writers for one run, which do nothing once a later run starts.
   function cardWriter(live) {

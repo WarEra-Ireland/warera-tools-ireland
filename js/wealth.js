@@ -128,7 +128,7 @@ const WealthMonitorTool = (() => {
       renderResults();
     } catch (e) {
       steps.markActiveAsError(e.message);
-      showStatus('error', escapeHtml(e.message));
+      showStatus('error', escapeHtml(e.message) + lendLink(e.message));
     } finally {
       $submit.disabled = false;
     }

@@ -1191,11 +1191,64 @@
     <div id="bo-content"><!-- Decrypted BO HTML lands here. --></div>
   </section>
 
+  <!-- Lend a token: players add their game API token to the proxy's pool -->
+  <section class="view" data-view="lend-token">
+    <div class="tp">
+      <h2 class="tp-title" id="tp-title" tabindex="-1">Players keep these tools fast</h2>
+      <p class="tp-lede">The tools ask War Era for live data on API tokens, and the game limits how many requests each token may make a minute. Every token a player lends raises that limit for everyone, so the tools run out of requests less often.</p>
+
+      <div class="tp-load" id="tp-load" hidden>
+        <div class="tp-load-top"><span id="tp-load-label">Busiest minute today</span><b id="tp-load-value"></b></div>
+        <div class="tp-meter" id="tp-meter" role="meter" aria-labelledby="tp-load-label" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+        <p class="tp-load-note" id="tp-load-note"></p>
+      </div>
+      <p class="status hidden" id="tp-status" role="status"></p>
+
+      <ul class="tp-roster" id="tp-roster" aria-label="Players lending a token">
+        <li class="tp-seat" id="tp-seat">
+          <div class="tp-seat-head">
+            <span class="tp-avatar tp-avatar-empty" id="tp-seat-mark" aria-hidden="true">+</span>
+            <div>
+              <h3 id="tp-seat-title">This seat is open</h3>
+              <p id="tp-seat-sub">Paste your War Era API token to take it.</p>
+            </div>
+          </div>
+          <form class="tp-form" id="tp-form" novalidate>
+            <div class="tp-field" id="tp-field">
+              <label class="tp-sr" for="tp-token">Your War Era API token</label>
+              <div class="tp-tok">
+                <!-- A text field masked in CSS, not a password field: browsers offer to save those. -->
+                <input id="tp-token" type="text" data-masked placeholder="wae_…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="tp-token-note" data-1p-ignore data-lpignore="true" data-bwignore>
+                <button type="button" id="tp-paste"><svg class="tp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="5" width="12" height="16" rx="2"/><path d="M9 5a3 3 0 016 0"/></svg><span class="tp-paste-text">Paste</span></button>
+                <button type="button" id="tp-show" aria-pressed="false" aria-label="Show the token"><svg class="tp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.6"/><path class="tp-ico-off" d="M4 4l16 16"/></svg></button>
+              </div>
+              <p class="tp-field-note" id="tp-token-note" role="alert" hidden></p>
+            </div>
+            <div class="tp-form-actions">
+              <button type="submit" class="btn-primary tp-submit" id="tp-submit">Add my token</button>
+              <button type="button" class="tp-quiet" id="tp-cancel" hidden>Cancel</button>
+            </div>
+          </form>
+          <label class="tp-opt" id="tp-opt"><input type="checkbox" id="tp-listed"><span>Show my name on this list. Leave it off and you're counted without being named.</span></label>
+          <p class="tp-hint" id="tp-hint">No token yet? In War Era open <b>Settings</b>, then <b>API Tokens</b>, then <b>Create API Token</b>, and give it a <b>Token Name</b> you'll recognise. Copy the token straight away: the game shows it only once. <a href="https://app.warera.io/user/settings" target="_blank" rel="noopener">Open War Era settings</a></p>
+        </li>
+      </ul>
+      <div class="tp-result" id="tp-result"></div>
+
+      <div class="tp-facts">
+        <div><h3>What your token is used for</h3><p>The tools' requests for game data, such as prices, regions, companies and players, each go out on one of the pool's tokens, picked at random. They count against your token's limit in War Era, so create one just for these tools.</p></div>
+        <div><h3>What it can't reach</h3><p>War Era refuses API tokens for your account page, inventory and missions. Our server refuses every request for a token owner's own employees and events, whichever token it would go out on.</p></div>
+        <div><h3>What we keep</h3><p>Any token War Era accepts is taken; whose it is doesn't matter. To check it, our server asks War Era for the token's employee list once, and keeps only the owner the employees name. It stores the token encrypted, with your player id and name, whether you have Premium and the day you lent it. If your account has no employees, War Era names nobody, and the token is kept without a name or player id. The token is never shown again, not even to you. This browser remembers only your player id, the token's last four characters and the day you lent it.</p></div>
+        <div><h3>Leaving</h3><p>Revoke or regenerate the token in War Era under Settings, then API Tokens. The pool drops it once War Era stops accepting it: when a request needs it, and within a day or so at the latest.</p></div>
+      </div>
+    </div>
+  </section>
+
 </main>
 
 <footer id="site-footer">
   <div>Made with <span class="heart" aria-label="love">♥</span> by <strong>War Era players in Ireland</strong>.</div>
-  <div class="footer-api">Live data via the <a href="https://api2.warera.io/docs/" target="_blank" rel="noopener">War Era API</a>.</div>
+  <div class="footer-api">Live data via the <a href="https://api2.warera.io/docs/" target="_blank" rel="noopener">War Era API</a>, on tokens lent by players. <a class="footer-lend" href="#lend-token">Lend yours</a></div>
   <details class="footer-acknowledgements">
     <summary>Acknowledgements</summary>
     <div id="footer-credits" class="footer-stats" aria-live="polite"><p>Loading contributor stats…</p></div>
@@ -1251,6 +1304,8 @@
 <script src="js/loot.js?v=20261121"></script>
 <script src="js/battle-loot-core.js?v=20261122"></script>
 <script src="js/battle-loot.js?v=20261122"></script>
+<script src="js/token-pool-core.js?v=20261120"></script>
+<script src="js/token-pool.js?v=20261120"></script>
 <script src="js/softcap.js?v=20261108"></script>
 <script src="js/toolkit.js?v=20261113h"></script>
 <script src="js/router.js?v=20261113b"></script>

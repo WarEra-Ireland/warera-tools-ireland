@@ -25,7 +25,7 @@ On `localhost` the site calls a local Worker at `http://localhost:8787` (see [`w
 cd worker && npx wrangler dev --port 8787 --ip 127.0.0.1   # needs worker/.dev.vars with a game API key
 ```
 
-The production Worker only accepts the live site's origin, so previews on another host (e.g. Tailscale) pass `?proxy=<worker origin>`, which the router keeps in front of the `#` so it survives navigation (nothing is stored): `https://<host>:8000/?proxy=https://<host>:8787#training`. That origin must also be in `.dev.vars` `ALLOWED_ORIGINS`.
+The production Worker only accepts the live site's origin, so previews on another host (e.g. Tailscale) pass `?proxy=<worker origin>`, which the router keeps in front of the `#` so it survives navigation (nothing is stored): `https://<host>:8000/?proxy=https://<host>:8787#training`. That origin must also be in `.dev.vars` `ALLOWED_ORIGINS`. `#lend-token` sends a token only to the production Worker or a loopback one (`localhost`, `127.0.0.1`, `[::1]`), so a preview whose `?proxy=` names a Worker on another host (Tailscale included) can read the pool but can't lend.
 
 ## How a contributor should think about this
 
@@ -69,6 +69,8 @@ js/
   fighting-snapshot.js Fighting build input snapshot: the optimiser's only fetcher
   fighting-build.js    Fighting Build Optimiser page (#fighting-build)
   wealth.js       Wealth tracker
+  token-pool-core.js Lend a token: what the page shows and says, no DOM (also runs in Node)
+  token-pool.js   Lend a token (#lend-token): players add their API token to the proxy's pool
   donation-draw.js Donation Draw for the player's country
   mu.js           Military Units of the player's country
   roster.js       Battle Intel: any country's citizen roster
@@ -98,6 +100,7 @@ Routing is hash-based and deep-linkable. Parameters sit inside the hash after a 
 #advisor              Migration Advisor, empty
 #advisor?u=toie       Migration Advisor pre-loaded for a user
 #clockin?u=toie       Managers pre-loaded for a user
+#lend-token           Lend the tools an API token (linked from the footer, not a tab)
 ```
 
 `router.js` parses the hash into `{ view, params }`, toggles the right section active, shows or hides the tab bar and back link, and calls the tool's `activate(params)`.
@@ -148,7 +151,7 @@ Reach for these instead of hand-rolling a concurrency pool over scalar `trpc` ca
 
 Mixed-endpoint batching isn't supported; a `Promise.all` over several different procedures stays as it is.
 
-**Rate limits and retries.** The game API allows **500 requests per minute per API token**, and the Worker uses one token for every visitor — so the budget is shared, not per user. It advertises this on every response (`ratelimit-policy: 500;w=60`, `ratelimit-remaining`, `ratelimit-reset`) and answers `429` with `Retry-After` once exhausted. Batching is what keeps tools inside it: **a batch counts as one request no matter how many inputs it carries** (measured — a 100-input batch decrements `ratelimit-remaining` by exactly 1), so a roster sweep costs 6 requests instead of 600.
+**Rate limits and retries.** The game API allows **500 requests per minute per API token**, and the Worker spreads every visitor's requests over its pool of tokens (its own, plus those players lend on `#lend-token`) — so the budget is shared, not per user. It advertises this on every response (`ratelimit-policy: 500;w=60`, `ratelimit-remaining`, `ratelimit-reset`) and answers `429` with `Retry-After` once exhausted. Batching is what keeps tools inside it: **a batch counts as one request no matter how many inputs it carries** (measured — a 100-input batch decrements `ratelimit-remaining` by exactly 1), so a roster sweep costs 6 requests instead of 600.
 
 `isTransientError` treats `429` and `5xx`/timeouts as retryable and `404`/`400` as permanent, so a missing user never costs a wasted retry. A retry waits as long as `Retry-After` asks rather than a fixed backoff, which matters because the wait can be nearly a full window: burn the quota at the *start* of one and the API asks for 59s. `TRPC_RETRY_MAX_WAIT_MS` is therefore 65s — deliberately larger than feels comfortable, because a tighter cap silently defeats the retry (at 30s, a rate-limited 100-user fetch returned 100 nulls without retrying once). Waits are announced through `onRateLimit`, or `setRateLimitHandler` globally, so a tool can say "waiting 38s" instead of looking hung.
 
@@ -308,6 +311,18 @@ The footer under a finished search lists what it covered and its model, search a
 ### Wealth tracker (`wealth.js`)
 
 Charts the wealth over time of any citizen of The Emerald Accord's member countries. A scheduled GitHub Action (`wealth_log.py`) reads the members with `alliance.getById` (suspended members left out), lists every one's citizens and snapshots each one's public wealth once a day into `data/wealth/<userId>.json`, fetching the profiles in tRPC batches of 50. The page fetches only the one file for the player being viewed, so it scales to the alliance's citizens. A player with no file yet (a country that just joined, say) sees their live total and a note that the chart starts from their first snapshot. A player who leaves keeps their file. The wealth breakdown (companies, items, money, equipment, weapons) is the same public figure shown on an in-game profile.
+
+### Lend a token (`token-pool.js`, `token-pool-core.js`)
+
+`#lend-token` is where a player adds their own game API token to the Worker's pool, which raises the shared rate limit. It is linked from the footer and from the rate-limit messages, and is not a tab. The page shows who lends (named only if they asked to be), the busiest minute of the day against the pool's limit, and an open seat with the token field. Every number comes from the Worker's `GET /pool`; the routes and what the Worker stores are in [`worker/README.md`](worker/README.md).
+
+- Any token the game accepts is taken, from any player. The owner is optional: the game names one only through the account's employees, so a token from an account with none is lent without a name, and shows like a lender who chose not to be named.
+
+- The token is posted to the Worker and nowhere else: it is not put in `localStorage`, the address or the console, and the field is emptied once the Worker has answered. The browser remembers only the player's id (when the game named them), the token's last four characters and the day it was lent (`warera:lent-token`), to mark their row on a later visit.
+- So changing whether the player is named, or swapping tokens, means pasting it again (a lender's Change). War Era limits each account, not each token, so the pool keeps one token per player: a new token from a player the game names takes the place of their old one, and one the game names nobody for joins beside it until the Worker's daily check names its owner and keeps one. There is no removing a token on the page: the player revokes or regenerates it in the game, and it leaves the pool when a request needs it or at the Worker's next daily check.
+- The field is a text input masked in CSS rather than a password input, so browsers don't offer to save it.
+- A token is only posted to the production Worker or a loopback one. A `?proxy=` naming any other server could otherwise collect tokens from a link to the real site, so there the seat says which server the link names and its form is disabled; the pool is still read through it, which sends nothing secret.
+- `token-pool-core.js` holds the rules with no DOM: the wording for each answer the Worker can give, the meter's numbers, and where the player's own row goes when the pool's answer is up to half a minute behind a lend.
 
 ### Employee Training (`employee-training.js`, `employee-core.js`)
 

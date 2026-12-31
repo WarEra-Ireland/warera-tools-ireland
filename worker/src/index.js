@@ -7,14 +7,17 @@
  *  not send. Routes:
  *
  *    /trpc/*             -> https://api2.warera.io/trpc/*   (+ x-api-key)
+ *    /pool/tokens        -> a player lends a token to the key pool, which
+ *                           /trpc then picks from beside the secret's keys
+ *    /pool               -> who lends, and the pool's busiest minute today
  *    /notify-discord     -> Discord webhook
+ *
+ *  Once a day a Cron Trigger has every lent token checked with the game.
  */
 
-const GAME_API        = 'https://api2.warera.io/trpc';
-
-// The game API 403s on an empty User-Agent, and the client's own UA is
-// not forwarded (it identifies the player's browser, not this service).
-const UPSTREAM_UA = 'warera-tools-proxy (+https://github.com/hawtre/warera-tools-ireland)';
+import { GAME_API, UPSTREAM_UA } from './upstream.js';
+import { handlePool, lentTokens, gameAccepts, forgetToken, refreshLent, roster, notSetUp, fail } from './pool.js';
+import { loadMeter } from './load.js';
 
 // Headers we never forward upstream: auth material the client has no
 // business setting (we supply our own), and hop-by-hop / CF-managed ones.
@@ -42,6 +45,9 @@ const STRIPPED = new Set([
  *  `premiumProcedures`, and the key into `basicKeys` so requests for premium
  *  procedures skip it. Basic keys still serve everything else. The key mark
  *  expires, because an account can buy Premium again.
+ *
+ *  The pool is the secret's keys plus the tokens players have lent, which
+ *  live in the database (see "Tokens lent by players" below).
  */
 const cooling = new Map(); // key -> epoch ms at which it may be used again
 const basicKeys = new Map(); // key -> epoch ms until which it's treated as non-Premium
@@ -51,12 +57,178 @@ const COOL_DEFAULT_MS = 60_000;
 const COOL_MAX_MS     = 300_000;
 const BASIC_KEY_TTL_MS = 3_600_000;
 const PREMIUM_REQUIRED = 'Premium required';
+// How a batch item says the game refused the key.
+const UNAUTHORIZED = '"UNAUTHORIZED"';
+// Revoked tokens one request may clear out on its way to a working key.
+const MAX_REVOKED_PER_REQUEST = 2;
 
 // Accepts either the multi-key secret or the original single-key one, so a
 // deploy that has not had WARERA_API_KEYS set yet keeps working.
 function apiKeys(env) {
   const raw = env.WARERA_API_KEYS || env.WARERA_API_KEY || '';
   return [...new Set(raw.split(',').map(s => s.trim()).filter(Boolean))];
+}
+
+/*
+ *  Tokens lent by players
+ *
+ *  Each isolate keeps its own copy of the stored tokens and reads the table
+ *  again about once a minute. Only the first read holds a request up, and
+ *  only for a moment: later ones run behind the response, so a slow or
+ *  failing database costs the proxy nothing but a stale list. A read that
+ *  fails keeps the last list and is tried again sooner.
+ *
+ *  So a token lent through another isolate, or dropped there as revoked,
+ *  takes up to a minute to show here. The isolate that handled it reads
+ *  again at once.
+ *
+ *  Without a database binding none of this runs: the pool is the secret.
+ */
+const LENT_TTL_MS = 60_000;
+const LENT_RETRY_MS = 15_000;
+const LENT_WAIT_MS = 2_000;
+
+const lent = {
+  tokens: new Set(), // as of the last read that worked
+  readAfter: 0,      // epoch ms from which the table is read again
+  reading: null,     // the read in flight
+  cold: true,        // the next request waits for the read
+};
+
+function readLent(env) {
+  lent.readAfter = Date.now() + LENT_TTL_MS;
+  lent.reading = lentTokens(env)
+    .then(rows => {
+      const now = Date.now();
+      const tokens = new Set();
+      for (const { token, premium } of rows) {
+        // The stored Premium flag seeds the routing when a token is first
+        // seen, saving the failed attempt that would teach it. Only then: the
+        // mark has to be able to expire, or an owner who buys Premium later
+        // would never be tried again.
+        if (!premium && !lent.tokens.has(token)) basicKeys.set(token, now + BASIC_KEY_TTL_MS);
+        tokens.add(token);
+      }
+      lent.tokens = tokens;
+    })
+    .catch(() => { lent.readAfter = Date.now() + LENT_RETRY_MS; })
+    .finally(() => { lent.reading = null; });
+}
+
+// Settles when the promise does, or after `ms` if that comes first.
+function within(promise, ms) {
+  let timer;
+  const late = new Promise(resolve => { timer = setTimeout(resolve, ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+// The keys a request may use: the secret's, then the lent tokens.
+async function poolKeys(env, ctx) {
+  const own = apiKeys(env);
+  if (!env.DB) return own;
+  if (Date.now() >= lent.readAfter && !lent.reading) readLent(env);
+  if (lent.reading) {
+    ctx?.waitUntil(lent.reading);
+    // Without a context nothing would keep a background read alive.
+    if (lent.cold || !ctx) await within(lent.reading, LENT_WAIT_MS);
+    lent.cold = false;
+  }
+  return [...new Set([...own, ...lent.tokens])];
+}
+
+// The table's rows changed here: the next request reads them first.
+function lentChanged() {
+  lent.readAfter = 0;
+  lent.cold = true;
+  board.until = 0;
+}
+
+/*
+ *  What the site shows of the pool (GET /pool)
+ *
+ *    { tokens, requestsPerToken, roster: [{ username, premium, since }],
+ *      busiest: { requests, minute } }
+ *
+ *  `tokens` times `requestsPerToken` is what the pool may send the game in a
+ *  minute, and `busiest` is the most it did send in one minute today (UTC).
+ *  The roster is the players who lend, so the secret's keys are counted in
+ *  `tokens` and not listed. `requestsPerToken` is null until a response from
+ *  the game has said it; `busiest.minute` is null on a day without requests.
+ *
+ *  The answer is kept for half a minute per isolate, so page loads don't each
+ *  query the database, and the last one is served while the database fails.
+ */
+const BOARD_TTL_MS = 30_000;
+const BOARD_RETRY_MS = 5_000;
+const load = loadMeter();
+const board = { body: null, until: 0, reading: null };
+
+async function poolBoard(env) {
+  if (Date.now() < board.until) return board.body;
+  board.reading ??= Promise.all([roster(env, apiKeys(env)), load.read(env)])
+    .then(([lenders, usage]) => {
+      board.body = {
+        tokens: lenders.tokens,
+        requestsPerToken: usage.requestsPerToken,
+        roster: lenders.roster,
+        busiest: usage.busiest,
+      };
+      board.until = Date.now() + BOARD_TTL_MS;
+    })
+    .finally(() => { board.reading = null; });
+  try {
+    await board.reading;
+  } catch (err) {
+    if (!board.body) throw err;
+    board.until = Date.now() + BOARD_RETRY_MS;
+  }
+  return board.body;
+}
+
+async function poolStatus(request, env, ctx) {
+  if (request.method !== 'GET') return fail(405, 'bad_request', 'GET required');
+  const missing = await notSetUp(env);
+  if (missing) return missing;
+  // A visit is a chance to write what this isolate has counted.
+  load.save(env, ctx);
+  try {
+    const body = await poolBoard(env);
+    return { status: 200, body, headers: { 'Cache-Control': `public, max-age=${BOARD_TTL_MS / 1000}` } };
+  } catch {
+    return fail(503, 'store_unavailable', 'The token pool could not be reached. Try again in a minute.');
+  }
+}
+
+/*
+ *  A lent token the game refused: was it revoked? The game answers 401 on a
+ *  procedure that needs a token when the token no longer works, and that is
+ *  the only sign there is, since procedures that need none answer a dead
+ *  token like anyone else. But a 401 from a procedure this proxy has never
+ *  seen proves nothing about the token, and a row is not deleted on that: the
+ *  token is put to the game once more on a call that every working token
+ *  gets. Only a second 401 there takes it out of the pool and the table.
+ *
+ *  A token that passes is vouched for a while, so a procedure that refuses
+ *  everyone does not cost a check per request.
+ */
+const VOUCH_MS = 600_000;
+const vouched = new Map(); // token -> epoch ms until which a 401 is not its fault
+
+async function revoked(env, ctx, token) {
+  const now = Date.now();
+  if (vouched.get(token) > now) return false;
+  load.sent(env);
+  const accepted = await gameAccepts(token);
+  if (accepted) vouched.set(token, now + VOUCH_MS);
+  if (accepted !== false) return false;
+
+  lent.tokens.delete(token);
+  vouched.delete(token);
+  // If the delete fails the next read brings the token back, and the next
+  // refusal ends up here again.
+  const gone = forgetToken(env, token).catch(() => {});
+  if (ctx) ctx.waitUntil(gone); else await gone;
+  return true;
 }
 
 function isCooling(key, now) {
@@ -221,9 +393,10 @@ function corsHeaders(origin) {
   return h;
 }
 
-function json(body, status, origin) {
+function json(body, status, origin, extra = {}) {
   const h = corsHeaders(origin);
   h.set('Content-Type', 'application/json');
+  for (const [name, value] of Object.entries(extra)) h.set(name, value);
   return new Response(JSON.stringify(body), { status, headers: h });
 }
 
@@ -231,7 +404,7 @@ function json(body, status, origin) {
  *  Upstream proxy. `keys` is the API key pool for token-gated upstreams; pass
  *  null for the ones that need no auth.
  */
-async function proxy(request, env, origin, base, prefix, keys = null) {
+async function proxy(request, env, ctx, origin, base, prefix, keys = null) {
   const url = new URL(request.url);
   const path = url.pathname.slice(prefix.length); // keeps the leading '/'
   const target = `${base}${path}${url.search}`;
@@ -251,10 +424,12 @@ async function proxy(request, env, origin, base, prefix, keys = null) {
 
   // One retry on 429 or "Premium required", on a different key. More than
   // that would just queue up behind a limit that is ours in aggregate, and
-  // the client retries too.
-  const maxAttempts = keys ? Math.min(2, keys.length) : 1;
+  // the client retries too. A revoked token does not use the retry up.
+  // Every attempt is counted: a retry spends the limit like any request.
+  let maxAttempts = keys ? Math.min(2, keys.length) : 1;
   const procs = procedures(path);
   const tried = [];
+  let dropped = 0;
   let upstream;
   let bufferedBody = null;
 
@@ -267,6 +442,7 @@ async function proxy(request, env, origin, base, prefix, keys = null) {
       headers.set('x-api-key', key);
     }
 
+    if (key) load.sent(env);
     try {
       upstream = await fetch(target, { method: request.method, headers, body });
     } catch (err) {
@@ -276,9 +452,25 @@ async function proxy(request, env, origin, base, prefix, keys = null) {
 
     bufferedBody = null;
     if (!key) break;
+    load.limitSeen(upstream.headers.get('ratelimit-limit'));
 
-    if (upstream.status === 403 || upstream.status === 207) {
-      bufferedBody = await upstream.text();
+    const { status } = upstream;
+    if (status === 403 || status === 207) bufferedBody = await upstream.text();
+
+    // The whole request refused, or a batch with a refused item in it.
+    const refused = status === 401 || (status === 207 && bufferedBody.includes(UNAUTHORIZED));
+    if (refused && lent.tokens.has(key) && dropped < MAX_REVOKED_PER_REQUEST && await revoked(env, ctx, key)) {
+      dropped += 1;
+      keys = keys.filter(k => k !== key);
+      const untried = keys.filter(k => !tried.includes(k)).length;
+      maxAttempts = Math.min(maxAttempts + 1, tried.length + untried);
+      // No key left to try: the refusal passes through.
+      if (attempt >= maxAttempts) break;
+      if (bufferedBody === null) upstream.body?.cancel();
+      continue;
+    }
+
+    if (bufferedBody !== null) {
       const failed = premiumFailures(bufferedBody);
       if (!failed.length) break;
       failed.forEach(p => premiumProcedures.add(p));
@@ -289,7 +481,7 @@ async function proxy(request, env, origin, base, prefix, keys = null) {
       continue;
     }
 
-    if (upstream.status !== 429) break;
+    if (status !== 429) break;
 
     markCooling(key, upstream.headers.get('Retry-After'));
     // Last attempt: pass the 429 through, so shared.js sees the real status.
@@ -335,7 +527,7 @@ async function notifyDiscord(request, env, origin) {
 
 // Router
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const origin = allowedOrigin(request, env);
 
@@ -347,16 +539,28 @@ export default {
     }
 
     if (url.pathname === '/healthz') {
-      const keys = apiKeys(env);
+      const keys = await poolKeys(env, ctx);
       return json({
         ok: true,
         token: keys.length > 0,
         keys: keys.length,
+        // How many of them players lent. Reported when there is a database.
+        ...(env.DB ? { lent: keys.filter(k => lent.tokens.has(k)).length } : {}),
         cooling: coolingCount(keys),
         // Keys seen answering "Premium required" in this isolate.
         basic: basicCount(keys),
         premiumProcedures: [...premiumProcedures],
       }, 200, origin);
+    }
+    if (url.pathname === '/pool') {
+      const out = await poolStatus(request, env, ctx);
+      return json(out.body, out.status, origin, out.headers);
+    }
+    if (url.pathname.startsWith('/pool/')) {
+      // `origin` is a string only for a request from one of the site's origins.
+      const out = await handlePool(request, env, url, Boolean(origin));
+      if (request.method === 'POST' && out.status === 200) lentChanged();
+      return json(out.body, out.status, origin, out.headers);
     }
     if (url.pathname.startsWith('/trpc/')) {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -366,14 +570,31 @@ export default {
       if (blocked) {
         return json({ error: { message: `${blocked} answers for the API key's owner, so it isn't proxied. Call it with your own key.` } }, 403, origin);
       }
-      const keys = apiKeys(env);
+      const keys = await poolKeys(env, ctx);
       if (!keys.length) return json({ error: 'game API token not configured' }, 503, origin);
-      return proxy(request, env, origin, GAME_API, '/trpc', keys);
+      const answer = await proxy(request, env, ctx, origin, GAME_API, '/trpc', keys);
+      load.save(env, ctx);
+      return answer;
     }
     if (url.pathname === '/notify-discord') {
       return notifyDiscord(request, env, origin);
     }
 
     return json({ error: 'not found' }, 404, origin);
+  },
+
+  /*
+   *  The Cron Trigger: the daily check of the lent tokens. Its requests spend
+   *  the pool's limit like any others, so they are counted. Without the
+   *  database or a usable key there is nothing to check.
+   */
+  async scheduled(event, env, ctx) {
+    if (await notSetUp(env)) return;
+    try {
+      await refreshLent(env, apiKeys(env), () => load.sent(env));
+    } finally {
+      lentChanged();
+      load.save(env, ctx);
+    }
   },
 };

@@ -8,6 +8,15 @@ preview_urls = false
 [vars]
 ALLOWED_ORIGINS = "https://we.hawtre.net"
 
+# Once a day (04:17 UTC) every lent token is checked with the game: a revoked
+# one is deleted, and the owners' names and Premium are read again.
+[triggers]
+crons = ["17 4 * * *"]
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+
 # Secrets
 #
 #   wrangler secret put WARERA_API_KEYS        # required: game API token(s),
@@ -21,3 +30,18 @@ ALLOWED_ORIGINS = "https://we.hawtre.net"
 #                                              #   refuse other keys, and the
 #                                              #   pool routes them accordingly.
 #   wrangler secret put DISCORD_WEBHOOK_URL    # optional: Discord webhook
+#   wrangler secret put POOL_TOKEN_KEY         # needed for lent tokens: 32 random
+#                                              #   bytes, base64 (openssl rand
+#                                              #   -base64 32). Encrypts the tokens
+#                                              #   players lend; without it the
+#                                              #   stored ones can't be read.
+
+# Tokens lent by players live here, and join the key pool beside
+# WARERA_API_KEYS. So do the pool's request counts per minute. Local
+# development needs no real id:
+#   wrangler d1 migrations apply warera-tools --local
+[[d1_databases]]
+binding = "DB"
+database_name = "warera-tools"
+database_id = "44164920-91e3-41ee-9c6f-7708bbd987a8"
+migrations_dir = "migrations"

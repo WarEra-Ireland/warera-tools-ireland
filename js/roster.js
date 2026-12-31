@@ -191,6 +191,7 @@ const RosterTool = (() => {
     if (!$status) return;
     if (!text) { $status.classList.add('hidden'); return; }
     $status.textContent = text;
+    $status.insertAdjacentHTML('beforeend', lendLink(text));
     $status.classList.toggle('error', isError);
     $status.classList.remove('hidden');
   }
