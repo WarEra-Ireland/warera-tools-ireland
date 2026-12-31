@@ -31,7 +31,7 @@ const DamageRanges = (() => {
     :host { ${GameLook.vars} display: block; width: min(420px, 100%); margin: 6px auto; flex-shrink: 0; text-align: left; letter-spacing: normal; text-transform: none; }
     * { box-sizing: border-box; }
     .buttons, .periods { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
-    button { ${GameLook.badge('gray', true)} display: flex; max-width: 100%; padding: 4px 8px; line-height: 1.4; white-space: normal; cursor: pointer; }
+    button { ${GameLook.badge('gray', true)} display: flex; font-family: inherit; max-width: 100%; padding: 4px 8px; line-height: 1.4; white-space: normal; cursor: pointer; }
     button:disabled { cursor: default; }
     button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
     .periods button[aria-pressed="true"] { ${GameLook.badge('green', true)} display: flex; padding: 4px 8px; line-height: 1.4; }

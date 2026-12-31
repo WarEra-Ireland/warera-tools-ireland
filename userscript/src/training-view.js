@@ -72,7 +72,7 @@ const TrainingView = (() => {
       // Known before the reading is said to be over, so a hand waiting for it is never told of the team before.
       given = { at: readAt, username };
       at('plan');
-      // The hands rerolled today make the next reroll dearer.
+      // The hands rerolled today took the day's spare energy first: what the next reroll's 10 would earn goes by them.
       const last = await ModelWorker.summary({ team, market, rerolls: HireMarks.rerollsToday(), kept: Bridge.get(plans, null), longer: !hurried }, {
         onKept: kept => Bridge.set(plans, kept),
         onProgress: p => at('plan', p.longer ? 'trying other ways' : p.round ? `round ${p.round}` : ''),

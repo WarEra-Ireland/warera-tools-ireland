@@ -10,8 +10,11 @@
  *  A card's mark sits in the card's head, in the gap between the rarity on
  *  the left and the slot number on the right, level with the number: just
  *  above the card it would lie under the odds bar's pins and read as part
- *  of the bar. Where the head can't be told, it sits half over the middle
- *  of the card's top edge. The card is pressable as a whole, so the marks
+ *  of the bar. On a phone the head can be too narrow: the mark is then drawn
+ *  tighter, and where even that doesn't fit it goes further down the card,
+ *  in the first gap between its lines (the game's divider under the age).
+ *  Where neither can be told, it sits half over the middle of the card's
+ *  top edge. The card is pressable as a whole, so the marks
  *  let clicks through. HandMarks keeps them, and the line under the cards.
  */
 const CandidateCards = (() => {
@@ -34,21 +37,47 @@ const CandidateCards = (() => {
 
   // Where in a card its head's gap is, from the card's top left corner:
   // { x, y } between the rarity's name and the slot number, level with the
-  // number; null when either can't be found, or a mark `width` wide has no
-  // room between. In the card's own pixels: the window may be growing as it opens.
-  function headOf({ el, index, candidate }, width) {
+  // number; null when either can't be found, or there is no `room` (a width)
+  // between. In the card's own pixels: the window may be growing as it opens.
+  function headOf({ el, index, candidate }, room) {
     const number = leaves(el, t => t === String(index + 1))[0];
     const rarity = leaves(el, t => t.toLowerCase() === String(candidate.rarity).toLowerCase())[0];
     if (!number || !rarity) return null;
     const box = el.getBoundingClientRect(), n = number.getBoundingClientRect(), r = rarity.getBoundingClientRect(), scale = box.width / el.offsetWidth || 1;
-    if ((n.left - r.right) / scale < width + 8 || Math.abs((n.top + n.bottom) / 2 - (r.top + r.bottom) / 2) > n.height) return null;
+    if ((n.left - r.right) / scale < room || Math.abs((n.top + n.bottom) / 2 - (r.top + r.bottom) / 2) > n.height) return null;
     return { x: ((r.right + n.left) / 2 - box.left) / scale, y: ((n.top + n.bottom) / 2 - box.top) / scale };
+  }
+
+  // The space a line keeps empty over and under its letters, both together, in pixels at the least.
+  const LEADING = 3;
+  // The first gap between a card's lines, under the name, that a mark `height` high fits in: { x (the card's middle), y }, or null.
+  function gapOf({ el, index }, height) {
+    const number = leaves(el, t => t === String(index + 1))[0];
+    if (!number) return null;
+    const box = el.getBoundingClientRect(), scale = box.width / el.offsetWidth || 1, head = number.getBoundingClientRect().bottom, lines = [];
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let text; (text = walk.nextNode());) {
+      const range = document.createRange();
+      if (!text.data.trim() || text.parentElement.closest(`[${MARK}]`)) continue;
+      range.selectNodeContents(text);
+      const line = range.getBoundingClientRect();
+      if (line.height && line.top >= head) lines.push(line);
+    }
+    lines.sort((a, b) => a.top - b.top);
+    let end = lines[0]?.bottom;
+    for (const line of lines) {
+      if ((line.top - end) / scale >= height - LEADING) return { x: box.width / scale / 2, y: ((line.top + end) / 2 - box.top) / scale };
+      end = Math.max(end, line.bottom);
+    }
+    return null;
   }
 
   function draw(el, card, { text, scheme }) {
     el.style.cssText = `position:absolute;z-index:2;pointer-events:none;white-space:nowrap;${GameLook.badge(scheme, true)}padding:0 4px;`;
     el.textContent = text;
-    const at = headOf(card, el.offsetWidth);
+    let at = headOf(card, el.offsetWidth + 8);
+    if (!at) { el.style.padding = '0 1px'; at = headOf(card, el.offsetWidth + 4); }
+    if (!at) { el.style.padding = '0 4px'; at = gapOf(card, el.offsetHeight); }
     Object.assign(el.style, at ? { left: `${at.x}px`, top: `${at.y}px`, transform: 'translate(-50%,-50%)' }
       : { left: '50%', top: '-8px', transform: 'translateX(-50%)' });
   }

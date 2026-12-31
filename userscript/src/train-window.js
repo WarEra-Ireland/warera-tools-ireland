@@ -15,7 +15,7 @@ const TrainWindow = (() => {
   const MARK = 'data-irish-train';
 
   // The window with a hand: { cards ([{ index, el, offer, state }] by slot), hand ({ employee (id), offers, drawnAt, potential,
-  // potentialMax, boosted (null when the hand doesn't say) }, or null when it could not be read), picked (a card was taken: the
+  // potentialMax, boosted (null when the hand doesn't say), record (the employee's traits and stats now, or null) }, or null when it could not be read), picked (a card was taken: the
   // cards show how it went) }.
   const seen = GameWindows.watch(MARK, 'train', dialog => {
     // The cards' components, and above the window the one given the hand.

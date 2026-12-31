@@ -26,7 +26,7 @@
   const cancelled = (type, detail) => !document.dispatchEvent(new CustomEvent(type, { detail, cancelable: true }));
 
   // Within React's update, so what the content script does about it is done before the browser draws.
-  const updates = ReactUpdates.listen(window, () => { tell(CHANGED); live.drew(); });
+  const updates = ReactUpdates.listen(window, () => { PageProbes.drew(document); tell(CHANGED); live.drew(); });
   const live = LiveData.follow(window, {
     roots: updates.roots, root: () => PageProbes.root(document), readable: GameData.mayRead,
     wants: (name, input) => cancelled(WANTED, JSON.stringify([name, input])),

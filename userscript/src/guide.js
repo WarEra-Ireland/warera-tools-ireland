@@ -19,7 +19,8 @@
  *  take(list, from)     a new list of steps, from the summary; from: when the reading behind it began
  *  listHtml()           the list as Employee Training shows it, '' without one
  *  press(event)         a press in it
- *  onChange(fn), onStale(fn)   the list changed; the team should be read again
+ *  onChange(fn), onStale(fn)   the list or the window it leads in changed; the team should be read again
+ *  leads(dialog)        whether it is on and says what to press or to wait for in this open window, or hasn't looked at it yet
  */
 const Guide = (() => {
   const TAG = 'data-irish-guide', RING = 'data-irish-ring';
@@ -209,8 +210,18 @@ const Guide = (() => {
   let far = null;
   // The open window on top, whose buttons at its foot the bar keeps off.
   let panel = null, panelAt = 0;
+  // The window last looked at, null for none, and whether it leads there: { dialog, leads }.
+  let led = { dialog: null, leads: false };
+  // What it says in a window that is only to be closed.
+  const CLOSING = ['shut', 'wrong', 'behind'];
   // Whether the player is dragging what the ring is on: then the way is to where it goes.
   let held = false;
+  // My workforce when it is the window on top, and whether something in it is held. Nothing is looked at then: what the guide goes by
+  // changes with the drop, and a look takes long enough to be seen in the row being dragged.
+  let board = null, holding = false;
+  // Whether what is held has been dragged off, and from how many pixels on it has.
+  let away = false;
+  const DRAGGED = 5;
 
   // When the next look is due, when the last one ended and what it took, and when the player last pressed something.
   // `freshAt`: the last look that took nothing about the page as known from the ones before; `scrolled`: the last scroll.
@@ -242,6 +253,7 @@ const Guide = (() => {
   // One of React's updates, which may be no more than a countdown's: the ring is only put right with the next drawing then.
   function updated() {
     if (!on) return;
+    if (holding) { frame = frame || requestAnimationFrame(step); return; }
     if (all.length !== size || performance.now() - pressed < PRESSED_MS) { news(); return; }
     wake();
     frame = frame || requestAnimationFrame(step);
@@ -250,8 +262,9 @@ const Guide = (() => {
   function look() {
     clearTimeout(timer);
     timer = null;
-    if (!on || !team || document.visibilityState === 'hidden') return;
+    if (!on || !team || holding || document.visibilityState === 'hidden') return;
     const began = performance.now(), afresh = began - freshAt >= IDLE_MS;
+    let kind = null;
     // Not while the page scrolls, which a look would hold up.
     if (began - scrolled < SCROLL_MS) { plan(SCROLL_MS); return; }
     try {
@@ -261,8 +274,10 @@ const Guide = (() => {
       // The game goes on to the next hand by itself: the guide follows it there.
       const top = data.windows.at(-1);
       const was = panel;
+      kind = top?.kind;
       panel = top ? els[top.at] || null : null;
       if (panel !== was) panelAt = began;
+      board = top?.kind === 'board' ? panel : null;
       if (top?.kind === 'train' || top?.kind === 'recruit') {
         const about = s => top.kind === 'train' ? ['hand', 'train'].includes(s.kind) && s.emp === top.emp : s.kind === 'recruit' && s.company === top.company;
         const step = list.steps.find(s => s.id === current);
@@ -295,6 +310,9 @@ const Guide = (() => {
       trouble = String(error?.message || error).slice(0, 160);
       target = drop = far = null;
     }
+    // In a window no step is done in, an employee's event say, what it waits for (energy) is nothing of that window's.
+    const leads = !!panel && !trouble && kind !== 'other' && !CLOSING.includes(aimed?.key) && (aimed?.wait || panel.contains(target));
+    if (led.dialog !== panel || led.leads !== leads) { led = { dialog: panel, leads }; tell(changes); }
     size = all.length;
     draw();
     place();
@@ -512,9 +530,19 @@ const Guide = (() => {
     const heed = { capture: true, passive: true };
     // What a press changes is looked at sooner than other changes.
     document.addEventListener('click', () => { if (on) { pressed = performance.now(); news(); } }, heed);
-    document.addEventListener('pointerdown', e => { held = on && !!drop && !!target?.contains(e.target); }, heed);
-    for (const end of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) addEventListener(end, () => { if (held) { held = false; sight(); } }, heed);
-    document.addEventListener('visibilitychange', news);
+    let from = null;
+    document.addEventListener('pointerdown', e => { held = on && !!drop && !!target?.contains(e.target); holding = on && !!board?.contains(e.target); from = held && holding ? e : null; }, heed);
+    // Once the row is on its way the ring round it would only trail behind.
+    document.addEventListener('pointermove', e => { if (from && Math.hypot(e.clientX - from.clientX, e.clientY - from.clientY) >= DRAGGED) { from = null; away = true; ring.style.display = 'none'; } }, heed);
+    const release = () => {
+      from = null;
+      const was = holding;
+      held = holding = away = false;
+      // The drop is drawn a moment later: looked at as soon as what a press changes.
+      if (on && was) { pressed = performance.now(); news(); }
+    };
+    for (const end of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) addEventListener(end, () => { if (held) sight(); if (held || holding) release(); }, heed);
+    document.addEventListener('visibilitychange', () => { release(); news(); });
     PAGE_LINK.onUpdate(updated);
     HandMarks.onVerdict(news);
     addEventListener('resize', () => { if (on) { stir(); sight(); } }, heed);
@@ -525,7 +553,7 @@ const Guide = (() => {
   let sighting = 0;
   function sight() {
     if (sighting) return;
-    sighting = setTimeout(() => { sighting = 0; if (on) { draw(); place(); } }, 150);
+    sighting = setTimeout(() => { sighting = 0; if (on && holding) point(); else if (on) { draw(); place(); } }, 150);
   }
 
   function visit(path) {
@@ -547,6 +575,11 @@ const Guide = (() => {
     frame = 0;
     if (!on) return;
     settleRings();
+    if (holding) {
+      // Picked up as the window slid in, before there was an arrow: once, when all has come to rest.
+      if (stirred) { stirred = false; setTimeout(() => { if (on && holding) point(); }, until - performance.now()); }
+      return;
+    }
     if (performance.now() < until) frame = requestAnimationFrame(step);
     else if (stirred) { stirred = false; draw(); place(); }
   }
@@ -556,7 +589,7 @@ const Guide = (() => {
     if (!ring) return;
     const box = over => over?.isConnected ? over.getBoundingClientRect() : null;
     const jobs = [[ring, target], [ringTo, drop]].map(([el, over]) => ({ el, to: box(over), shown: el.style.display !== 'none' }))
-      .map(j => ({ ...j, seen: !!j.to?.width && j.el.isConnected && !(loose.has(j.el) && !inSight(j.el === ring ? target : drop)) }));
+      .map(j => ({ ...j, seen: !!j.to?.width && !(away && j.el === ring) && j.el.isConnected && !(loose.has(j.el) && !inSight(j.el === ring ? target : drop)) }));
     for (const j of jobs) if (j.seen !== j.shown) j.el.style.display = j.seen ? 'block' : 'none';
     for (const { el, to, seen } of jobs) {
       if (!seen) continue;
@@ -571,8 +604,14 @@ const Guide = (() => {
   // The rings on what they mark, the bar on whichever end of the page is clear of it and, where it can be, of the open window's foot, and the arrow to it when it is out of sight.
   function place() {
     settleRings();
-    const b = target?.isConnected && !bar.hidden && inSight(target) ? target.getBoundingClientRect() : null;
-    if (!bar.hidden) clear(b);
+    const seen = () => target?.isConnected && !bar.hidden && inSight(target) ? target.getBoundingClientRect() : null;
+    let b = seen();
+    if (!bar.hidden) {
+      const { at } = bar.dataset;
+      clear(b);
+      // What lay under it can be seen now, or be under the window's own foot.
+      if (on && bar.dataset.at !== at) { draw(); b = seen(); }
+    }
     point();
     if (b && beatKey !== aimKey) { beatKey = aimKey; beat(); }
   }
@@ -697,6 +736,8 @@ const Guide = (() => {
 
   return { css: LIST_CSS, mount, take, listHtml, press, keep, report, start, stop, skip,
     active: () => on,
+    /** Whether it says what to press in this open window, or what is waited for there. One it hasn't looked at yet counts, as it is about to. */
+    leads: dialog => on && !trouble && (led.dialog && (dialog.contains(led.dialog) || led.dialog.contains(dialog)) ? led.leads : true),
     /** Whether a step waits for a list whose reading began at `from`, or later: that one is to be given as soon as it is ready. */
     waits: from => on && behind() && from > changedAt,
     onChange(fn) { changes.add(fn); }, onStale(fn) { stale.add(fn); } };

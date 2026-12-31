@@ -1,7 +1,8 @@
 /*
  *  EVENT MARKS
  *  What to answer to the employees' events. In the game's event window each
- *  answer is marked with what it brings, with a line under them (EventRules);
+ *  answer is marked with what it brings, with a line under them (EventRules),
+ *  and the one to pick is said at the window's foot while it is out of sight;
  *  in Employee Training every event waiting is listed with the answer to
  *  pick. The events are the ones the game itself loaded, and the model
  *  worker weighs them on the employees Employee Training read (TrainingView).
@@ -57,7 +58,8 @@ const EventMarks = (() => {
     }, SETTLE);
     const answer = it?.answer || TrainingView.unread();
     return { marks: EventRules.marks(answer), line: answer && EventRules.legend(found.event, answer),
-      bar: answer ? null : HandBar.progress(TrainingView.waitsAt(it?.at ?? null, 'event')) };
+      bar: answer ? null : HandBar.progress(TrainingView.waitsAt(it?.at ?? null, 'event')),
+      below: EventRules.below(found.event, answer) };
   }
 
   const marks = EventWindow.keep(judge);

@@ -484,6 +484,12 @@
       return { error: `${found.emp.name}'s company, ${actions.companyName(found.entry.company)}, is disabled, so they don't work, age, train or get paid there. Their hand waits: the game lets you pick a card once they're in a working company.` };
     }
     if (!(pp > 0)) return { error: "Prices didn't load, so nothing can be valued." };
+    // Read before their last card: without what it gave them the figures are someone else's.
+    // Read again and still so, they are given with that said, but not where a card takes away or changes a trait the record lacks.
+    const behind = EmployeeSummary.behindGame(found.emp, data.record), holds = code => (found.emp.traits || []).some(t => t.code === code);
+    if (behind && (!data.reread || (data.offers || []).some(o => ['rehab', 'mentoring'].includes(o.card) && o.trait && !holds(o.trait)))) {
+      return { behind: true, error: `your employees were read before ${found.emp.name}'s last card, so this hand can't be valued yet. Close it and open it again in a minute.` };
+    }
     // The hand on the record as the window shows it: one dealt after the read changes the team.
     const fresh = EmployeeSummary.liveHand(found.emp, data);
     if (fresh !== found.emp) {
@@ -506,7 +512,7 @@
       look();
     });
     h.judging++;
-    try { return await played(h, { emp, hand, rows, batch }, tell); } finally { h.judging--; resume(); }
+    try { return { ...await played(h, { emp, hand, rows, batch }, tell), behind }; } finally { h.judging--; resume(); }
   }
   // Its cards priced: the careers played with each, and the card to take.
   async function played(h, { emp, hand, rows, batch }, tell) {

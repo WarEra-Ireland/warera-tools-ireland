@@ -241,6 +241,47 @@ const PageProbes = (() => {
     return out;
   }
 
+  // --- When a window is worth a search ---
+
+  // What the searches of a window go by (the recruit, craft, train, event and signs probes): a component given one of these,
+  // a card with a key of its own as each rarity's has, and a text that is one of `signs`, the messages asked about so far.
+  const SOUGHT = ['offer', 'candidate', 'craftCostSteel', 'optionDef', 'activeKey'];
+  const signs = new Set();
+  function telling(fiber) {
+    const p = fiber.memoizedProps;
+    return !!p && typeof p === 'object' && (SOUGHT.some(name => name in p) || (fiber.key != null && named(fiber) === 'Card') || signs.has(messageOf(p)));
+  }
+  // Whether React has just drawn any of that under a component of a window (`dialog`), `was` being the component's copy from the
+  // drawing before, none for a new one. A component React went past keeps its child; one it drew, or that has something drawn
+  // deeper in it, has the other copy of that child, or a new one. So only what was drawn is gone through, and the components
+  // that hold it. What is drawn elsewhere on the page from in here (a portal: a tooltip, a window over this one) isn't in it.
+  function told(parent, was, dialog) {
+    if (parent.child === was?.child) return false;
+    for (let child = parent.child; child; child = child.sibling) {
+      if (child.tag === 4 && !dialog.contains(child.stateNode?.containerInfo ?? null)) continue;
+      const before = child.alternate;
+      if (before && before.child === child.child && before.memoizedProps === child.memoizedProps) continue;
+      if (telling(child) || told(child, before, dialog)) return true;
+    }
+    return false;
+  }
+
+  // The number of the last of React's updates that drew something in each window a search goes by. drew() has to be called
+  // within every update, in the page's own world: the copies tell of the last drawing only. A new window counts as worth it.
+  let drawings = new WeakMap(), updates = 0;
+  function drew(page) {
+    try {
+      const dialogs = page.querySelectorAll('[role="dialog"]');
+      updates++;
+      if (dialogs.length) copies = new Map();
+      for (const el of dialogs) {
+        const fiber = fiberOf(el), now = fiber && latest(fiber), was = drawings.get(el);
+        if (!now || was?.child === now.child) continue;
+        drawings.set(el, { child: now.child, at: was && !told(now, now.alternate, el) ? was.at : updates });
+      }
+    } catch { drawings = new WeakMap(); }
+  }
+
   // A flag's picture, by its country's code.
   const FLAG = /\/flags\/([^/]+)\.svg/i;
 
@@ -299,7 +340,9 @@ const PageProbes = (() => {
      * The Train window in a dialog, the script's own marks (`mark`, their
      * attribute) left out: { cards ([{ index, at, offer, state }]), hand
      * ({ employee, offers, drawnAt, potential, potentialMax, boosted (null
-     * when the hand doesn't say) }, or null when it could not be read) }.
+     * when the hand doesn't say), record (what their earlier cards made of
+     * them, { traits ([{ code, arg }]), base (each stat) }, or null when the
+     * hand doesn't say) }, or null when it could not be read) }.
      */
     train(els, dialog, mark) {
       const cards = new Map();
@@ -314,11 +357,14 @@ const PageProbes = (() => {
         }
       });
       if (!cards.size) return { cards: [], hand: null };
+      const recordOf = e => e && Array.isArray(e.traits) && e.base && typeof e.base === 'object'
+        ? { traits: e.traits.map(t => ({ code: String(t?.code), arg: t?.arg == null ? null : String(t.arg) })),
+            base: { production: num(e.base.production), luck: num(e.base.luck), responsibility: num(e.base.responsibility) } } : null;
       const hand = above(dialog, UP, p => {
         const h = p.hand;
         return h && typeof h === 'object' && typeof h.employeeId === 'string' && Array.isArray(h.offers)
           ? { employee: h.employeeId, offers: plain(h.offers), drawnAt: typeof h.drawnAt === 'string' ? h.drawnAt : null,
-              potential: num(h.potential), potentialMax: num(h.potentialMax), boosted: typeof h.boosted === 'boolean' ? h.boosted : null }
+              potential: num(h.potential), potentialMax: num(h.potentialMax), boosted: typeof h.boosted === 'boolean' ? h.boosted : null, record: recordOf(h.employee) }
           : null;
       });
       return { cards: [...cards.values()], hand };
@@ -328,7 +374,8 @@ const PageProbes = (() => {
      * An employee's event in a dialog, the script's own marks (`mark`, their
      * attribute) left out: { options ([{ index (its place among the event's),
      * at, def (the answer as the game's settings have it) }]), event (as the
-     * game's server gave it, or null) }.
+     * game's server gave it, also where the game draws no answers to it, or
+     * null) }.
      */
     event(els, dialog, mark) {
       const options = new Map();
@@ -345,7 +392,18 @@ const PageProbes = (() => {
           }
         }
       });
+      event ??= above(dialog, UP, p => { const shown = p.event; return Array.isArray(shown?.options) ? plain(shown) : null; });
       return { options: [...options.values()], event };
+    },
+
+    /**
+     * A number that stays the same while React draws nothing in a dialog
+     * that a search of it goes by, the messages `ids` among that from the
+     * first time they are given; null when that isn't known.
+     */
+    drawing(els, dialog, ids = []) {
+      for (const id of ids) signs.add(id);
+      return drawings.get(dialog)?.at ?? null;
     },
 
     /**
@@ -467,7 +525,8 @@ const PageProbes = (() => {
      *   badges     the mark on a row that opens the Train window: [{ at, emp }]
      *   tools      the tool's tile on a row: [{ at, emp }]
      *   slots      the tool in an employee's window: [{ at, in, emp }]
-     *   cards      companies in the list: [{ at, company, collapsed }]
+     *   cards      companies in the list: [{ at, company, collapsed, toggle (the
+     *              arrow that opens and collapses it, or null) }]
      *   recruits   Recruit buttons: [{ at, company, dealt (a hand waits there) }]
      *   works      Work buttons: [{ at, company }]
      *   menus      the buttons that open a menu, and what is in it:
@@ -532,12 +591,13 @@ const PageProbes = (() => {
         if (/^company-work-/.test(el.id)) out.works.push({ at, company: el.id.slice('company-work-'.length) });
         if (el.classList.contains('employee-train-button')) out.trains.push({ at, in: within });
         if (/^item-code-selector-/.test(el.id) && within != null) {
-          let active = false;
-          for (const [, p] of ownersOf(el)) if (p.isActive === true) active = true;
+          // Told to the item's tile, which can draw its tooltip's element between itself and this one.
+          const active = above(el, UP, p => typeof p.isActive === 'boolean' ? p.isActive : null) === true;
           out.products.push({ at, in: within, item: el.id.slice('item-code-selector-'.length), active });
           kind(within, 'product', { company: companyAbove(el) });
         }
-        if (within != null && el.localName === 'button' && el.type === 'submit') out.submits.push({ at, in: within });
+        // By what is written on it: a button that says nothing of its type, a window's corner, has that one too.
+        if (within != null && el.localName === 'button' && el.getAttribute('type') === 'submit') out.submits.push({ at, in: within });
         // The confirmation's two words are the same in every language.
         if (windows.has(within) && el.localName === 'button' && el.textContent.trim() === 'Confirm') {
           const cancel = [...els[within].querySelectorAll('button')].find(b => b.textContent.trim() === 'Cancel');
@@ -563,8 +623,13 @@ const PageProbes = (() => {
           }
           if (within != null && emp && 'companyItemCode' in p && 'canManage' in p && first('slot', within, emp)) out.slots.push({ at, in: within, emp });
           if (typeof p.companyId === 'string') {
-            if ('onToggleCollapsed' in p && first('card', p.companyId)) out.cards.push({ at, company: p.companyId, collapsed: !!p.isCollapsed });
+            if ('onToggleCollapsed' in p && first('card', p.companyId)) out.cards.push({ at, company: p.companyId, collapsed: !!p.isCollapsed, toggle: null });
             if ('onDealt' in p && 'cap' in p && first('recruit', p.companyId)) out.recruits.push({ at, company: p.companyId, dealt: says === DEALT });
+          }
+          // The arrow that opens a collapsed company: the one part of its card that does.
+          if (within == null && typeof p['aria-expanded'] === 'boolean' && typeof p.onClick === 'function') {
+            const company = above(el, UP, q => q.onToggleCollapsed === p.onClick ? q.companyId : null), card = company && out.cards.find(c => c.company === company);
+            if (card) card.toggle ??= at;
           }
           const lines = listOf(p.items).filter(i => MENU.has(i?.key));
           if (lines.length) {
@@ -693,5 +758,5 @@ const PageProbes = (() => {
     return fiber?.stateNode?.current ? fiber.stateNode : null;
   }
 
-  return { read, answer, drawn, root };
+  return { read, answer, drawn, root, drew };
 })();

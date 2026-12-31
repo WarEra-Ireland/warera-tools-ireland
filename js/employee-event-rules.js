@@ -39,11 +39,11 @@ const EventRules = (() => {
     return [...Object.values(def?.outcomes || {}).flat(), ...(o.costs ?? def?.costs ?? [])].map(x => x.itemCode);
   }))].filter(code => code && code !== 'toolbox');
 
-  /** An answer in English, by its place, with the names of `event`'s people in it. */
+  /** An answer in English, by its place, with the names of `event`'s people in it; one the table lacks by its number among those shown. */
   function label(event, i) {
     const text = TABLE.of(event.code)?.options[i]?.label;
     const says = { name: first(event.cast?.[0]?.name), partnerName: first(event.cast?.[1]?.name) };
-    return text == null ? `answer ${i + 1}` : text.replace(/\{(\w+)\}/g, (_, k) => says[k] || (k in says ? 'them' : k === 'retirementStayYears' ? String(TABLE.CONFIG.retirementDays) : '…'));
+    return text == null ? `answer ${event.options.slice(0, i + 1).filter(o => !o.hidden).length}` : text.replace(/\{(\w+)\}/g, (_, k) => says[k] || (k in says ? 'them' : k === 'retirementStayYears' ? String(TABLE.CONFIG.retirementDays) : '…'));
   }
   const title = event => TABLE.of(event.code)?.title ?? 'An event';
 
@@ -81,6 +81,17 @@ const EventRules = (() => {
   }
 
   /**
+   * The answer to pick in a few words, for while it is out of sight below,
+   * with its place: { text, scheme, slot (null: what the line under the
+   * answers says, or the bar there while they are weighed) }.
+   */
+  function below(event, answer) {
+    const { error, best } = answer ?? {};
+    if (!answer || error || best == null) return { text: !answer ? 'Weighing the answers' : error ? 'Not weighed: see why' : 'No answer to pick: see below', scheme: 'gray', slot: null };
+    return { text: `✓ ${label(event, best)}: ${figure(answer.options[best].value)}`, scheme: 'green', slot: best };
+  }
+
+  /**
    * An event in the list of those waiting: { title, who, left (ms to answer
    * it, null when not known), pick ({ text, value (as text), tone }, null
    * until it is weighed), ignored (what the game picks at the end, { text,
@@ -95,6 +106,6 @@ const EventRules = (() => {
     return { ...out, pick: at(answer.best), ignored: last == null || last === answer.best || !answer.options[last] ? null : at(last) };
   }
 
-  return { question, waiting, itemsOf, label, title, figure, marks, legend, row };
+  return { question, waiting, itemsOf, label, title, figure, marks, legend, below, row };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = EventRules;

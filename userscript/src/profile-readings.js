@@ -1,8 +1,9 @@
 /*
  *  A PROFILE'S MARKS
  *  Under the header of a player's profile: their health and food, the bar
- *  with the damage left in them and the panel it opens (DamageView), their
- *  pill's timer, what they are built for and when they can change that.
+ *  with the damage left in them and the panel it opens (DamageView), what
+ *  they are built for and when they can change that. A pill's timer is in
+ *  the game's own header.
  *
  *  The place is the line of the header's figures with the day they became a
  *  citizen, whose key is the same in every language (the `figures` probe).
@@ -20,7 +21,7 @@ const ProfileReadings = (() => {
   function profileItems(user) {
     const [name, colour] = GroupBuilds.builds[user.build];
     const reset = GroupBuilds.resetLabel(user.lastReset, GroupBuilds.cooldown(), Date.now());
-    return [...ReadingMarks.vitals(user), ...ReadingMarks.pillItems(user), [name + ' build', colour], [reset, reset === 'Respec ready' ? 'green' : 'gray']];
+    return [...ReadingMarks.vitals(user), [name + ' build', colour], [reset, reset === 'Respec ready' ? 'green' : 'gray']];
   }
 
   // Where a player's name stands. Only for names: the game's own words change with its language.
@@ -79,7 +80,6 @@ const ProfileReadings = (() => {
         if (state.told?.user !== user || state.told.fight !== fight) state.told = { user, fight, turn: (state.told?.turn || 0) + 1 };
         // Whole minutes are told, so within one from now something says less.
         state.turns = now + 60000 - now % 60000;
-        state.turns = Math.min(state.turns, ReadingMarks.pillTurns(user, now));
         return found.map((_, i) => i === at ? { id: user._id, items: profileItems(user), turn: state.told.turn, pattern: ReadingMarks.pattern() } : null);
       },
       add(el, want) {

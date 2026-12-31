@@ -22,8 +22,9 @@
  *    workers             how many of them the pricer runs, when that is
  *                        not its own to choose
  *    rank(kind)          the pricer's priority for the 'feed' and 'keep' jobs
- *    rerolls()           how many times a hand was rerolled today, which
- *                        makes the next rerolls dearer (0 if left out)
+ *    rerolls()           how many times a hand was rerolled today: the 10
+ *                        energy each took is gone, the least useful first,
+ *                        so the next one's would earn more (0 if left out)
  *    onPriced()          card prices landed
  *    onKept()            the keep verdicts landed
  *    onHands()           new hands of a hand dealt on the bench were judged,
@@ -592,6 +593,16 @@ const EmployeeSummary = (() => {
     const same = JSON.stringify(live.offers) === JSON.stringify(pending.offers) && fresh.potential === emp.potential && fresh.potentialMax === emp.potentialMax
       && !!fresh.pendingTraining.boosted === !!pending.boosted && !!fresh.trainingBoost === !!emp.trainingBoost;
     return same ? emp : fresh;
+  }
+
+  // Whether `emp` was read before a card the employee has taken since:
+  // `record` has their traits and stats as the game's window shows them
+  // ({ traits: [{ code, arg }], base }), or null where it doesn't say.
+  function behindGame(emp, record) {
+    if (!record) return false;
+    const traits = list => JSON.stringify((list || []).map(t => `${t.code}|${t.arg ?? ''}`).sort());
+    return traits(emp.traits) !== traits(record.traits)
+      || ['production', 'luck', 'responsibility'].some(s => Number.isFinite(record.base?.[s]) && Number.isFinite(emp.base?.[s]) && record.base[s] !== emp.base[s]);
   }
 
   // A card's title, as the game's hand names it.
@@ -2395,7 +2406,7 @@ const EmployeeSummary = (() => {
     };
   }
 
-  return { create, companyOff, marketOf, handRarity, heldOf, slotCard, pendingHand, liveHand, cardTitle, handPick, handFigures, aboutNothing, careerPlans, careerArms: armsOf, stayingFigures, contractMove, decisive, CAREER_SEED, CAREER_AUTO, RARITY_NAME, words, traitName, todayUtc, objectId, companyIdle, employeeProfit, canAct, trainedToday, headcountCap, doneToday, mayQuit,
+  return { create, companyOff, marketOf, handRarity, heldOf, slotCard, pendingHand, liveHand, behindGame, cardTitle, handPick, handFigures, aboutNothing, careerPlans, careerArms: armsOf, stayingFigures, contractMove, decisive, CAREER_SEED, CAREER_AUTO, RARITY_NAME, words, traitName, todayUtc, objectId, companyIdle, employeeProfit, canAct, trainedToday, headcountCap, doneToday, mayQuit,
     untilReset, plural, fmtPP, signedPP, gainLabel, NEW_HIRE_HAPPINESS, respHappiness, candResponsibility, numOrNull, hourlyWage, tierOf, stat, maxStat, candMissing, candFormOf, benchPlan, judgeDealt, judgeTyped, judges, benchShelf, BENCH_DEALT, namesOf, countedText, keepVerdict, lockOf, harmText, fireWhy, fireOnly, odds, rankText, keepWhy, overDays, runText, affordable, nextPrice };
 })();
 

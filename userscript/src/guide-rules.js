@@ -208,7 +208,7 @@ const GuideRules = (() => {
     const onPage = (el, company, text, key, more) => {
       if (el) return stage(key, text, el.at, more);
       const card = seen.cards.find(c => c.company === company);
-      if (card?.collapsed) return stage('open', `Open ${placeOf(team, company)}.`, card.at);
+      if (card?.collapsed) return stage('open', `Open ${placeOf(team, company)}.`, card.toggle ?? card.at);
       if (path !== LIST) return stage('go', 'This is done on your Companies page.', null, { link: LIST });
       return stage('find', `Looking for ${placeOf(team, company)} on this page…`, null, { wait: true });
     };

@@ -13,8 +13,9 @@
  *  the employees were read before its slot came free, so they are read
  *  again, once a hand.
  *
- *  Rerolls make the next ones dearer, as on the Hire tab, so the hands
- *  rerolled today are counted here: each Reroll all the game makes on
+ *  Every reroll costs the same 10 energy, but the day's spare energy goes
+ *  first, then what trainings would have had, so the hands rerolled today
+ *  are counted here, as on the Hire tab: each Reroll all the game makes on
  *  this device, as its answer arrives (the game's own count is only kept
  *  per hand). A Recruiter's scout shows on the hand as its boost: a
  *  rerolled hand that still carries one shows that Reroll all keeps it,

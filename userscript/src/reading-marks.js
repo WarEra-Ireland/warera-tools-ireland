@@ -116,7 +116,8 @@ const ReadingMarks = (() => {
     const caption = source && [...source.children].find(el => el !== fill.parentElement && !el.hasAttribute('data-irish-bar'));
     const icon = skillIcon(fill);
     const value = caption?.cloneNode(false) || document.createElement('span');
-    shell.style.cssText += ';position:relative;display:flex;flex:1 1 98px;min-width:0;width:100%;max-width:175px;align-items:center;';
+    // The game gives its bars their height by a padding, which would be taken off ours.
+    shell.style.cssText += ';padding:0;position:relative;display:flex;flex:1 1 98px;min-width:0;width:100%;max-width:175px;align-items:center;';
     shell.style.height = '16px';
     shell.style.minHeight = '0';
     track.style.minHeight = '0';
@@ -283,9 +284,10 @@ const ReadingMarks = (() => {
         mark.append(tag);
       }
     }
-    // A timer too wide for the row keeps its hours.
+    // A timer too wide for the row keeps its hours. In a unit's the game's own figures give way first, onto a second line.
+    const figures = battle || host.firstElementChild === mark ? [] : [...host.firstElementChild.children].map(el => el.getBoundingClientRect().top);
     if (bars) fitFighterBars(mark, timer);
-    else if (timer && (host.scrollWidth > host.clientWidth || figure?.scrollWidth > figure?.clientWidth)) hoursOnly(timer);
+    else if (timer && (figures.some(top => top > figures[0] + 5) || host.scrollWidth > host.clientWidth || figure?.scrollWidth > figure?.clientWidth)) hoursOnly(timer);
   }
 
   /** Whether something of the game's page can be seen, and isn't in its menus. Reads the page's layout. */

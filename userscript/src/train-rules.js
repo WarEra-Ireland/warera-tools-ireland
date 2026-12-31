@@ -67,6 +67,7 @@ const TrainRules = (() => {
     const span = train.days ? `over their ${plural(Math.round(train.days), 'working day')} left` : 'over their working life';
     const parts = [`Take ${title(train.best)}: most a day ${span}.`];
     const { closes } = train;
+    if (train.behind) parts.push(`Your employees were read before ${who}'s last card, so the figures leave it out.`);
     if (closes.length) parts.push(`${list(closes.map(title))} ${closes.length === 1 ? 'is' : 'are'} close.`);
     if (train.counted) parts.push(train.counted);
     if (train.kept === 'plan') parts.push(`The plan moves ${who} into a disabled company, so these count only while ${who} works.`);
@@ -103,6 +104,19 @@ const TrainRules = (() => {
     return parts.join(' ');
   }
 
-  return { pick, marks, legend };
+  /**
+   * The answer in a few words, for while it is out of sight below, with the
+   * slot of the card it is about: { text, scheme, slot (null: what the line
+   * under the cards says, or the bar there while the hand is priced) }.
+   */
+  function below(train) {
+    const { act, slot } = train ? pick(train) : {};
+    if (!act) return { text: !train ? 'Judging this hand' : train.error ? 'Not judged: see why' : 'No card to pick: see below', scheme: 'gray', slot: null };
+    const c = train.cards.find(c => c.slot === slot);
+    // Once that card is taken they can't be moved: that has to be known before it is.
+    return { text: `✓ ${c.title}${act === 'first' ? ', but move them first' : ` ${figure(c)}`}`, scheme: 'green', slot };
+  }
+
+  return { pick, marks, legend, below };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = TrainRules;

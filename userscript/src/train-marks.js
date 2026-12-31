@@ -10,6 +10,10 @@
  *  shows it, so a hand dealt after the employees were read is priced too,
  *  as soon as the team is planned, before the rest of the summary is
  *  worked out. Until then a bar under the cards shows how far that is.
+ *  The window also shows the employee as their last card left them: when
+ *  the employees were read before that card, they are read again, once a
+ *  hand each time the window is opened. While all that is below what is seen
+ *  of the window, a pill at its foot says the card to take (WayDown).
  */
 const TrainMarks = (() => {
   // From a hand coming up to its being asked about, in ms: what the game changes together can come in more than one update.
@@ -17,6 +21,8 @@ const TrainMarks = (() => {
   // The hand on the page (its key), since when it waits, what for
   // (HandBar.progress), the answer, and how long it took.
   let asked = null, since = 0, at = null, train = null, took = null;
+  // The last hand the employees were read again for, and its answer from before that: what is said when that read fails.
+  let reread = null, behind = null;
   // Whether the window was opened since the employees were last asked for.
   let opened = true;
 
@@ -26,8 +32,17 @@ const TrainMarks = (() => {
     if (!hand) train = { error: "couldn't tell whose hand this is." };
     else if (!TrainingView.teamAt()) { if (opened || !TrainingView.failed()) TrainingView.ensure(); }
     else {
-      ModelWorker.train(hand, { onProgress: p => { if (asked === key) { at = p; marks.changed(); } } }).then(t => {
+      const dealt = JSON.stringify(hand);
+      ModelWorker.train({ ...hand, reread: reread === dealt }, { onProgress: p => { if (asked === key) { at = p; marks.changed(); } } }).then(t => {
         if (asked !== key) return;
+        if (t.behind && reread !== dealt) {
+          reread = dealt;
+          behind = t;
+          at = null;
+          TrainingView.again();
+          marks.changed();
+          return;
+        }
         train = t;
         took = (Date.now() - since) / 1000;
         marks.changed();
@@ -40,17 +55,21 @@ const TrainMarks = (() => {
   // What the window's marks say (HandMarks.keep's `judge`).
   function judge(found) {
     // Once a card is taken the window shows how it went: nothing to judge.
-    if (!found || found.picked) { asked = train = null; opened = true; return null; }
+    if (!found || found.picked) { asked = train = reread = behind = null; opened = true; return null; }
     // Asked again when the hand or the employees read change.
     const { hand } = found, key = JSON.stringify([hand, TrainingView.teamAt()]);
     if (key !== asked) {
       if (asked == null || train) since = Date.now();
       asked = key;
-      train = at = null;
+      train = behind = at = null;
       setTimeout(ask, SETTLE, key, hand);
+    } else if (behind && !TrainingView.reading()) {
+      train = behind;
+      behind = null;
     }
     const known = answer();
-    return { marks: TrainRules.marks(known), line: known && TrainRules.legend(known), bar: known ? null : HandBar.progress(TrainingView.waitsAt(at, 'cards')) };
+    return { marks: TrainRules.marks(known), line: known && TrainRules.legend(known), bar: known ? null : HandBar.progress(TrainingView.waitsAt(at, 'cards')),
+      below: TrainRules.below(known) };
   }
   // The answer, or that there is nothing to price on: the read failed.
   const answer = () => train || TrainingView.unread();

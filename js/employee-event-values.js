@@ -66,7 +66,8 @@ const EventValues = (() => {
 
   function price(asked, work) {
     const table = ET.of(asked.code), event = { ...asked, options: asked.options.map((o, i) => ({ ...o, def: o.def || table?.options[i] })) };
-    if (event.options.some(o => !o.def)) throw Error("This event is new to the tools, so its answers can't be valued yet.");
+    // The game's window says nothing of an answer it hides, which nobody can pick.
+    if (event.options.some(o => !o.def && !o.hidden)) throw Error("This event is new to the tools, so its answers can't be valued yet.");
     const { session, pp, energy, record, now } = work, [self, partner = null] = event.participants;
     const home = work.snapshot.employees.find(e => e.id === self);
     if (!home) throw Error("this employee isn't among yours as last read.");
@@ -256,12 +257,12 @@ const EventValues = (() => {
     // How far this event's rolls are from their base, by kind of check: the employee's stats, Luck and happiness.
     const boost = {};
     for (const kind of ['standard', 'luck']) {
-      const seen = event.options.filter(o => o.def.check?.type === kind && o.chance != null && !o.def.check.traitMods && !o.def.check.agePenalty && o.def.check.subject !== 'partner');
+      const seen = event.options.filter(o => o.def?.check?.type === kind && o.chance != null && !o.def.check.traitMods && !o.def.check.agePenalty && o.def.check.subject !== 'partner');
       boost[kind] = mean(seen.map(o => o.chance - o.def.check.base));
     }
     const all = new Set(), quits = [];
     const options = event.options.map((o, i) => {
-      const notes = new Set(), leavers = new Set(), value = answer(o, boost, 0, notes, leavers);
+      const notes = new Set(), leavers = new Set(), value = o.def ? answer(o, boost, 0, notes, leavers) : null;
       for (const n of notes) all.add(n);
       quits.push([...leavers]);
       return { i, value, hidden: !!o.hidden, locked: !!o.locked, notes: NOTES.filter(n => notes.has(n)) };

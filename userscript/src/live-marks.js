@@ -16,9 +16,10 @@
  *      attribute     what the module's own elements on the page carry
  *      probe, select, args   a probe of PageProbes' that answers a list of
  *                    { at, … }: one for each thing to mark
- *      find()        instead of those three, for what takes more than one
+ *      find(afresh)  instead of those three, for what takes more than one
  *                    probe: [{ el, given }]. Asked at every look, whatever
- *                    is on the page, and without ready().
+ *                    is on the page, and without ready(). `afresh` at the
+ *                    slow look: nothing is to be taken as known then.
  *      atOnce        optional: true for marks that a frame behind would say
  *                    something wrong (a verdict on another's card). They are
  *                    looked after with each update, whatever it takes.
@@ -62,8 +63,10 @@
  *  its mark, but has never another's: those are taken off with the frame.
  *  A slow look every few seconds is there for what
  *  no update told of; it should find nothing, and the diagnostics count
- *  what it did. Where React's updates aren't heard it comes twice a second,
- *  and is all there is. On a hidden page nothing is done.
+ *  what it did. It waits while the player holds something down, a row being
+ *  dragged say: it takes long enough to be seen there. Where React's updates
+ *  aren't heard it comes twice a second, and is all there is. On a hidden
+ *  page nothing is done.
  *
  *  Our elements go at the end of an element of the game's, or beside one
  *  that stays: React puts its own before or after its own, and never minds
@@ -75,6 +78,8 @@ const LiveMarks = (() => {
   const BUDGET = 2, FRAME = 16, MOST = 4 * BUDGET;
   // From one slow look to the next, in ms, where React's updates are heard and where they aren't.
   const SLOW = 5000, BLIND = 500;
+  // How long the player counts as holding something, in ms: the letting go can be missed, outside the window say.
+  const HOLD = 30000;
 
   const kinds = [];
   // Those put off for want of time, and those whose own data changed.
@@ -82,6 +87,8 @@ const LiveMarks = (() => {
   let started = false, framed = false, looking = false;
   let slowAt = 0, timer = null, rings = Infinity;
   let owed = 0, owedAt = 0;
+  // When the player pressed what they are holding, or -Infinity.
+  let heldSince = -Infinity;
   // For the diagnostics: updates looked after, slow looks, what each took in ms, and what was put off.
   const after = { n: 0, spent: 0, most: 0 }, slow = { n: 0, spent: 0, most: 0 };
   let put = 0;
@@ -107,12 +114,12 @@ const LiveMarks = (() => {
     return data.map(({ at, ...given }) => ({ el: els[at], given }));
   }
 
-  const read = spec => spec.find ? spec.find() : probed(spec);
+  const read = (spec, afresh = false) => spec.find ? spec.find(afresh) : probed(spec);
 
   // What there is to mark on the page now: [{ el, given, text, key, size }].
   function find(kind, sized) {
     const { spec } = kind;
-    return read(spec).map(({ el, given }) => {
+    return read(spec, sized).map(({ el, given }) => {
       if (spec.size && (sized || !kind.sizes.has(el))) kind.sizes.set(el, spec.size(el, given));
       return { el, given, text: JSON.stringify(given), key: String(spec.key(given)), size: kind.sizes.get(el) };
     });
@@ -187,6 +194,9 @@ const LiveMarks = (() => {
     } catch { /* the look to come has the same error, and tells it */ }
   }
 
+  // Whether the player holds something down: a row being dragged, say.
+  const held = () => clock() - heldSince < HOLD;
+
   // Whether there is time left in this frame for our part.
   function spare() {
     const now = clock();
@@ -247,6 +257,7 @@ const LiveMarks = (() => {
     // Seen again, the page is looked over whole.
     if (document.hidden) return;
     const now = Date.now();
+    if (now >= slowAt && PAGE_LINK.hears() && held()) slowAt = now + BLIND;
     if (now >= slowAt) count(slow, everything({ slowly: PAGE_LINK.hears() }));
     else {
       const due = kinds.filter(k => k.next <= now);
@@ -278,6 +289,9 @@ const LiveMarks = (() => {
     PAGE_LINK.onUpdate(updated);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) everything(); });
     window.addEventListener('resize', () => { if (!document.hidden) everything(); });
+    const heed = { capture: true, passive: true };
+    window.addEventListener('pointerdown', () => { heldSince = clock(); }, heed);
+    for (const end of ['pointerup', 'pointercancel']) window.addEventListener(end, () => { heldSince = -Infinity; }, heed);
     everything();
   }
 

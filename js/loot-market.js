@@ -91,7 +91,8 @@ const LootMarket = (() => {
    * What to do with loot on a market, at its prices or the ones given: { p,
    * opts, top (the craft to go for, null when selling scraps beats them
    * all), worth (of a scrap), paceOf (a craft's sales a day), groups (each
-   * rarity's pick, then its crafts that pay about the same), cases }.
+   * rarity's pick, `top` in its own, then its crafts that pay about the
+   * same), cases }.
    * `cases` gives each case's count and price ({ code: { n, price } }); a
    * case comes back with its count (0 when none: the figures are then for
    * one case), price, opened value and plan. Null without a scrap or steel
@@ -107,7 +108,11 @@ const LootMarket = (() => {
     const top = choice.value > p.scrapPrice ? choice : null;
     const worth = top ? top.value : p.scrapPrice;
     const groups = market.gear.map(g => {
-      const mine = opts.filter(o => o.rarity === g.rarity), first = LC.pick(mine, paceOf);
+      const mine = opts.filter(o => o.rarity === g.rarity);
+      // The craft to go for is its own rarity's pick too. Picked among that
+      // rarity's crafts alone it could be another: one that sells faster and
+      // pays about the same as those, but less than the best of all.
+      const first = top?.rarity === g.rarity ? top : LC.pick(mine, paceOf);
       const near = mine.filter(o => o !== first && o.value >= mine[0].value - Math.abs(mine[0].value) * LC.NEAR);
       return [first, ...near.slice(0, NEAR_ROWS)];
     });

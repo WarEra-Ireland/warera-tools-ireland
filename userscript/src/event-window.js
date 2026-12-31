@@ -16,6 +16,8 @@ const EventWindow = (() => {
   // The window with answers to give: { cards ([{ index, el }]), event, defs (the settings' answers, by place) }.
   const seen = GameWindows.watch(MARK, 'event', dialog => {
     const { data: { options, event }, els } = PageProbes.read('event', dialog, '*', MARK);
+    // The game draws no answers to an event it has only heard of from a newer server: nothing to mark, and nothing changed.
+    if (!options.length && event && !EventTable.of(event.code)) return { found: null, missing: [], words: `${event.code}, an event new to the tools` };
     if (!options.length) return "the event's answers";
     const defs = event.options.map(() => null);
     for (const o of options) defs[o.index] = o.def;

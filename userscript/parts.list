@@ -46,6 +46,7 @@ userscript/src/guide.js
 userscript/src/tool-history.js
 userscript/src/training-view.js
 userscript/src/hand-bar.js
+userscript/src/way-down.js
 userscript/src/hand-marks.js
 userscript/src/hire-rules.js
 userscript/src/candidate-cards.js

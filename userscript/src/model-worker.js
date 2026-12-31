@@ -235,9 +235,9 @@ const ModelWorker = (() => {
     const n = next++;
     return ask(`hand:${n}`, { kind: 'summary:hand', n, company, slots, boost, scoutKept, rerolls, benchKept, fired }, { onProgress });
   }
-  function train({ employee, offers, drawnAt = null, potential = null, potentialMax = null, boosted = null }, { onProgress = null } = {}) {
+  function train({ employee, offers, drawnAt = null, potential = null, potentialMax = null, boosted = null, record = null, reread = false }, { onProgress = null } = {}) {
     const n = next++;
-    return ask(`train:${n}`, { kind: 'summary:train', n, employee, offers, drawnAt, potential, potentialMax, boosted }, { onProgress });
+    return ask(`train:${n}`, { kind: 'summary:train', n, employee, offers, drawnAt, potential, potentialMax, boosted, record, reread }, { onProgress });
   }
 
   function event(event, { prices = {}, onProgress = null } = {}) {

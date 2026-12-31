@@ -40,9 +40,13 @@ const GameWindows = (() => {
   /**
    * One of these windows (`kind`), a dialog laid over the page, for the
    * module that marks it with elements that carry `attribute`:
-   *   look(may)  finds the window, by `find` given each dialog open, and
-   *              gives what that found there, null when there is nothing to
-   *              mark. Nothing is looked for when it may not be (false).
+   *   look(may, afresh)  finds the window, by `find` given each dialog open,
+   *              and gives what that found there, null when there is nothing
+   *              to mark. Nothing is looked for when it may not be (false).
+   *              A dialog that had nothing to mark isn't looked through again
+   *              until React has drawn something in it that a search goes
+   *              by, or with `afresh`: in My workforce each row the pointer
+   *              passes has React draw, and a search each time is seen.
    *   due()      when, as a time, it is to be looked at again though
    *              nothing changed; Infinity when that isn't needed.
    *   report()   the last look and how many marks the window carries, for
@@ -57,6 +61,8 @@ const GameWindows = (() => {
     const { title, texts = [], tab = null } = SIGNS[kind];
     // The last look in words, the last one that failed, and a window with something missing: { dialog, looks, at (the last of them) }.
     let last = 'not looked for', failure = null, suspect = null;
+    // The dialogs with nothing to mark: { drawing (the last in it worth a search), it (what known() made of it) }.
+    const nothing = new WeakMap();
 
     // One more look at a window with something missing, when the last one is long enough ago. Whether that makes it a changed one.
     function doubted(dialog) {
@@ -67,7 +73,11 @@ const GameWindows = (() => {
     }
 
     // One dialog: what it is, as { found, words }; null when it is another window.
-    function known(dialog) {
+    function known(dialog, afresh) {
+      const { data: drawing } = PageProbes.read('drawing', dialog, null, title ? [title, ...texts] : texts), was = nothing.get(dialog);
+      if (was && !afresh && was.drawing === drawing) { if (was.it) suspect = null; return was.it; }
+      nothing.delete(dialog);
+      const none = it => { if (drawing != null) nothing.set(dialog, { drawing, it }); return it; };
       const got = find(dialog), read = typeof got === 'string' ? { found: null, words: null, missing: [got] } : got;
       if (!read.missing.length) {
         suspect = null;
@@ -76,19 +86,19 @@ const GameWindows = (() => {
       }
       const signs = PageProbes.read('signs', dialog, '*', title, texts, tab).data;
       const missing = `${read.missing.join(' and ')} not found`, words = read.words ? `${read.words}; ${missing}` : missing;
-      if (!signs.titled) return read.found && { found: read.found, words: `open, by another title: ${words}` };
-      if (!signs.filled && !read.found) { suspect = null; return { found: null, words: 'open, with nothing to mark' }; }
+      if (!signs.titled) return read.found ? { found: read.found, words: `open, by another title: ${words}` } : none(null);
+      if (!signs.filled && !read.found) { suspect = null; return none({ found: null, words: 'open, with nothing to mark' }); }
       const sure = doubted(dialog);
       if (sure && changed.get(kind) !== missing) { changed.set(kind, missing); tell(); }
       return { found: read.found, words: `open, ${sure ? 'NOT RECOGNISED' : 'not all there yet'}: ${words}` };
     }
 
-    function look(may = true) {
+    function look(may = true, afresh = false) {
       if (!may) { suspect = null; return null; }
       let failed = null;
       for (const dialog of document.querySelectorAll('[role="dialog"]')) {
         try {
-          const it = known(dialog);
+          const it = known(dialog, afresh);
           if (!it) continue;
           last = it.words;
           return it.found;

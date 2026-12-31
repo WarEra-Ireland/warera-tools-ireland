@@ -486,16 +486,21 @@ const Dock = (() => {
     root.append(style, node);
   }
 
-  /** Whether the open drawer lies over an element's middle; without one, whether it leaves too little of the page to follow anything on it. */
+  /** Whether the open drawer hides an element (`hides`); without one, whether it leaves too little of the page to follow anything on it. */
   function covers(el = null) {
     if (!$ || $('.drawer').hidden) return false;
-    if (!el) return innerWidth < NARROW;
-    const d = $('.drawer').getBoundingClientRect(), b = el.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2;
-    return x > d.left && x < d.right && y > d.top && y < d.bottom;
+    return el ? hides($('.drawer').getBoundingClientRect(), el.getBoundingClientRect()) : innerWidth < NARROW;
+  }
+  /** Whether the box `d` over the box `b` leaves too little of it to read or press: its middle or a quarter of it is under there. */
+  function hides(d, b) {
+    const x = b.left + b.width / 2, y = b.top + b.height / 2;
+    if (x > d.left && x < d.right && y > d.top && y < d.bottom) return true;
+    const w = Math.min(b.right, d.right) - Math.max(b.left, d.left), h = Math.min(b.bottom, d.bottom) - Math.max(b.top, d.top);
+    return w > 0 && h > 0 && w * h >= b.width * b.height / 4;
   }
 
   /** Whether an element is the dock itself: what the page finds at a point the tab or the open drawer lies over. */
   function holds(el) { return el === host; }
 
-  return { add, addSwitch, flick, mount, keep, note, route, open, close, over, covers, holds, progress, site: SITE };
+  return { add, addSwitch, flick, mount, keep, note, route, open, close, over, covers, hides, holds, progress, site: SITE };
 })();
