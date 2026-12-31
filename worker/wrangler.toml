@@ -10,8 +10,10 @@ ALLOWED_ORIGINS = "https://we.hawtre.net"
 
 # Once a day (04:17 UTC) every lent token is checked with the game: a revoked
 # one is deleted, and the owners' names and Premium are read again.
+# Every minute from 23:00 to 23:59 UTC a few of the alliance's players have
+# their wealth read (src/wealth.js knows its runs by this same text).
 [triggers]
-crons = ["17 4 * * *"]
+crons = ["17 4 * * *", "* 23 * * *"]
 
 [observability.logs]
 enabled = true
@@ -36,7 +38,8 @@ invocation_logs = true
 #                                              #   stored ones can't be read.
 
 # Tokens lent by players live here, and join the key pool beside
-# WARERA_API_KEYS. So do the pool's request counts per minute. Local
+# WARERA_API_KEYS. So do the pool's request counts per minute, and the
+# alliance's wealth day by day. Local
 # development needs no real id:
 #   wrangler d1 migrations apply warera-tools --local
 [[d1_databases]]

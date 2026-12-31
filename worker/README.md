@@ -12,6 +12,7 @@ headers the upstream APIs don't send.
 | `/trpc/*` | `https://api2.warera.io/trpc/*` | injects `x-api-key` from the key pool |
 | `/pool/tokens` | the game, to check the token works and whose it is | the token being lent |
 | `/pool` | - | reports who lends a token and the pool's busiest minute today |
+| `/wealth/<userId>` | - | a player's stored wealth readings |
 | `/healthz` | - | reports pool size and how many keys are cooling |
 
 `/trpc` is a transparent proxy for queries: path and query go upstream
@@ -159,6 +160,45 @@ the stream passes the cap, without reading the rest. Without the `DB` binding or
 both routes answer
 `not_configured`; without the binding nothing is counted either.
 
+## The nightly wealth readings
+
+Every evening the Worker reads what each citizen of The Emerald Accord's member
+countries is worth (`stats.wealth` of `user.getUserById`, public on every
+profile) and stores one reading a player and UTC day, for 365 days.
+
+- **Runs.** A Cron Trigger starts one every minute from 23:00 to 23:59 UTC. The
+  first lists the players, each later one reads 50 of those who have no reading
+  yet, and once nobody is left the rest end at once. Small runs, because the
+  free plan gives each 10 ms of processing; 950 players take about 20.
+- **Failures.** A run that fails changes nothing, and the next takes up what it
+  left. While a country's list fails, listing is tried again until 23:10; then
+  the players of the last listing are read in its place.
+- **The day** is that of the moment a run was scheduled for, even if it starts
+  after midnight.
+- **Tables.** `wealth_snapshots` has the readings, `wealth_players` everyone
+  seen, and `wealth_days` a row a day: how many were listed, and `done_at` once
+  all were read. A day without a `done_at` is one with readings missing.
+
+The requests go through the key pool and are counted with the others.
+
+`GET /wealth/<userId>` gives a player's readings, oldest first, one a day and
+365 at most:
+
+```json
+{
+  "userId": "0123456789abcdef01234567",
+  "username": "some_player",
+  "snapshots": [
+    { "t": "2026-12-30T23:01:00.000Z", "total": 1234.57, "companies": 1000, "items": 200, "money": 30.5, "equipments": 4.07, "weapons": 0 }
+  ]
+}
+```
+
+A figure the game didn't give is left out. A player without readings is a `404`
+(`no_readings`), a malformed id a `400` (`bad_request`), and a missing or failing
+database a `503` (`not_configured`, `store_unavailable`), in the error shape of
+the pool's routes. The answer is read from the database each time.
+
 ## Which game endpoints actually need the token
 
 Most read endpoints are public - `country.getAllCountries`, `country.getCountryById`
@@ -180,8 +220,9 @@ cd worker
 pnpm install -g wrangler # or pnpx wrangler
 wrangler login
 
-# Once: the database of the lent tokens and the request counts. Put the id
-# `create` prints in wrangler.toml's database_id, in place of the zeros.
+# Once: the database of the lent tokens, the request counts and the wealth
+# readings. Put the id `create` prints in wrangler.toml's database_id, in
+# place of the zeros.
 wrangler d1 create warera-tools
 wrangler d1 migrations apply warera-tools --remote   # again after each new migration
 
@@ -217,7 +258,7 @@ That covers `js/shared.js` (`API_BASE`) and the wealth log script
 
 ```bash
 cp .dev.vars.example .dev.vars   # fill in WARERA_API_KEYS, and POOL_TOKEN_KEY for the token pool
-wrangler d1 migrations apply warera-tools --local   # the token pool's tables
+wrangler d1 migrations apply warera-tools --local   # the database's tables
 wrangler dev                     # http://localhost:8787
 ```
 
@@ -225,6 +266,13 @@ To run the daily check of the lent tokens by hand:
 
 ```bash
 curl "http://localhost:8787/cdn-cgi/local/scheduled?cron=17+4+*+*+*"
+```
+
+And one run of the wealth readings, the first of a day listing the players
+(`time` is the moment it is for, in epoch ms, now if left out):
+
+```bash
+curl "http://localhost:8787/cdn-cgi/local/scheduled?cron=*+23+*+*+*"
 ```
 
 `.dev.vars` is gitignored. The example's `ALLOWED_ORIGINS` lets in the site

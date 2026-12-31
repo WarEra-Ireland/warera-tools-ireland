@@ -10,13 +10,16 @@
  *    /pool/tokens        -> a player lends a token to the key pool, which
  *                           /trpc then picks from beside the secret's keys
  *    /pool               -> who lends, and the pool's busiest minute today
+ *    /wealth/<userId>    -> a player's stored wealth readings
  *
- *  Once a day a Cron Trigger has every lent token checked with the game.
+ *  Cron Triggers have every lent token checked with the game once a day, and
+ *  read what the alliance's players are worth every night.
  */
 
 import { GAME_API, UPSTREAM_UA } from './upstream.js';
 import { handlePool, lentTokens, gameAccepts, forgetToken, refreshLent, roster, notSetUp, fail } from './pool.js';
 import { loadMeter } from './load.js';
+import { WEALTH_CRON, wealthRun, wealthHistory } from './wealth.js';
 
 // Headers we never forward upstream: auth material the client has no
 // business setting (we supply our own), and hop-by-hop / CF-managed ones.
@@ -198,6 +201,23 @@ async function poolStatus(request, env, ctx) {
 }
 
 /*
+ *  A player's wealth readings (GET /wealth/<userId>). Public like the figures
+ *  themselves. 404 only for a player with none: the site shows that as a
+ *  history yet to start, so nothing that went wrong may be answered with it.
+ */
+async function wealthOf(request, env, userId) {
+  if (request.method !== 'GET') return fail(405, 'bad_request', 'GET required');
+  if (!/^[0-9a-f]{24}$/.test(userId)) return fail(400, 'bad_request', 'That is not a player id.');
+  if (!env.DB) return fail(503, 'not_configured', 'Wealth readings are not set up on this server.');
+  try {
+    const body = await wealthHistory(env.DB, userId);
+    return body ? { status: 200, body } : fail(404, 'no_readings', 'No wealth readings for this player yet.');
+  } catch {
+    return fail(503, 'store_unavailable', 'The wealth readings could not be reached. Try again in a minute.');
+  }
+}
+
+/*
  *  A lent token the game refused: was it revoked? The game answers 401 on a
  *  procedure that needs a token when the token no longer works, and that is
  *  the only sign there is, since procedures that need none answer a dead
@@ -360,16 +380,14 @@ function json(body, status, origin, extra = {}) {
   return new Response(JSON.stringify(body), { status, headers: h });
 }
 
-// Sends the query to the game. `keys` is the key pool, never empty.
-async function proxy(request, env, ctx, origin, keys) {
-  const url = new URL(request.url);
-  const path = url.pathname.slice('/trpc'.length); // keeps the leading '/'
-  const target = `${GAME_API}${path}${url.search}`;
-
-  const headers = new Headers();
-  for (const [name, value] of request.headers) {
-    if (!STRIPPED.has(name.toLowerCase())) headers.set(name, value);
-  }
+/*
+ *  Sends a query to the game on the pool's keys. `keys` is the key pool,
+ *  never empty; `path` starts with '/'. Gives the game's last answer, its
+ *  body where it had to be read (null otherwise), and the keys left in the
+ *  pool. Throws when the game can't be reached.
+ */
+async function send({ method = 'GET', path, search, headers }, env, ctx, keys) {
+  const target = `${GAME_API}${path}${search}`;
   headers.set('User-Agent', UPSTREAM_UA);
 
   // One retry on 429 or "Premium required", on a different key. More than
@@ -390,12 +408,7 @@ async function proxy(request, env, ctx, origin, keys) {
     headers.set('x-api-key', key);
 
     load.sent(env);
-    try {
-      upstream = await fetch(target, { method: request.method, headers });
-    } catch (err) {
-      // Network-level failure. 502 so shared.js isTransientError retries it.
-      return json({ error: { message: `upstream unreachable: ${err.message}` } }, 502, origin);
-    }
+    upstream = await fetch(target, { method, headers });
 
     bufferedBody = null;
     load.limitSeen(upstream.headers.get('ratelimit-limit'));
@@ -434,6 +447,42 @@ async function proxy(request, env, ctx, origin, keys) {
     if (attempt === maxAttempts) break;
     upstream.body?.cancel();
   }
+  return { upstream, bufferedBody, keys };
+}
+
+// A query of the Worker's own, as the parsed answer. Throws when there is none.
+async function askGame(path, search, env, ctx) {
+  const keys = await poolKeys(env, ctx);
+  if (!keys.length) throw new Error('game API token not configured');
+  const { upstream, bufferedBody } = await send({ path, search, headers: new Headers() }, env, ctx, keys);
+  if (!upstream.ok) {
+    if (bufferedBody === null) upstream.body?.cancel();
+    throw new Error(`the game answered ${upstream.status}`);
+  }
+  return JSON.parse(bufferedBody ?? await upstream.text());
+}
+
+// Passes a client's query on to the game, and the answer back.
+async function proxy(request, env, ctx, origin, pool) {
+  const url = new URL(request.url);
+  const headers = new Headers();
+  for (const [name, value] of request.headers) {
+    if (!STRIPPED.has(name.toLowerCase())) headers.set(name, value);
+  }
+
+  let sent;
+  try {
+    sent = await send({
+      method: request.method,
+      path: url.pathname.slice('/trpc'.length), // keeps the leading '/'
+      search: url.search,
+      headers,
+    }, env, ctx, pool);
+  } catch (err) {
+    // Network-level failure. 502 so shared.js isTransientError retries it.
+    return json({ error: { message: `upstream unreachable: ${err.message}` } }, 502, origin);
+  }
+  const { upstream, bufferedBody, keys } = sent;
 
   // Pass the upstream status and body through untouched - the tools read
   // tRPC's own error envelope, and shared.js keys retry off the status.
@@ -493,6 +542,10 @@ export default {
       if (request.method === 'POST' && out.status === 200) lentChanged();
       return json(out.body, out.status, origin, out.headers);
     }
+    if (url.pathname.startsWith('/wealth/')) {
+      const out = await wealthOf(request, env, url.pathname.slice('/wealth/'.length));
+      return json(out.body, out.status, origin, out.headers);
+    }
     if (url.pathname.startsWith('/trpc/')) {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         return json({ error: { message: 'Only queries (GET) are proxied; mutations would act on the pool keys\' accounts' } }, 405, origin);
@@ -512,11 +565,20 @@ export default {
   },
 
   /*
-   *  The Cron Trigger: the daily check of the lent tokens. Its requests spend
-   *  the pool's limit like any others, so they are counted. Without the
-   *  database or a usable key there is nothing to check.
+   *  The Cron Triggers: the nightly wealth readings, and the daily check of
+   *  the lent tokens. Their requests spend the pool's limit like any others,
+   *  so they are counted. Without the database there is nothing to do, nor,
+   *  for the tokens, without a usable key.
    */
   async scheduled(event, env, ctx) {
+    if (event.cron === WEALTH_CRON) {
+      try {
+        await wealthRun(env, event.scheduledTime, (path, search) => askGame(path, search, env, ctx));
+      } finally {
+        load.save(env, ctx);
+      }
+      return;
+    }
     if (await notSetUp(env)) return;
     try {
       await refreshLent(env, apiKeys(env), () => load.sent(env));
