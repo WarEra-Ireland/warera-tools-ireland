@@ -96,7 +96,7 @@ js/
   router.js       Loads view-router.js for a page kept from before the router had that name
   keep-files.js   Keeps the site's files in the browser over deploys (live site only)
 sw.js             Service worker that answers with those files (live site only)
-images/           Item and skill pictures
+images/           Item pictures, for the site, the extension and its install page
 worker/           Cloudflare Worker: the API proxy with the key pool
 wasm/             Rust crate of the employee model; see wasm/README.md
 extension/        The tools inside the game's own pages, as a browser extension; see extension/README.md

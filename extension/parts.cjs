@@ -159,6 +159,6 @@ const shell = [
   'site-link.js', 'sites.js', 'background.js', 'frame.html', 'frame.js', 'options.html', 'options.js',
   'icon.svg', 'icon-16.png', 'icon-32.png', 'icon-48.png', 'icon-128.png',
 ].map(name => `extension/src/shell/${name}`);
-const gear = ['helmet', 'chest', 'gloves', 'pants', 'boots', 'knife', 'gun', 'rifle', 'sniper', 'tank', 'jet'].map(name => `images/${name}.png`);
+const gear = ['helmet', 'chest', 'gloves', 'pants', 'boots', 'knife', 'gun', 'rifle', 'sniper', 'tank', 'jet'].map(name => `images/${name}.webp`);
 
 module.exports = { MODEL_WORKER, page, content, planner, worker, wasm, shell, gear };

@@ -571,7 +571,7 @@ const BattleLootTool = (() => {
     const def = data.defs[item?.code];
     if (!def) return `<span class="bl-chip bl-chip-unknown"${tip(`An item with no name yet: worth at least ${money(data.floorWorth)}`)}>?</span>`;
     const what = def.slot === 'weapon' ? def.code : def.slot;
-    return `<span class="bl-chip"${RARITY_TIERS.includes(def.rarity) ? ` style="--rar:var(--rar-${def.rarity})"` : ''}${tip(itemTitle(item))}><img src="images/${encodeURIComponent(what)}.png" alt="${escapeHtml(`${cap(def.rarity)} ${what}`)}"></span>`;
+    return `<span class="bl-chip"${RARITY_TIERS.includes(def.rarity) ? ` style="--rar:var(--rar-${def.rarity})"` : ''}${tip(itemTitle(item))}><img src="images/${encodeURIComponent(what)}.webp" alt="${escapeHtml(`${cap(def.rarity)} ${what}`)}"></span>`;
   }
   // An item with what it brings; "≥" for one with no name yet.
   const loot = (item) => data.defs[item?.code]

@@ -64,7 +64,7 @@ const GameLook = (() => {
   const WEAPONS = ['knife', 'gun', 'rifle', 'sniper', 'tank', 'jet'];
   /** The address of a piece of gear's picture, among the extension's own files. */
   function gearPicture(slot, code) {
-    const file = `gear/${slot !== 'weapon' ? slot : WEAPONS.includes(code) ? code : 'gun'}.png`;
+    const file = `gear/${slot !== 'weapon' ? slot : WEAPONS.includes(code) ? code : 'gun'}.webp`;
     return (globalThis.browser || globalThis.chrome)?.runtime?.getURL(file) ?? file;
   }
 

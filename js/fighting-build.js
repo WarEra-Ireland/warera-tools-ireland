@@ -216,9 +216,9 @@ const FightingBuildTool = (() => {
                        armor: 'Armor', dodge: 'Dodge', lootChance: 'Loot' };
   const cap = (w) => w.charAt(0).toUpperCase() + w.slice(1);
   const gearName = (e) => e.slot === 'weapon' ? cap(e.code) : SLOT_LABEL[e.slot];
-  const gearImage = (e) => `images/${e.slot === 'weapon' ? e.code : e.slot}.png`;
+  const gearImage = (e) => `images/${e.slot === 'weapon' ? e.code : e.slot}.webp`;
   // An empty slot's outline: the slot's picture, a gun for the weapon.
-  const emptySlotImage = (slot) => `images/${slot === 'weapon' ? 'gun' : slot}.png`;
+  const emptySlotImage = (slot) => `images/${slot === 'weapon' ? 'gun' : slot}.webp`;
   const statLine = (stats) => Object.entries(stats).map(([k, v]) => `+${Figures.num(v)} ${STAT_SHORT[k] || SKILL_LABEL[k] || k}`).join(', ');
   const rarityOf = (e) => RARITY_TIERS.includes(e.rarity) ? e.rarity : null;
   // The item named with its rarity, as its tooltip and screen readers give it.
@@ -249,10 +249,10 @@ const FightingBuildTool = (() => {
   const itemTile = (code) => {
     const r = market.config.rarities?.[code] ?? market.config.items[code]?.rarity, rarity = RARITY_TIERS.includes(r) ? r : null;
     return `<span class="fb-slot fb-slot-sm ${rarity ? `fb-rar-${rarity}` : ''}" title="${escapeHtml(itemName(code))}">
-      <img src="images/${encodeURIComponent(code)}.png" alt="" loading="lazy" onerror="this.remove()"></span>`;
+      <img src="images/${encodeURIComponent(code)}.webp" alt="" loading="lazy" onerror="this.remove()"></span>`;
   };
   // The game's pill, inline wherever a build is labelled pilled.
-  const PILL_ICON = '<img class="fb-pill-icon" src="images/cocain.png" alt="" loading="lazy" onerror="this.remove()">';
+  const PILL_ICON = '<img class="fb-pill-icon" src="images/cocain.webp" alt="" loading="lazy" onerror="this.remove()">';
   const pilledTag = `<span class="fb-tag fb-tag-pilled">${PILL_ICON}pilled</span>`;
   const itemCard = (code) => `<span class="fb-gear fb-item">${itemTile(code)}<span class="fb-gear-name">${escapeHtml(itemName(code))}</span></span>`;
 
@@ -1382,7 +1382,7 @@ const FightingBuildTool = (() => {
       ['Ammo', phase.ammo], ['Food', phase.food],
       ['Pill', result.schedule?.pill, () => `Every ${Figures.num(result.schedule.periodHours)} h`],
     ].map(([label, code, text = () => escapeHtml(itemName(code))]) =>
-      `<div>${code ? `<img src="images/${escapeHtml(code)}.png" alt="">` : ''}
+      `<div>${code ? `<img src="images/${escapeHtml(code)}.webp" alt="">` : ''}
         <span><small>${label}</small>${code ? text() : 'None'}</span></div>`).join('');
     const levels = baseline == null ? '' : SKILL_GROUPS.map(([group, keys]) => `
       <div class="fb-level-title">${group}</div><div class="fb-levels fb-levels-${group.toLowerCase()}">
@@ -2286,7 +2286,7 @@ const FightingBuildTool = (() => {
     const stats = gear ? Object.entries(u.stats).map(([k, v]) => `<b>+${Figures.num(v)} ${escapeHtml(compactLabel(k))}</b>`).join('') : '';
     return `<button type="button" class="fb-piece fb-buy fb-rar-${gear && rarityOf(u) || 'common'} ${flag ? `fb-buy-${flag}` : ''}"
       data-fb-buy="${escapeHtml(buyKey(u))}" aria-pressed="${on}" title="${escapeHtml(gear ? gearLabel(u) : itemName(u.code))}">
-      <span><img src="${escapeHtml(gear ? gearImage(u) : `images/${u.code}.png`)}" alt="">${escapeHtml(gear ? gearName(u) : itemName(u.code))}</span>
+      <span><img src="${escapeHtml(gear ? gearImage(u) : `images/${u.code}.webp`)}" alt="">${escapeHtml(gear ? gearName(u) : itemName(u.code))}</span>
       ${stats}${gear && u.quantity === 1 ? '' : `<b>×${u.quantity == null ? '—' : fmtNum(u.quantity)}</b>`}
       <small>${on ? '✓ Bought' : price}</small></button>`;
   }

@@ -22,7 +22,7 @@ function manifest(build, version, server) {
     homepage_url: config.website,
     permissions: ['storage'],
     host_permissions: [`${server}/*`],
-    web_accessible_resources: [{ resources: ['frame.html', 'options.html', 'gear/*.png'], matches: game }],
+    web_accessible_resources: [{ resources: ['frame.html', 'options.html', 'gear/*.webp'], matches: game }],
     options_ui: { page: 'options.html' },
   };
   const contentScripts = [
