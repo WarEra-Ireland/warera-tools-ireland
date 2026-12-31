@@ -11,12 +11,24 @@
  *  be pressed out of sight has an arrow at the edge it is beyond, and the
  *  bar a Show button, which goes there.
  *
- *  After a step that changes what the rest is worth (a card, a hire, a
- *  firing, the last of the plan) the employees are read again in the
- *  background (TrainingView gives refresh), once no window is open. The
- *  plan's steps wait for that: a new card can change where people work best.
+ *  After anything that changes what the rest is worth, on the list or not (a
+ *  card, a hire, a firing, a move or a tool the plan didn't ask for, the last
+ *  of the plan), the employees are read again in the background (TrainingView
+ *  gives refresh), once no window is open. The plan's steps wait for that: a
+ *  new card can change where people work best. What the plan asked for, and
+ *  the player's own work, need no new one.
  *
- *  take(list, from)     a new list of steps, from the summary; from: when the reading behind it began
+ *  A slot somebody is about to be hired into is kept for them: where a paid
+ *  hand of candidates waits, and where someone was fired to be replaced. No
+ *  plan moves anyone into it (held), and hiring there comes first, since a
+ *  hand can't be hired from once its company is full. The site hears of the
+ *  same slots through the settings (`slots-kept`).
+ *
+ *  take(list, from, held)   a new list of steps, from the summary; from: when the reading behind it began; held: the slots its plan kept
+ *  held()               the companies whose free slot is kept for a hire
+ *  hold(company), release(company)   a hand waits there: false when nobody of it was worth hiring; nobody of it is
+ *  again(ms)            has the team read again after that long, or sooner for something done meanwhile
+ *  unseen(entries, from)    whether the companies as read from then on lack what the game has accepted already
  *  listHtml()           the list as Employee Training shows it, '' without one
  *  press(event)         a press in it
  *  onChange(fn), onStale(fn)   the list or the window it leads in changed; the team should be read again
@@ -51,6 +63,15 @@ const Guide = (() => {
   let changedAt = -Infinity, readFrom = -Infinity;
   // Hands whose best card keeps someone the plan moves: to be picked after the plan's steps. By step id.
   let later = new Set();
+  // Where a paid hand waits, as the game lists them; where someone was fired to be replaced and nobody hired yet, with
+  // their name; and where nobody of the hand is worth hiring, so that the slot needn't be kept.
+  let paid = new Set();
+  const vacated = new Map(), released = new Set();
+  // Whether the game has listed the paid hands on this page: until then what is kept from before is known better.
+  let listed = false;
+  // What the game answered before there was a list to lay it over, and what it loaded that had the team read again: once for the same news.
+  let early = [];
+  const heeded = new Set();
   // What was done since the guide's list first came, by step id: its title, kept once a new list no longer has it.
   let finished = new Map();
   // The player's tools with some use left, as the game last listed them: { at, ids }; and those its tool window didn't have, by when.
@@ -72,21 +93,98 @@ const Guide = (() => {
     if (Array.isArray(data?.free)) { tools = { at, ids: ToolHistory.usable(data) }; check(); }
     // What was bought for a step is there.
     if (aimed?.key.startsWith('buy') && Player.INVENTORIES.some(name => names.includes(name))) news();
-    if (!team) return;
-    let told = false;
-    names.forEach((name, i) => {
-      // What the game lays over its own copy once a step is accepted says no more than the step itself.
-      if (answers[i].inPlace || (!GuideRules.ACTS.includes(name) && !GuideRules.READS.includes(name))) return;
-      for (const fact of GuideRules.factsOf(name, answers[i].input, answers[i].data, team, answers[i].at)) {
+    const hands = names.map((name, i) => handsOf(name, answers[i])).some(Boolean);
+    // What the game lays over its own copy once a step is accepted says no more than the step itself.
+    const said = names.map((name, i) => ({ name, ...answers[i] })).filter(x => !x.inPlace && (GuideRules.ACTS.includes(x.name) || GuideRules.READS.includes(x.name)));
+    if (!team) { early = [...early, ...said].slice(-FACTS); share(); return; }
+    const heard = hear(said);
+    if (!heard && !hands) return;
+    share();
+    claim();
+    settle({ acted: true });
+    if (heard?.fresh || clash()) outdated();
+  });
+
+  // Keeps count of the paid hands by one of the game's answers: true when it says something of them.
+  function handsOf(name, { input, data }) {
+    const company = String(input?.companyId);
+    if (name === 'employee.getPaidRecruits') {
+      if (!Array.isArray(data)) return false;
+      paid = new Set(data.map(String));
+      listed = true;
+      for (const id of released) if (!paid.has(id)) released.delete(id);
+    } else if (name === 'employee.recruit' || name === 'employee.rerollAll') { paid.add(company); released.delete(company); }
+    else if (name === 'employee.hire') { paid.delete(company); vacated.delete(company); released.delete(company); }
+    else return false;
+    if (team) team.paid = paid;
+    return true;
+  }
+
+  // Lays answers of the game's over the team: null when they say nothing new, else { fresh: whether the plan has to be made again }.
+  function hear(said) {
+    let told = false, fresh = false;
+    for (const { name, input, data, at } of said) {
+      const act = GuideRules.ACTS.includes(name);
+      for (const fact of GuideRules.factsOf(name, input, data, team, at)) {
+        const step = fact.gone && list.steps.find(s => s.kind === 'replace' && s.emp === fact.emp), sign = JSON.stringify({ ...fact, at: 0 });
+        if (step && !skipped.has(step.id)) vacated.set(step.company, team.people[fact.emp]?.name);
+        if ((act || at > readFrom && !heeded.has(sign)) && (GuideRules.unforeseen(fact, list, team) || step && skipped.has(step.id))) {
+          fresh = true;
+          if (!act) heeded.add(sign);
+        }
         facts.push(fact);
         GuideRules.apply(team, fact);
         told = true;
       }
-    });
-    if (!told) return;
+    }
     facts = facts.slice(-FACTS);
-    settle();
-  });
+    return told ? { fresh } : null;
+  }
+
+  // --- Slots kept for a hire ---
+
+  const held = () => [...new Set([...paid, ...vacated.keys()])].filter(id => !released.has(id));
+  // Kept among the settings, for the extension's script on the site: the Planner there keeps the same slots.
+  function share() {
+    const key = `slots-kept:${Player.me()?._id}`, companies = held().sort();
+    if (listed && Player.me() && Bridge.get(key, null)?.companies.join() !== companies.join()) Bridge.set(key, { at: Date.now(), companies });
+  }
+  const room = id => { const c = team.companies[id]; return !!c && !c.off && c.staff < c.cap; };
+
+  // Hiring into a kept slot is the first thing to do, whether or not the list has it.
+  function claim() {
+    for (const id of held()) {
+      const own = s => s.kind === 'replace' && s.company === id && team.people[s.emp]?.gone && !isDone(s);
+      if (!room(id) || list.steps.some(own)) continue;
+      const key = `recruit:${id}`, was = list.steps.find(s => s.id === key), sub = paid.has(id) ? 'Candidates are waiting' : `In place of ${vacated.get(id)}`;
+      if (was?.group === 'now' && was.sub === sub) continue;
+      list.steps = [{ ...was, id: key, group: 'now', kind: 'recruit', company: id, sub }, ...list.steps.filter(s => s !== was)];
+    }
+  }
+
+  // Whether the plan's moves would fill a slot kept since it was made, and nothing has had it made again yet.
+  function clash() {
+    if (changedAt > readFrom) return false;
+    const moves = list.steps.filter(s => s.kind === 'moves').flatMap(s => GuideRules.pending(s, team));
+    return held().some(id => room(id) && !list.held.includes(id)
+      && team.companies[id].staff + moves.filter(m => m.to === id).length - moves.filter(m => team.people[m.emp].company === id).length >= team.companies[id].cap);
+  }
+
+  function hold(id) {
+    if (released.has(id)) return false;
+    paid.add(id);
+    if (team) team.paid = paid;
+    share();
+    return true;
+  }
+  function release(id) {
+    if (!held().includes(id)) return;
+    released.add(id);
+    vacated.delete(id);
+    share();
+    // The slot may be of use to someone else.
+    if (list?.held.includes(id)) outdated();
+  }
 
   // A plan that gives a tool the player turns out not to have is made again,
   // as soon as no window is open: nothing the server may show late is waited for.
@@ -94,38 +192,48 @@ const Guide = (() => {
   const planned = new Set();
   const missing = id => !planned.has(id) && (lost.get(id) > list.at || (tools?.at > list.at && !tools.ids.includes(id)));
   const wrong = () => !!list && GuideRules.lacks(list.steps, team, missing);
-  const check = () => { if (wrong()) readAgain(0); };
+  const check = () => { if (wrong()) { must = true; readAgain(0); } };
 
-  // Has the team read again in `ms`, once no window is open; the last one to ask says when.
-  let reading = null;
+  // Has the team read again in `ms`, once no window is open; the last one to ask says when. Not when a reading has begun
+  // since the last change, unless it `must` be.
+  let reading = null, must = false;
   function readAgain(ms) {
     clearTimeout(reading);
     reading = setTimeout(() => {
       reading = null;
-      if (document.querySelector('[role="dialog"][aria-modal="true"]')) readAgain(OPEN_MS); else tell(stale);
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) { readAgain(OPEN_MS); return; }
+      const needed = must || !(TrainingView.since() > changedAt);
+      must = false;
+      if (needed) tell(stale);
     }, ms);
+  }
+  // The plan is of a team that is no more.
+  function outdated() {
+    changedAt = Date.now();
+    readAgain(SETTLE_MS);
   }
 
   const isDone = step => GuideRules.done(step, team);
   function open() {
     const left = list ? list.steps.filter(s => !isDone(s) && !skipped.has(s.id)) : [], last = left.findLastIndex(s => s.group === 'plan');
-    const put = s => later.has(s.id) && last >= 0;
+    // After the plan: what was put off, and what there is no energy for yet.
+    const put = s => last >= 0 && (later.has(s.id) || s.group !== 'plan' && GuideRules.short(s, team));
     return [...left.slice(0, last + 1).filter(s => !put(s)), ...left.filter(put), ...left.slice(last + 1).filter(s => !put(s))];
   }
   // Whether the team has changed since the list was read. After a failed read the old plan is all there is.
   const behind = () => !!list && changedAt > readFrom && !TrainingView.failed();
 
-  // Ticks off what is done, and moves on from it.
-  function settle() {
-    let fresh = false;
+  // Ticks off what is done, and moves on from it. `acted`: the game has just said so, and not a new list.
+  function settle({ acted = false } = {}) {
+    let over = false;
     for (const step of list.steps) {
       if (!isDone(step)) { finished.delete(step.id); continue; }
       if (finished.has(step.id)) continue;
       finished.set(step.id, { step, title: GuideRules.title(step, team) });
       // The plan was made as a whole: it is read again after the last of it.
-      if (step.group !== 'plan' || !open().some(s => s.group === 'plan')) fresh = true;
+      if (acted && step.group === 'plan' && !open().some(s => s.group === 'plan')) over = true;
     }
-    if (fresh) { changedAt = Date.now(); readAgain(SETTLE_MS); }
+    if (over) outdated();
     const left = open();
     if (!left.some(s => s.id === current)) current = left[0]?.id ?? null;
     if (on && !left.length && list.whole) stop({ finished: true });
@@ -134,14 +242,18 @@ const Guide = (() => {
     tell(changes);
   }
 
-  function take(next, from = next.at) {
+  function take(next, from = next.at, kept = []) {
     // A plan being made again: the steps without it are not followed meanwhile.
     if (on && !next.ready) return;
     if (wrong()) for (const id of list.steps.map(s => s.tool).filter(id => id && missing(id))) planned.add(id);
-    list = next;
+    list = { ...next, steps: [...next.steps], held: kept };
     readFrom = from;
     later = new Set();
     team = GuideRules.follow(list, facts);
+    team.paid = paid;
+    const heard = hear(early.filter(x => x.at >= from));
+    early = [];
+    claim();
     // What was done stays ticked while the guide is on: under a name of its
     // own once the new list has the same step to do again, or not at all.
     const was = on ? [...finished] : [];
@@ -150,6 +262,7 @@ const Guide = (() => {
       return [again && isDone(again) ? key : `past ${n}`, x];
     }));
     settle();
+    if (heard?.fresh || clash()) outdated();
     check();
     if (!on && resumes()) start(null, { quiet: true });
   }
@@ -192,7 +305,10 @@ const Guide = (() => {
   }
 
   function skip() {
+    const step = list.steps.find(s => s.id === current);
     if (current) skipped.add(current);
+    // A hand that is paid for keeps its slot, unless nobody of it is worth hiring.
+    if (step?.company && (aimed?.key === 'nobody' || !paid.has(step.company) && vacated.has(step.company))) release(step.company);
     aimed = null;
     current = open()[0]?.id ?? null;
     keepOn();
@@ -215,7 +331,7 @@ const Guide = (() => {
   // What it says in a window that is only to be closed.
   const CLOSING = ['shut', 'wrong', 'behind'];
   // Whether the player is dragging what the ring is on: then the way is to where it goes.
-  let held = false;
+  let dragging = false;
   // My workforce when it is the window on top, and whether something in it is held. Nothing is looked at then: what the guide goes by
   // changes with the drop, and a look takes long enough to be seen in the row being dragged.
   let board = null, holding = false;
@@ -285,7 +401,7 @@ const Guide = (() => {
         if (other) { current = other.id; tell(changes); }
       }
       // A hand put off is gone on from once its window is closed.
-      const next = later.has(current) && top?.kind !== 'train' && open()[0]?.id;
+      const next = later.has(current) && top?.kind !== 'train' && top?.kind !== 'recruit' && open()[0]?.id;
       if (next && next !== current) { current = next; tell(changes); }
       const step = list.steps.find(s => s.id === current);
       if (!step) { target = drop = far = null; draw(); return; }
@@ -293,6 +409,8 @@ const Guide = (() => {
       aimed = GuideRules.aim(step, team, data, { path: location.pathname.replace(/(.)\/$/, '$1'), from: aimed, duration: formatDuration, pick: pickOf(top), held: Player.inventory()?.items.basics ?? null, wrong: wrong(),
         behind: (step.group === 'plan' || later.has(step.id)) && behind() });
       if (aimed.key === 'first' && list.steps.some(s => s.kind === 'moves' && GuideRules.pending(s, team).some(m => m.emp === step.emp))) later.add(step.id);
+      // A hand to reroll without the energy for it: the plan goes on meanwhile, its slot kept.
+      if (aimed.key === 'energy' && top?.kind === 'recruit' && step.group !== 'plan') later.add(step.id);
       if (aimed.lost && !lost.has(aimed.lost)) { lost.set(aimed.lost, Date.now()); ToolHistory.gone(aimed.lost); check(); }
       target = drawn(els[aimed.at]);
       drop = drawn(els[aimed.drop]);
@@ -301,7 +419,7 @@ const Guide = (() => {
       const key = `${current}|${aimed.key}`;
       house(ring, target);
       house(ringTo, drop);
-      if (key !== aimKey) { aimKey = key; held = false; if (target && Dock.covers(target)) Dock.close(); }
+      if (key !== aimKey) { aimKey = key; dragging = false; if (target && Dock.covers(target)) Dock.close(); }
       if (stage !== aimed.key) tell(changes);
       const seen = [key, target, drop, panel, aimed.text, aimed.tags.map(t => `${t.tone}|${t.text}`).join()];
       alike = before?.every((x, i) => x === seen[i]) ? alike + 1 : 0;
@@ -403,7 +521,7 @@ const Guide = (() => {
   // The arrow at the edge what is to be pressed is beyond, clear of the game's bars and the guide's own.
   function point() {
     const way = !on || bar.hidden || arriving() ? null : far ? wayOf(far.list, far.part) : !target?.isConnected ? null
-      : (held ? null : wayOf(target)) || (drop?.isConnected ? wayOf(drop) : null);
+      : (dragging ? null : wayOf(target)) || (drop?.isConnected ? wayOf(drop) : null);
     arrow.hidden = !way;
     if (!way) { arrow.dataset.says = ''; return; }
     const { dir, box, el } = way, says = `${el === drop ? 'Drag' : 'Scroll'} ${dir}`;
@@ -531,17 +649,17 @@ const Guide = (() => {
     // What a press changes is looked at sooner than other changes.
     document.addEventListener('click', () => { if (on) { pressed = performance.now(); news(); } }, heed);
     let from = null;
-    document.addEventListener('pointerdown', e => { held = on && !!drop && !!target?.contains(e.target); holding = on && !!board?.contains(e.target); from = held && holding ? e : null; }, heed);
+    document.addEventListener('pointerdown', e => { dragging = on && !!drop && !!target?.contains(e.target); holding = on && !!board?.contains(e.target); from = dragging && holding ? e : null; }, heed);
     // Once the row is on its way the ring round it would only trail behind.
     document.addEventListener('pointermove', e => { if (from && Math.hypot(e.clientX - from.clientX, e.clientY - from.clientY) >= DRAGGED) { from = null; away = true; ring.style.display = 'none'; } }, heed);
     const release = () => {
       from = null;
       const was = holding;
-      held = holding = away = false;
+      dragging = holding = away = false;
       // The drop is drawn a moment later: looked at as soon as what a press changes.
       if (on && was) { pressed = performance.now(); news(); }
     };
-    for (const end of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) addEventListener(end, () => { if (held) sight(); if (held || holding) release(); }, heed);
+    for (const end of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) addEventListener(end, () => { if (dragging) sight(); if (dragging || holding) release(); }, heed);
     document.addEventListener('visibilitychange', () => { release(); news(); });
     PAGE_LINK.onUpdate(updated);
     HandMarks.onVerdict(news);
@@ -704,7 +822,7 @@ const Guide = (() => {
     const groups = Object.entries(GROUPS).map(([key, name]) => {
       const steps = list.steps.filter(s => s.group === key), old = gone.filter(x => x.step.group === key);
       if (!steps.length && !old.length) return '';
-      const tags = key === 'plan' && list.plan && steps.length ? `<span class="tag ${list.plan.cost ? 'warn' : 'up'}">${list.plan.cost ? 'Costs' : '+'}${list.plan.cost ? ' ' : ''}₿${list.plan.perDay.toFixed(2)} a day in all</span>` : '';
+      const tags = key === 'plan' && steps.length && behind() ? '<span class="tag">Being worked out again</span>' : key === 'plan' && list.plan && steps.length ? `<span class="tag ${list.plan.cost ? 'warn' : 'up'}">${list.plan.cost ? 'Costs' : '+'}${list.plan.cost ? ' ' : ''}₿${list.plan.perDay.toFixed(2)} a day in all</span>` : '';
       return `<div class="gd-group">${name}${tags}</div>${old.map(x => row(x.step, x.title, true)).join('')}${steps.map(s => row(s, GuideRules.title(s, team), isDone(s))).join('')}`;
     }).join('');
     const key = on ? '<button type="button" class="key" data-guide="stop">Stop</button>' : open().length ? `<button type="button" class="key" data-guide="start"${list.ready ? '' : ' disabled'}>Guide me</button>` : '';
@@ -734,7 +852,8 @@ const Guide = (() => {
   /** What the guide is at, in words; for the diagnostics. */
   const report = () => `${!list ? 'no steps yet' : `${list.steps.length} steps, ${finished.size} done, ${skipped.size} skipped`}${on ? `, at ${current?.split(':')[0]} (${aimed?.key ?? 'not looked'}, ${target ? 'marked' : 'nothing marked'})` : ', off'}, ${told(whole)} at the whole page, ${told(quick)} after a change${trouble ? `, can't look: ${trouble}` : ''}`;
 
-  return { css: LIST_CSS, mount, take, listHtml, press, keep, report, start, stop, skip,
+  return { css: LIST_CSS, mount, take, held, hold, release, again(ms) { must = true; readAgain(ms); },
+    unseen: (entries, from) => GuideRules.unseen(GuideRules.readOf(entries, from), facts), listHtml, press, keep, report, start, stop, skip,
     active: () => on,
     /** Whether it says what to press in this open window, or what is waited for there. One it hasn't looked at yet counts, as it is about to. */
     leads: dialog => on && !trouble && (led.dialog && (dialog.contains(led.dialog) || led.dialog.contains(dialog)) ? led.leads : true),

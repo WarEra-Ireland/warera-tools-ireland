@@ -24,25 +24,28 @@ const BattleBonus = (() => {
   /**
    * The bonus in percent for a fighter { country, mu, side } in `facts`: {
    * battle (the game's record), countries (by id), shares (each alliance's
-   * share of the world's development, by id), regions ({ attacker, defender
+   * share of the world's development, by id), suspended (the ids of members
+   * whose alliance upkeep is unpaid), regions ({ attacker, defender
    * }), orders ({ attacker, defender }, the game's lists), mus (by id),
    * config (the game's) }; null when their country or unit isn't known.
    */
   function percent(facts, { country, mu, side }) {
-    const { battle, countries, shares, regions, orders, mus, config } = facts;
+    const { battle, countries, shares, suspended, regions, orders, mus, config } = facts;
     const from = countries.get(country), unit = mu ? mus.get(mu) : {};
     if (!from || !unit || !battle[side]) return null;
     const state = unit.type === 'stateArmy', hired = unit.type === 'privateMercenary';
     const forCountry = countries.get(battle[side].country), government = GOVERNMENT[from.govType] || {};
     const own = !!forCountry && country === forCountry._id;
     const ally = !own && !!from.allianceId && from.allianceId === forCountry?.allianceId;
+    // Unpaid upkeep, theirs or the ally's, turns the alliance's damage bonus off.
+    const unpaid = ally && (suspended.has(country) || suspended.has(forCountry._id));
     const level = (upgrade, n, stat) => config.upgradesConfig?.[upgrade]?.levels?.[n]?.stats?.[stat] || 0;
     let sum = 0;
 
     // Whose side it is. Hired units leave their nationality out of it.
     if (forCountry && !hired) {
       if (own) sum += OWN + (government.own || 0) + (state ? 5 : 0);
-      else if (ally) sum += ofShare(shares.get(from.allianceId) ?? 0) + (government.ally || 0) + (state ? 5 : 0);
+      else if (ally) sum += unpaid ? 0 : ofShare(shares.get(from.allianceId) ?? 0) + (government.ally || 0) + (state ? 5 : 0);
       else if (state) sum -= 5;
       if (battle.type === 'war' && side === 'defender' && !own && from.defensivePacts?.includes(forCountry._id)) sum += PACT;
       if (from.enemy && from.enemy === battle[other(side)].country) sum += ENEMY;
@@ -92,7 +95,8 @@ const BattleBonus = (() => {
         ]);
         const world = [...countries.values()].reduce((sum, c) => sum + (c.rankings?.countryDevelopment?.value || 0), 0);
         facts = { battle, countries, config, regions: { attacker: regions[0], defender: regions[1] }, mus: facts?.mus || new Map(), orders: facts?.orders || {},
-          shares: new Map(read.map(a => [a._id, world ? 100 * a.coreDevelopment / world : 0])) };
+          shares: new Map(read.map(a => [a._id, world ? 100 * a.coreDevelopment / world : 0])),
+          suspended: new Set(read.flatMap(a => a.memberCountries || []).filter(m => m.suspended).map(m => m.country)) };
         still = now;
       }
       if (now - ordered > MINUTE) {

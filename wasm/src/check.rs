@@ -282,8 +282,8 @@ pub fn data_problems(env: &Env) -> Vec<Problem> {
                 || !c.record.margin.is_finite()
                 || !checks.companies[s].bonus_known
                 || !c.record.tax.is_finite()
-                || c.capacity.fract() != 0.0
-                || c.capacity < 1.0)
+                || c.record.capacity.fract() != 0.0
+                || c.record.capacity < 1.0)
         {
             out.push(CompanyData(s));
         }

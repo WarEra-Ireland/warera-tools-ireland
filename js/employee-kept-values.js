@@ -120,10 +120,11 @@ const EmployeeKeptValues = (() => {
     // The team's sign, worked out once for a team, its prices and its inputs.
     let signed = { key: [] };
     function* signing(team, market, settings) {
-      const key = [team, market, JSON.stringify(settings)];
+      const key = [team, market, JSON.stringify([settings, team.held])];
       if (!key.every((k, i) => k === signed.key[i])) {
+        const now = Date.now();
         // With a company or a roster that didn't load, there is no team to keep anything for.
-        const { snapshot } = isWhole(team) ? yield* snapshotSteps(team, market, settings) : {};
+        const { snapshot } = isWhole(team) ? yield* snapshotSteps(team, market, settings, now, null, { held: team.held }) : {};
         // What the player's own work makes, not where: that is whichever product sells best at the moment.
         const work = team.totalProfit?.projectedSelfWork;
         signed = { key, snapshot, sign: snapshot ? signOf(snapshot, settings, [team.energy, work ? [work.pp, work.actions, work.cost] : null]) : null };

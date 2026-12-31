@@ -19,7 +19,7 @@
  *    { kind: 'summary:toolCodes', n, codes }
  *        → { type: 'summary:toolCodes', n, tools }: which of the item
  *          codes are tools, by the model's own reader
- *    { kind: 'summary', id, team, market, rerolls, kept, longer, alone }
+ *    { kind: 'summary', id, team, market, rerolls, kept, longer, held, alone }
  *        `team`: { user, companies (EmployeeTeam.entries), missing (its companies'), homeIncomeTax,
  *        tools ({ rows, complete } from EmployeeTeam.readToolLog, or null) }; `market`:
  *        EmployeeTeam.market's answer.
@@ -34,7 +34,8 @@
  *        `rerolls`: hands rerolled today, as the page counted them; `kept`:
  *        the plans kept from earlier summaries, as the last 'summary:kept'
  *        gave them; `longer`: whether to try other ways after the quick
- *        search, for about 2 s; `alone`: values everyone in this one worker
+ *        search, for about 2 s; `held`: companies whose free slot waits for a
+ *        hire, by id: the plan moves nobody into it; `alone`: values everyone in this one worker
  *        (more of them take about half as much memory again).
  *    { kind: 'summary:hurry' }  someone waits for the summary: it goes on with the best
  *                               plan found so far, and tries no other ways
@@ -264,7 +265,7 @@
   // `over` settles when a newer summary takes its place. `judging` counts the
   // hands being judged, and `tells` hear how far that is.
   let held = null;
-  function summarise({ id, team: rawTeam, market: rawMarket, rerolls = 0, kept: plans = null, longer = false, alone = false }) {
+  function summarise({ id, team: rawTeam, market: rawMarket, rerolls = 0, kept: plans = null, longer = false, held: seats = [], alone = false }) {
     current?.stop();
     held?.abandon();
     let live = true, plan = { running: true }, due = false, settled, hurried = !longer;
@@ -343,7 +344,7 @@
     later(async () => {
       if (!live) return;
       try {
-        const prepared = EmployeeAssignments.snapshotOf(team, market, settings);
+        const prepared = EmployeeAssignments.snapshotOf(team, market, settings, Date.now(), null, { held: seats });
         const quick = prepared.errors.length ? null : EmployeePlanner.recommend(prepared.snapshot, {
           onProgress: partial => self.postMessage({ type: 'summary:progress', id, round: partial.search?.rounds ?? null }) });
         // The page keeps the plans, as the texts storage would hold.

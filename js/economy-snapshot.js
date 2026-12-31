@@ -52,7 +52,7 @@ const EconomySnapshot = (() => {
    *  `homeIncomeTax` is the owner's own country's employee tax. `missing`
    *  has the companies whose own record didn't load (EmployeeTeam.companies').
    */
-  function teamOf({ user, companies, homeIncomeTax, toolLog, missing = [] }) {
+  function teamOf({ user, companies, homeIncomeTax, toolLog, missing = [], held = null }) {
     const energy = user.skills?.energy, slots = user.skills?.companies;
     return {
       userId: user._id,
@@ -70,6 +70,8 @@ const EconomySnapshot = (() => {
       // The bar as read now; Employee Training adds what regenerates after.
       energyBar: { value: energy?.currentBarValue ?? null, max: energy?.total ?? null, regen: energy?.hourlyBarRegen ?? 0, at: Date.now() },
       ...(toolLog !== undefined ? { toolLog } : {}),
+      // Where a free slot is kept for a hire on the way: the planner moves nobody into it.
+      ...(held?.length ? { held } : {}),
       companies: companies.map(({ company, employees, region, incomeTax, manager, ...rest }) => ({
         ...rest, company,
         employees: (Array.isArray(employees) ? employees : []).filter(e => !e.leftAt).map(e => ({ ...e, traits: EC.currentTraits(e.traits) })),
@@ -422,7 +424,7 @@ const EconomySnapshot = (() => {
     const team = teamOf({ user, homeIncomeTax: incomeTax[user.country], missing,
       companies: rows.filter(r => !r.failed).map(r => ({ company: r.company, employees: r.employees, region: r.region,
         incomeTax: incomeTax[r.region?.country], manager: r.manager })),
-      toolLog: raw.tools ? { owned: EA.toolLogOf(user._id, raw.tools.rows, raw.tools.mine), complete: raw.tools.complete, at: raw.tools.at } : null });
+      toolLog: raw.tools ? { owned: EA.toolLogOf(user._id, raw.tools.rows, raw.tools.mine), complete: raw.tools.complete, at: raw.tools.at } : null, held: raw.tools?.held });
     // The game's own prices keep a plan from switching products on a day's spike, as in Employee Training.
     const market = marketOf({ config: g, ppValue: raw.ppValue?.data, price: c => prices[c]?.value ?? null,
       gameValues: raw.gameValues?.data ?? null, wageStats: raw.managerWageStats?.data ?? null });

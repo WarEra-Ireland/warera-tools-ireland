@@ -11,7 +11,9 @@
  *  that is. A hand is judged once the team is planned, before the rest
  *  of the summary is worked out. A hand for a company read as full means
  *  the employees were read before its slot came free, so they are read
- *  again, once a hand.
+ *  again, once a hand. So they are when the plan moves someone into the
+ *  hand's slot: the hand is paid for, so the slot is kept for it and the
+ *  plan made again (Guide.hold).
  *
  *  Every reroll costs the same 10 energy, but the day's spare energy goes
  *  first, then what trainings would have had, so the hands rerolled today
@@ -90,7 +92,7 @@ const HireMarks = (() => {
         if (h?.benchKept) Bridge.set(benchKey, h.benchKept);
         if (asked !== key) return;
         const dealt = JSON.stringify([q.company, q.slots]);
-        if (h?.full && reread !== dealt) {
+        if (reread !== dealt && (h?.full || h?.take === 'noslot' && h.taker && Guide.hold(q.company))) {
           reread = dealt;
           behind = h;
           at = null;
@@ -99,6 +101,7 @@ const HireMarks = (() => {
           return;
         }
         hand = h;
+        if (HireRules.pick(h).act === 'empty' && !h.taker) Guide.release(q.company);
         tookNow();
         marks.changed();
       }, e => { if (asked === key) { hand = { error: e.message || String(e) }; marks.changed(); } });

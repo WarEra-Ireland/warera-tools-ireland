@@ -89,7 +89,7 @@ const EconomyPlans = (() => {
 
   const runningFor = ({ team, market, now, settings }, count) => {
     const most = Math.max(0, count - team.missing.length);
-    return [{ ...team, companyLimit: most }, market, { ...EA.sanitize(settings ?? null).settings, runCompanies: most }, now];
+    return [{ ...team, companyLimit: most }, market, { ...EA.sanitize(settings ?? null).settings, runCompanies: most }, now, null, { held: team.held }];
   };
   const priced = ({ snapshot }, { market }) => ({ ...snapshot, ppValue: market.ppValue });
   const snapshotFor = (planning, count) => priced(EA.snapshotOf(...runningFor(planning, count)), planning);

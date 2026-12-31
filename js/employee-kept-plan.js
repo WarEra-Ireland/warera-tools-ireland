@@ -73,7 +73,7 @@ const EmployeeKeptPlan = (() => {
   function signOf(snapshot, items) {
     const list = (xs, of) => xs.map(x => JSON.stringify(of(x))).sort(), tool = t => t && t.hours > 0 ? items.get(t.id) : null;
     return {
-      team: hash(JSON.stringify([COUNTS, list(snapshot.employees, e => [e.id, !!e.locked]), list(snapshot.companies, c => [c.id, c.capacity, !!c.excluded]),
+      team: hash(JSON.stringify([COUNTS, list(snapshot.employees, e => [e.id, !!e.locked]), list(snapshot.companies, c => [c.id, c.capacity, !!c.excluded, ...(c.held ? [c.held] : [])]),
         list(snapshot.tools.filter(t => t.hours > 0), t => items.get(t.id)), snapshot.running?.limit ?? null, !!snapshot.minMax])),
       today: hash(JSON.stringify([list(snapshot.employees, e => [e.id, e.company, tool(e.equipped)]), list(snapshot.companies, c => [c.id, c.product, !!c.disabled])])),
     };
@@ -112,7 +112,7 @@ const EmployeeKeptPlan = (() => {
     }));
     const today = new Map();
     for (const e of employees) today.set(e.company, (today.get(e.company) || 0) + 1);
-    const room = id => on.has(id) ? Math.max(companies.get(id).capacity, 0) : today.get(id) || 0;
+    const room = id => on.has(id) ? Math.max(companies.get(id).capacity - (companies.get(id).held || 0), 0) : today.get(id) || 0;
     const count = new Map();
     for (const id of at.values()) count.set(id, (count.get(id) || 0) + 1);
     for (;;) {

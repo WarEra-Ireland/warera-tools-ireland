@@ -10,9 +10,10 @@
  *  extension, not in the game's storage, and the model worker says which
  *  items are tools.
  *
- *    read(userId)    { rows, complete, at, mine }, for the player playing, or null
+ *    read(userId)    { rows, complete, at, mine, held }, for the player playing, or null
  *                    when nothing could be read. `mine`: the game's list,
- *                    { at, tools }, or null when it was never seen
+ *                    { at, tools }, or null when it was never seen.
+ *                    `held`: the companies where a slot is kept for a hire (Guide)
  *    usable(data)    the ids in the game's list, as it loads it, of tools
  *                    with some use left: a worn-out one stays listed, with
  *                    none, until it is dismantled
@@ -65,7 +66,7 @@ const ToolHistory = (() => {
     return reads.get(userId).then(log => {
       const mine = listed(), lost = new Set(Bridge.get(goneOf(), []));
       if (!log && !mine) return null;
-      return { complete: false, at: Date.now(), ...log, rows: (log?.rows || []).filter(x => !lost.has(x?.item?._id)), mine };
+      return { complete: false, at: Date.now(), ...log, rows: (log?.rows || []).filter(x => !lost.has(x?.item?._id)), mine, held: Bridge.get(`slots-kept:${userId}`, null)?.companies ?? [] };
     });
   }
 

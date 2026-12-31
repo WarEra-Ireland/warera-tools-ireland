@@ -643,7 +643,7 @@ const EmployeePlanner = (() => {
   function waitingPlace(snapshot, plan, company) {
     const { enabled = [], disabled = [] } = plan.running || {}, taken = new Map();
     for (const a of plan.arrangement) taken.set(a.company, (taken.get(a.company) || 0) + 1);
-    const free = snapshot.companies.filter(c => !c.excluded && (taken.get(c.id) || 0) < c.capacity);
+    const free = snapshot.companies.filter(c => !c.excluded && (taken.get(c.id) || 0) < c.capacity - (c.held || 0));
     const off = c => disabled.includes(c.id) || c.disabled && !enabled.includes(c.id);
     return (free.find(c => c.id === company) || free.find(off) || free[0])?.id ?? null;
   }

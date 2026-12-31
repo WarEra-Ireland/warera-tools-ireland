@@ -390,7 +390,8 @@ const EmployeeAssignments = (() => {
    * those companies are rebuilt as a plan's are. `days`: the horizon,
    * instead of the one `settings` gives. `scouts` and `trainings` false:
    * without what a Recruiter's scout and each training are worth, most of
-   * the work, for who reads neither. */
+   * the work, for who reads neither. `held`: the companies, by id, where a
+   * free seat is kept for a hire on the way: a plan moves nobody into it. */
   function snapshotOf(...args) {
     const steps = snapshotSteps(...args);
     for (;;) { const { done, value } = steps.next(); if (done) return value; }
@@ -398,7 +399,7 @@ const EmployeeAssignments = (() => {
   /* The same a step at a time, for a page that has to answer in between
    * (inSteps): most of the time goes on what trainings and scouts are worth,
    * which the next snapshot of the same team reads from what is kept here. */
-  function* snapshotSteps(team, market, settings, now = Date.now(), plan = null, { newcomers = [], days: horizon = null, scouts = true, trainings = true } = {}) {
+  function* snapshotSteps(team, market, settings, now = Date.now(), plan = null, { newcomers = [], days: horizon = null, scouts = true, trainings = true, held = [] } = {}) {
     if (!team || !market?.ppValue) return { errors: ['Load your employees and product prices first.'] };
     if (plan) {
       team = teamAfter(team, plan.companies);
@@ -453,6 +454,7 @@ const EmployeeAssignments = (() => {
         engineDailyProd: Economy.engineDailyProd(market.engineLevels, c.activeUpgradeLevels?.automatedEngine),
         bonus, tax: entry.incomeTax, taxLoss, country: region?.country, coreCountry: region?.initialCountry,
         storage: c.activeUpgradeLevels?.storage ?? 0, full: !!c.isFull, capacity: c.activeUpgradeLevels?.breakRoom ?? 1,
+        ...(held.includes(c._id) && active.length < (c.activeUpgradeLevels?.breakRoom ?? 1) ? { held: 1 } : {}),
         // The manager's bonus, which a company without employees gets.
         managerPct: entry.managerPct ?? 0,
         ...(picks ? { onBonus: disabled ? shared(turnedOn(entry).employees.filter(e => !e.leftAt)) : null, managerPay: managerPay(entry), ...(vacant ? { vacant } : {}) } : {}) };
@@ -1590,7 +1592,7 @@ const EmployeeAssignments = (() => {
     function run({ auto = false } = {}) {
       const team = getTeam();
       if (!team || !getMarket()?.ppValue) return;
-      const prepared = snapshotOf(team, getMarket(), settings);
+      const prepared = snapshotOf(team, getMarket(), settings, Date.now(), null, { held: team.held });
       if (prepared.errors.length) { status(''); renderResult({ valid: false, errors: prepared.errors }); return; }
       runId++; stop(); best = shown = null;
       const id = runId, snapshot = prepared.snapshot;

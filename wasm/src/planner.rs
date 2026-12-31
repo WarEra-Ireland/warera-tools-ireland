@@ -115,6 +115,7 @@ pub struct PlanCompany {
     pub record: CompanyRecord,
     pub item_type: u32,
     pub excluded: bool,
+    /// How many a plan may put there: its seats, less those kept for a hire.
     pub capacity: f64,
     pub switched_age: f64,
     /// `switch.from` / `switch.fromType` (0 without a switch).
@@ -176,7 +177,7 @@ impl Plan {
                 record: c.record.clone(),
                 item_type: c.item_type,
                 excluded: c.excluded,
-                capacity: c.record.capacity,
+                capacity: c.record.capacity - c.held,
                 switched_age: c.switched_age_hours,
                 from: c.switch_from,
                 from_type: c.switch_from_type,

@@ -81,6 +81,8 @@ pub struct Company {
     pub item_type: u32,
     /// Not planned (`c.excluded` holds the reason): its roster and tools stay.
     pub excluded: bool,
+    /// Free seats kept for a hire: no plan moves anyone into them.
+    pub held: f64,
     /// Hours since it was re-tooled: infinite if it never was (or it isn't
     /// known).
     pub switched_age_hours: f64,
@@ -301,6 +303,9 @@ struct CompanyInput {
     #[serde(default)]
     full: Truthy,
     capacity: Option<f64>,
+    /// Free seats kept for a hire on the way: a plan moves nobody into them,
+    /// and they count as seats all the same.
+    held: Option<f64>,
     /// Why the company isn't planned, if it isn't.
     #[serde(default)]
     excluded: Truthy,
@@ -640,6 +645,7 @@ impl From<CompanyInput> for Company {
         Company {
             item_type,
             excluded: c.excluded.0,
+            held: zero(c.held),
             switched_age_hours: hours_since(c.switched_age_hours),
             switch_from: c.switch.as_ref().map_or(0, |s| intern_optional(s.from.as_deref())),
             switch_from_type: c

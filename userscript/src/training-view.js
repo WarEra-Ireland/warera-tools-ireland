@@ -15,6 +15,10 @@
 const TrainingView = (() => {
   // A summary older than this is read again when the view is next shown.
   const STALE_MS = 10 * 60 * 1000;
+  // The tools' server can be behind the game: a read that lacks what the game has accepted is made again after these waits,
+  // in turn, then taken as it is, and the employees read once more after a while (Guide.again). A hand in an open window
+  // waits for none of it: it is judged without whoever was fired.
+  const LATE_MS = [3000, 6000], LATER_MS = 45000;
   // What is done, in order, to have a summary: reading, then the worker's passes (the summary's `pending`).
   const STAGES = [['player', 'Finding you'], ['companies', 'Reading your companies'], ['employees', 'Reading your employees'],
                   ['plan', 'Planning assignments'], ['values', 'Valuing trainings'], ['keep', 'Checking who to keep']];
@@ -24,6 +28,8 @@ const TrainingView = (() => {
   let whole = null, coming = null;
   // The team the worker was last given: { at (when it was read), username }.
   let given = null;
+  // When the last reading began, unless it failed.
+  let since = -Infinity;
   // Whose summary is on screen, being read or failed to read.
   let asked = null;
   // While reading or working out: { stage, note }.
@@ -49,9 +55,11 @@ const TrainingView = (() => {
     return { user, homeIncomeTax: incomeTax[user.country], companies: EmployeeTeam.entries(companies, staff, incomeTax), missing, tools: await tools };
   }
 
-  async function load({ hurry = false } = {}) {
+  // `hand`: for a hand somebody is looking at.
+  async function load({ hurry = false, hand = false } = {}) {
     hurried = hurry;
-    const token = ++loadToken, began = performance.now(), from = Date.now(), mine = () => token === loadToken;
+    const token = ++loadToken, began = performance.now(), mine = () => token === loadToken;
+    let from = since = Date.now();
     const at = (stage, note = '') => { if (mine()) { busy = { stage, note }; render(); tell(); } };
     const { _id, username } = Player.me();
     asked = username;
@@ -63,8 +71,20 @@ const TrainingView = (() => {
       const step = (n, state, info) => { if (state === 'active') at(STAGES[n - 1][0], info?.count || ''); };
       // The worker holds the tables the rest is fetched with.
       const tables = await ModelWorker.tables();
-      const [team, market] = await Promise.all([read(_id, step), EmployeeTeam.market({ sample: tables.priceSample })]);
+      let [team, market] = await Promise.all([read(_id, step), EmployeeTeam.market({ sample: tables.priceSample })]);
       if (!mine()) return;
+      for (const ms of hand ? [] : LATE_MS) {
+        if (!Guide.unseen(team.companies, from)) break;
+        at('employees', 'waiting for your last change');
+        await new Promise(done => setTimeout(done, ms));
+        if (!mine()) return;
+        from = since = Date.now();
+        team = await read(_id, step);
+        if (!mine()) return;
+      }
+      if (Guide.unseen(team.companies, from)) Guide.again(LATER_MS);
+      // Slots somebody is about to be hired into: the plan leaves them free.
+      const held = Guide.held();
       const readAt = Date.now(), readMs = performance.now() - began;
       let planned = null;
       // The better plans the planner found on earlier reads, kept with the extension, whose script on the site passes them on there.
@@ -73,13 +93,13 @@ const TrainingView = (() => {
       given = { at: readAt, username };
       at('plan');
       // The hands rerolled today took the day's spare energy first: what the next reroll's 10 would earn goes by them.
-      const last = await ModelWorker.summary({ team, market, rerolls: HireMarks.rerollsToday(), kept: Bridge.get(plans, null), longer: !hurried }, {
+      const last = await ModelWorker.summary({ team, market, rerolls: HireMarks.rerollsToday(), kept: Bridge.get(plans, null), longer: !hurried, held }, {
         onKept: kept => Bridge.set(plans, kept),
         onProgress: p => at('plan', p.longer ? 'trying other ways' : p.round ? `round ${p.round}` : ''),
         onUpdate: (s, steps) => {
           if (!mine()) return;
           // While the first summary grows the list grows with it; a newer one replaces it once it is whole, or as soon as the guide can go on with it.
-          if (!s.pending || !whole || Guide.waits(from)) Guide.take(steps, from);
+          if (!s.pending || !whole || Guide.waits(from)) Guide.take(steps, from, held);
           if (s.pending !== 'plan') planned ??= performance.now() - began;
           coming = { summary: s, at: readAt, username };
           at(s.pending || 'keep');
@@ -91,6 +111,7 @@ const TrainingView = (() => {
     } catch (e) {
       if (!mine()) return;
       error = e.message || String(e);
+      since = -Infinity;
       if (given && given.at !== whole?.at) given = null;
     }
     coming = null;
@@ -144,12 +165,14 @@ const TrainingView = (() => {
     teamAt: () => given && given.username === Player.me()?.username ? given.at : null,
     /** Why the last read or summary failed, or null. */
     failed: () => error || null,
+    /** When the last reading of the employees began, under way or done; -Infinity when it failed or there was none. */
+    since: () => since,
     /** Draws the view again: something beside the summary is another. */
     redraw: () => render(),
     /** Whether the employees are being read. */
     reading: () => ['player', 'companies', 'employees'].includes(busy?.stage),
     /** Reads them again however fresh they are, unless they are being read: for a hand that shows they are behind the game. */
-    again() { if (Player.gate().ok && !api.reading()) load({ hurry: true }); },
+    again() { if (Player.gate().ok && !api.reading()) load({ hurry: true, hand: true }); },
     /** For a hand in one of the game's windows: { error } when there is no team to judge it on and none is being read, or null. */
     unread: () => error && !busy && !api.teamAt() ? { error: `your employees couldn't be read: ${error}` } : null,
     /** And what it waits for (HandBar.progress's `at`): what the worker said, `at`, else what reading is at, else `then`, its own stage. */
@@ -158,7 +181,7 @@ const TrainingView = (() => {
     ensure() {
       if (busy) { hurried = true; ModelWorker.hurry(); return; }
       if (!Player.gate().ok) return;
-      if (!whole || whole.username !== Player.me().username || Date.now() - whole.at > STALE_MS) load({ hurry: true });
+      if (!whole || whole.username !== Player.me().username || Date.now() - whole.at > STALE_MS) load({ hurry: true, hand: true });
     },
     /** How long the last summary took to read, to plan and to finish, in words; for the diagnostics. */
     timing: () => !timing ? 'not worked out on this page yet'

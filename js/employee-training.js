@@ -176,12 +176,22 @@ const EmployeeTrainingTool = (() => {
     onChange: () => renderAfter(['team']),
     ui: { esc: escapeHtml, employeeLink: e => employeeLink(e), companyLink: c => companyLink(c), productIcon },
   });
-  // Answered in the game meanwhile, or come since: asked for again on the way back to the page.
-  async function rereadEvents() {
+  // Answered in the game meanwhile, or come since, and candidates paid for or hired: asked for again on the way back to
+  // the page. With other slots to keep there is another plan.
+  async function askAgain() {
     const id = team?.userId;
     if (!id || busy || !pageShown()) return;
-    const { events: waiting } = await askExtension(id);
-    if (team?.userId === id && events.take(id, waiting)) renderAfter(['team']);
+    const { events: waiting, plans, held } = await askExtension(id);
+    if (busy || team?.userId !== id) return;
+    const other = events.take(id, waiting), moved = !!held && [...held].sort().join() !== [...(team.held || [])].sort().join();
+    if (moved) {
+      heldSlots.set(id, held);
+      // A new team: a roster being read again meanwhile goes on top of it.
+      team = { ...team, held };
+      takePlans(id, plans);
+      startPlan();
+    }
+    if (other || moved) renderAfter(['team']);
   }
 
   // --- Market: product margins over the PP value ---
@@ -713,30 +723,35 @@ const EmployeeTrainingTool = (() => {
    * extension has it (askExtension), sets the log right. */
   const toolReads = new Map();
   /* The browser extension's in-game tools see what the site can't: the
-   * game's own list of the player's tools, the plan they show and the
-   * events waiting for an answer. Asked for
-   * a player's, the extension answers in the page: { tools, plans, events },
-   * `tools` as EmployeeAssignments.toolLogOf takes it, `plans` as
+   * game's own list of the player's tools, the plan they show, the
+   * events waiting for an answer and where a slot is kept for a hire: a
+   * hand that is paid for can't be hired from once its company is full.
+   * Asked for a player's, the extension answers in the page: { tools,
+   * plans, events, held }, `held` those companies' ids, `tools` as EmployeeAssignments.toolLogOf takes it, `plans` as
    * EmployeeKeptPlan's take does and `events` as EmployeeEvents' does, each
    * null where it has none. Where nobody
    * hears the question there is no extension, and nothing to wait for. */
   const EXTENSION_MS = 1000;
   const askExtension = userId => new Promise(resolve => {
-    const done = ({ tools = null, plans = null, events = null } = {}) => {
+    const done = ({ tools = null, plans = null, events = null, slots = null } = {}) => {
       document.removeEventListener('irish-tools:kept', hear);
       clearTimeout(late);
-      resolve({ tools: Number.isFinite(tools?.at) && Array.isArray(tools.tools) ? tools : null, plans, events });
+      resolve({ tools: Number.isFinite(tools?.at) && Array.isArray(tools.tools) ? tools : null, plans, events, held: Array.isArray(slots?.companies) ? slots.companies : null });
     };
     const hear = e => { const kept = JSON.parse(e.detail); if (kept.userId === userId) done(kept); };
     const late = setTimeout(done, EXTENSION_MS);
     document.addEventListener('irish-tools:kept', hear);
     if (document.dispatchEvent(new CustomEvent('irish-tools:ask', { detail: userId, cancelable: true }))) done();
   });
+  // The plan worked out here an hour ago would be shown instead.
+  const takePlans = (userId, plans) => { if (plans && EmployeeKeptPlan.shelf(() => localStorage, userId).take(plans)) kept.drop(userId, 'plan'); };
+  // Where the last answer kept a slot, by player: the page's own load has it though the log can't be read.
+  const heldSlots = new Map();
   async function loadToolLog(userId, onProgress = null) {
-    const { tools: mine, plans, events: waiting } = await askExtension(userId);
+    const { tools: mine, plans, events: waiting, held } = await askExtension(userId);
     events.take(userId, waiting);
-    // The plan worked out here an hour ago would be shown instead.
-    if (plans && EmployeeKeptPlan.shelf(() => localStorage, userId).take(plans)) kept.drop(userId, 'plan');
+    heldSlots.set(userId, held);
+    takePlans(userId, plans);
     let read = toolReads.get(userId);
     if (!read || read.until <= Date.now() || read.generation !== toolCacheGeneration) {
       const listeners = new Set();
@@ -754,7 +769,7 @@ const EmployeeTrainingTool = (() => {
     }
     if (onProgress) read.listeners.add(onProgress);
     const log = await read.promise;
-    return { ...log, owned: EmployeeAssignments.toolLogOf(userId, log.rows, mine), mine };
+    return { ...log, owned: EmployeeAssignments.toolLogOf(userId, log.rows, mine), mine, held };
   }
 
   // `onAllowed`: called once the player has passed the alliance check, before anything else is asked for.
@@ -804,7 +819,7 @@ const EmployeeTrainingTool = (() => {
     const tools = await toolLog;
     steps.setStep(3, 'done', { sub: '', count: `${staff.rosters.reduce((n, roster) => n + (roster?.length || 0), 0)} employees` });
     steps.setStep(4, 'done', { sub: profitSub, count: '' });
-    const team = EconomySnapshot.teamOf({ user, missing, homeIncomeTax: incomeTax[user.country], toolLog: tools,
+    const team = EconomySnapshot.teamOf({ user, missing, homeIncomeTax: incomeTax[user.country], toolLog: tools, held: heldSlots.get(user._id),
       companies: EmployeeTeam.entries(companies, staff, incomeTax).map((entry, i) => ({ ...entry,
         managerUser: managerUser[entry.manager?.user] || null,
         managerOffer: offers[i]?.status === 'fulfilled' ? offers[i].value || null : undefined,
@@ -1823,11 +1838,13 @@ const EmployeeTrainingTool = (() => {
     const left = new Set((display ? result.excluded : []).map(x => x.company));
     const away = display ? EmployeePlanner.awayNote(team.companies.filter(x => !left.has(x.company._id))
       .flatMap(x => x.employees).filter(awayNow).map(e => e.name)) : '';
+    const kept = team.companies.filter(x => team.held?.includes(x.company._id) && !x.company.disabledAt && !x.rosterMissing && x.employees.length < headcountCap(x.company));
     // Values from an earlier load say so.
     const since = display && result.since ? Figures.time(result.since) : null;
     const notice = `${pending ? actionsStatus(pending) : ''}
       ${since ? `<p class="tr-calc-sub">Nothing changed in your companies since ${since}, so this is what was worked out then. <button type="button" class="tr-link" data-reload>Work it out again</button></p>` : ''}
       ${runs && runs.limit < runs.most ? `<p class="tr-calc-sub">Planning for ${plural(runs.limit, 'company', 'companies')}; you can run ${runs.most}. ${openTool('assignments', 'Change')}</p>` : ''}
+      ${kept.length ? `<p class="tr-calc-sub">Hire in ${kept.map(x => companyLink(x.company)).join(' and ')} first: you started a hire there in the game, so the plan keeps ${kept.length > 1 ? 'those slots' : 'that slot'} free. Once a company is full, you can't hire from the candidates you paid for.</p>` : ''}
       ${away ? `<p class="tr-calc-sub">${escapeHtml(away)}</p>` : ''}
       ${first.length && steps.length ? '<p class="tr-calc-sub">Train first: a new card can change the best moves. Then <button type="button" class="tr-link" data-reload>reload your employees</button> for a new plan.</p>' : ''}
       ${warnings.length ? `<p class="tr-warn">${escapeHtml(warnings.join(' · '))} · ${settings}</p>` : ''}`;
@@ -2303,7 +2320,7 @@ const EmployeeTrainingTool = (() => {
       updateEnergyTile();
       liveSync.tick();
     }, 1000);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) { liveSync.sync(); rereadEvents(); } });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { liveSync.sync(); askAgain(); } });
     window.addEventListener('focus', () => liveSync.sync());
     mounted = true;
   }

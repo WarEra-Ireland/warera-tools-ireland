@@ -27,7 +27,8 @@
  *                                       ({ team, market }); onUpdate(summary) each
  *                                       time more of it is known, onProgress({
  *                                       round, longer }) as the planner searches. `raw.longer`: it then tries
- *                                       other ways for about 2 s. onKept(kept):
+ *                                       other ways for about 2 s. `raw.held`: companies
+ *                                       whose free slot is kept for a hire. onKept(kept):
  *                                       the plans to give the next one as `raw.kept`
  *    hurry()                            the summary being worked out goes on with
  *                                       the best plan found so far
@@ -226,7 +227,7 @@ const ModelWorker = (() => {
     await start();
     if (wanted !== id) throw Error(REPLACED);
     refuseAll(Error(REPLACED), job => job.summary);
-    return ask(`summary:${id}`, { kind: 'summary', id, team: raw.team, market: raw.market, rerolls: raw.rerolls ?? 0, kept: raw.kept ?? null, longer: !!raw.longer },
+    return ask(`summary:${id}`, { kind: 'summary', id, team: raw.team, market: raw.market, rerolls: raw.rerolls ?? 0, kept: raw.kept ?? null, longer: !!raw.longer, held: raw.held ?? [] },
       { summary: true, keeps: 'summary', onUpdate, onProgress, onKept });
   }
   function hurry() { worker?.postMessage({ kind: 'summary:hurry' }); }

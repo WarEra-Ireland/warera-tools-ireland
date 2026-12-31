@@ -8,12 +8,19 @@
  *  the game's own answers say the team is as the step wants it. Those come
  *  as facts, each what is now true ({ at, emp, company } someone works
  *  there; { at, company, item } it makes that; …), so that they can be laid
- *  over a newer read of the team that doesn't show them yet.
+ *  over a newer read of the team that doesn't show them yet. The team's
+ *  `paid` is the companies where a paid hand of candidates waits, which
+ *  whoever follows the game's own list of them keeps.
  *
  *    follow(list, facts)             the team of a list with the facts laid over it
  *    factsOf(name, input, data, team, at)   what an answer of the game's says
  *    apply(team, fact)               lays one fact over it
  *    done(step, team)                whether a step is done
+ *    unforeseen(fact, list, team)    whether a fact, not laid over the team yet, changes it in a way the list didn't count on, so that
+ *                                    the plan has to be made again
+ *    readOf(entries, at)             such a read, of the companies as fetched
+ *    short(step, team)               whether a step takes energy the player doesn't have now
+ *    unseen(list, facts)             whether a read of the team (`people`, `companies`, `at`) lacks what the game had accepted by then
  *    lacks(steps, team, missing)     whether a step gives a tool the player doesn't have (`missing(id)`)
  *    title(step, team)               { verb, tone, who, sub, people }: a step in words
  *    aim(step, team, seen, { path, from, pick, held }) what to press for it now, on the page as `seen`,
@@ -46,7 +53,7 @@ const GuideRules = (() => {
   // Everything the player can do that a step waits for, and what the game loads that shows the team.
   const ACTS = ['employee.move', 'employee.applyWorkforce', 'employee.fire', 'employee.recruit', 'employee.rerollAll', 'employee.hire', 'employee.drawTraining', 'employee.pickTraining',
     'company.toggleActivation', 'company.changeProducedItem', 'company.work', 'tool.equip', 'tool.unequip'];
-  const READS = ['employee.getCompanyRoster', 'employee.getCompanyRosters', 'employee.getMyEmployees', 'company.getById'];
+  const READS = ['employee.getPaidRecruits', 'employee.getCompanyRoster', 'employee.getCompanyRosters', 'employee.getMyEmployees', 'company.getById'];
   const id = x => x == null ? null : String(x._id ?? x);
   const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -54,7 +61,7 @@ const GuideRules = (() => {
 
   /** The team of a list, with the facts it may not show yet laid over it. */
   function follow(list, facts = []) {
-    const team = { list, people: structuredClone(list.people), companies: structuredClone(list.companies), spent: 0, trained: new Set(), hired: new Map(), worked: new Map() };
+    const team = { list, people: structuredClone(list.people), companies: structuredClone(list.companies), spent: 0, trained: new Set(), hired: new Map(), worked: new Map(), paid: new Set() };
     for (const f of facts) {
       if (f.at < list.at - BEHIND) continue;
       // A hand or a pick from before the last card the list shows, a hire or a turn of work the list has already counted is not laid over it again.
@@ -67,7 +74,13 @@ const GuideRules = (() => {
   }
 
   function apply(team, f) {
-    const p = team.people[f.emp], c = team.companies[f.company];
+    const c = team.companies[f.company];
+    if (f.joined && !team.people[f.emp]) {
+      team.people[f.emp] = { ...f.joined, company: f.company };
+      // A hire has been counted in its company already.
+      if (c && !f.counted) c.staff++;
+    }
+    const p = team.people[f.emp];
     if (f.spent) team.spent += f.spent;
     if (f.worked) team.worked.set(f.company, (team.worked.get(f.company) || 0) + 1);
     if (f.hired != null && c) { c.staff = f.hired; team.hired.set(f.company, (team.hired.get(f.company) || 0) + 1); }
@@ -89,6 +102,53 @@ const GuideRules = (() => {
     if (f.picked) team.trained.add(f.emp);
   }
 
+  // The plan's steps of a list.
+  const planned = list => list.steps.filter(s => s.group === 'plan');
+
+  /**
+   * Whether `fact`, not laid over `team` yet, changes the team in a way the
+   * list didn't count on: a card, a hire and a firing always do, but for the
+   * firing of a Replace, whose hire is still to come; a move, a tool, a
+   * product or a company on or off only when no step of the plan asks for it.
+   */
+  function unforeseen(f, list, team) {
+    const p = team.people[f.emp], c = team.companies[f.company];
+    if (f.picked || f.hired != null) return true;
+    if (f.joined) return !p && !f.counted;
+    if (f.gone) return !!p && !p.gone && !list.steps.some(s => s.kind === 'replace' && s.emp === f.emp);
+    if ('works' in f) return !!p && !!c && p.company !== f.company && !planned(list).some(s => s.kind === 'moves' && s.moves.some(m => m.emp === f.emp));
+    if ('tool' in f) return !!p && p.tool !== f.tool && !planned(list).some(s => (s.kind === 'give' || s.kind === 'take') && (s.emp === f.emp || s.tool != null && s.tool === (f.tool ?? p.tool)));
+    if ('item' in f) return !!c && c.item !== f.item && !planned(list).some(s => s.kind === 'switch' && s.company === f.company && s.product === f.item);
+    if ('off' in f) return !!c && c.off !== f.off && !planned(list).some(s => s.kind === (f.off ? 'disable' : 'enable') && s.company === f.company);
+    return false;
+  }
+
+  /** The team as EmployeeTeam.entries has it, as far as unseen() goes by it; `at`: when its reading began. */
+  function readOf(entries, at) {
+    const people = {}, companies = {};
+    for (const { company, employees } of entries) {
+      if (!Array.isArray(employees)) continue;
+      const staff = employees.filter(e => !e.leftAt);
+      companies[company._id] = { item: company.itemCode, off: !!company.disabledAt, staff: staff.length };
+      for (const e of staff) people[e._id] = { company: company._id, tool: id(e.toolItem), hand: false, pick: (e.trainingHistory || []).reduce((a, h) => h.pickedAt > a ? h.pickedAt : a, '') };
+    }
+    return { at, people, companies };
+  }
+
+  /**
+   * Whether a read of the team lacks something the game had accepted when the
+   * read began, `list.at`: the tools' server can be behind it.
+   */
+  function unseen(list, facts = []) {
+    const before = facts.filter(f => f.at <= list.at && f.at >= list.at - BEHIND), team = follow({ ...list, energy: null }, before);
+    if (team.trained.size) return true;
+    if (before.some((f, i) => f.hired != null && list.companies[f.company]?.staff < f.hired
+      // Whoever left it since makes the count say nothing.
+      && !before.slice(i + 1).some(x => x.gone || 'works' in x || x.joined))) return true;
+    return Object.entries(team.people).some(([key, p]) => { const was = list.people[key]; return p.gone ? !!was : !was || was.company !== p.company || was.tool !== p.tool; })
+      || Object.entries(team.companies).some(([key, c]) => { const was = list.companies[key]; return was.item !== c.item || was.off !== c.off; });
+  }
+
   /** What an accepted request (`name`, with the `input` it was sent and the `data` it answered) makes true of the team. */
   function factsOf(name, input, data, team, at = Date.now()) {
     const facts = [], add = f => facts.push({ at, ...f }), emp = id(input?.employeeId), company = id(input?.companyId), person = team.people[emp];
@@ -96,7 +156,15 @@ const GuideRules = (() => {
     // An employee's record: where they work, the tool they hold, and whether a hand waits.
     const record = e => {
       const who = id(e), p = team.people[who];
-      if (!p || e.leftAt) return;
+      if (!who || e.leftAt) return;
+      // Hired since the team was read.
+      if (!p) {
+        const at = id(e.company);
+        if (!e.name || !team.companies[at] || !(Date.parse(e.createdAt) > team.list.at - BEHIND)) return;
+        const seen = Object.values(team.people).filter(x => x.hire && x.company === at).length;
+        add({ emp: who, company: at, joined: { name: e.name, tool: id(e.toolItem), hand: !!e.pendingTraining?.offers?.length, pick: '', hire: true }, counted: (team.hired.get(at) || 0) > seen });
+        return;
+      }
       if (e.company && id(e.company) !== p.company) works(who, id(e.company));
       if ('toolItem' in e && id(e.toolItem) !== p.tool) add({ emp: who, tool: id(e.toolItem) });
       const hand = !!e.pendingTraining?.offers?.length;
@@ -114,7 +182,7 @@ const GuideRules = (() => {
       case 'employee.recruit': case 'employee.rerollAll': add({ spent: COST }); break;
       case 'employee.hire': if (team.companies[company]) add({ company, hired: team.companies[company].staff + 1 }); break;
       case 'employee.drawTraining': add({ spent: COST }); if (person) add({ emp, hand: true, pick: person.pick }); break;
-      case 'employee.pickTraining': if (person) add({ emp, picked: true, hand: false, pick: person.pick }); break;
+      case 'employee.pickTraining': if (person) add({ emp, picked: true, hand: false, pick: person.pick }); else if (emp) add({ emp, picked: true, hand: false, pick: '' }); break;
       case 'company.toggleActivation': if (team.companies[company]) add({ company, off: !team.companies[company].off }); break;
       case 'company.changeProducedItem': if (team.companies[company] && input.newItemCode) add({ company, item: String(input.newItemCode) }); break;
       case 'company.work': if (team.companies[company]) add({ company, worked: true, spent: COST }); break;
@@ -139,6 +207,13 @@ const GuideRules = (() => {
     return Math.max(0, Math.min(bar.max ?? Infinity, bar.value + bar.regen * (now - bar.at) / 36e5) - team.spent);
   }
 
+  /** Whether a step takes energy the player doesn't have now. False with no reading. */
+  function short(step, team, now = Date.now()) {
+    const energy = energyNow(team, now), p = team.people[step.emp];
+    if (energy == null || energy + 1e-9 >= COST) return false;
+    return step.kind === 'train' ? !p?.hand : step.kind === 'recruit' ? !team.paid.has(step.company) : step.kind === 'replace' && !(p?.gone && team.paid.has(step.company));
+  }
+
   // --- The steps ---
 
   // The moves of a step still to make.
@@ -156,7 +231,7 @@ const GuideRules = (() => {
       case 'enable': return !c || !c.off;
       case 'give': return p.tool === step.tool;
       case 'take': return p.tool !== step.tool;
-      case 'recruit': return !c || team.hired.has(step.company);
+      case 'recruit': return !c || team.hired.has(step.company) && !team.paid.has(step.company);
       case 'replace': return (!p || p.gone) && team.hired.has(step.company);
       case 'work': return (team.worked.get(step.company) || 0) >= step.times;
       default: return false;
@@ -257,9 +332,9 @@ const GuideRules = (() => {
     const recruit = company => {
       if (top?.kind === 'recruit') return top.company === company ? hire() : shut();
       if (top) return shut();
-      const c = team.companies[company], at = seen.recruits.find(r => r.company === company), name = placeOf(team, company);
-      return (at?.dealt ? null : unpaid()) || (c && c.staff >= c.cap ? stage('full', `${name} is full. Skip this step.`, null, { stuck: true })
-        : onPage(at, company, at?.dealt ? `Press Pick a candidate in ${name}.` : `Press Recruit in ${name}: ${COST} energy.`, 'recruit'));
+      const c = team.companies[company], at = seen.recruits.find(r => r.company === company), name = placeOf(team, company), dealt = at?.dealt || team.paid.has(company);
+      return (dealt ? null : unpaid()) || (c && c.staff >= c.cap ? stage('full', `${name} is full. Skip this step.`, null, { stuck: true })
+        : onPage(at, company, dealt ? `Press Pick a candidate in ${name}.` : `Press Recruit in ${name}: ${COST} energy.`, 'recruit'));
     };
     const card = () => {
       if (seen.hands.some(h => inTop(h) && h.state === 'picked')) return stage('taken', 'Taking the card…', null, { wait: true });
@@ -397,6 +472,6 @@ const GuideRules = (() => {
     return way;
   }
 
-  return { ACTS, READS, follow, apply, factsOf, energyNow, pending, done, lacks, title, aim, wayTo, placeOf };
+  return { ACTS, READS, follow, apply, factsOf, unforeseen, readOf, unseen, energyNow, short, pending, done, lacks, title, aim, wayTo, placeOf };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = GuideRules;
