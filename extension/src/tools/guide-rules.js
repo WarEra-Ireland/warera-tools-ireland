@@ -45,6 +45,7 @@
  *  Runs in the extension and in Node (module.exports).
  */
 const GuideRules = (() => {
+  const Energy = typeof module !== 'undefined' && module.exports ? require('../../../js/energy-bar.js') : EnergyBar;
   const LIST = '/companies';
   // What a training, a recruit, a reroll and a turn of work cost.
   const COST = 10;
@@ -202,9 +203,8 @@ const GuideRules = (() => {
 
   /** The energy on hand now: as read, with what came back since, less what was spent. Null with no reading. */
   function energyNow(team, now = Date.now()) {
-    const bar = team.list.energy;
-    if (!bar) return null;
-    return Math.max(0, Math.min(bar.max ?? Infinity, bar.value + bar.regen * (now - bar.at) / 36e5) - team.spent);
+    const value = Energy.held(team.list.energy, now);
+    return value == null ? null : Math.max(0, value - team.spent);
   }
 
   /** Whether a step takes energy the player doesn't have now. False with no reading. */
@@ -313,9 +313,9 @@ const GuideRules = (() => {
 
     const fire = emp => confirming(`Confirm: fire ${nameOf(team, emp)}.`, ['fire'], nameOf(team, emp))
       || person(emp, () => menu({ emp }, 'fire', 'Press Fire.', '', { asks: true }) || stage('find', 'Looking for the menu…', null, { wait: true }));
-    const energy = energyNow(team, now), regen = team.list.energy?.regen;
+    const energy = energyNow(team, now), wait = energy == null ? null : Energy.until({ ...team.list.energy, value: energy, at: now }, COST, now);
     const unpaid = () => energy != null && energy + 1e-9 < COST
-      ? stage('energy', regen > 0 ? `Waiting for energy: ${COST} in ${duration((COST - energy) / regen * 36e5)}.` : `This needs ${COST} energy.`, null, { wait: true }) : null;
+      ? stage('energy', wait != null ? `Waiting for energy: ${COST} in ${duration(wait)}.` : `This needs ${COST} energy.`, null, { wait: true }) : null;
     // The card to take of the hand in the open window: selected first, then taken with the button that says so.
     const take = (say, text, press) => {
       const card = seen.hands.find(h => inTop(h) && h.slot === pick.slot), go = card?.state === 'selected' ? button(text) : null;

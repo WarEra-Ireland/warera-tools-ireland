@@ -8,7 +8,7 @@
  *  in-game view each draw it their own way, and so list the same things in
  *  the same order.
  *
- *  of(summary) gives, for a player with employees:
+ *  of(summary, { now }) gives, for a player with employees:
  *    href(q)   the full tool's address for this player, `q` a tab or an
  *              employee in it
  *    gain      { priced (false when the prices didn't load), total,
@@ -17,10 +17,12 @@
  *              null), waiting (what is still being worked out, in words,
  *              or null), days (the planner's window when it isn't whole
  *              careers, else null) }
- *    energy    { value, max, share, actions, tenIn, full } or null with no
- *              reading; trained: { done, of, hands, share, handsShare,
+ *    energy    { value, max, share, actions, tenIn, full } at `now`, or null
+ *              with no reading; trained: { done, of, hands, share, handsShare,
  *              untilReset } or null with nobody to train. A share is a
- *              percentage, null when there is nothing to take it of.
+ *              percentage, null when there is nothing to take it of. What
+ *              they count down to are whole hours, so a card left open says
+ *              something else each minute, and another energy each hour.
  *    now, check   { rows, more }: the summary's rows, each with its href
  *    spend     { rows, more, covers }: the actions in order, then the
  *              player's own work when the bar would overflow ({ kind:
@@ -44,13 +46,17 @@
  *  Runs in the browser and in Node (module.exports).
  */
 const EmployeeSummaryCard = (() => {
-  const { day, time } = typeof module !== 'undefined' && module.exports ? require('./figures.js') : Figures;
+  const node = typeof module !== 'undefined' && module.exports;
+  const { day, time } = node ? require('./figures.js') : Figures;
+  const Energy = node ? require('./energy-bar.js') : EnergyBar;
+  // Trainings renew with each UTC day.
+  const DAY = 864e5;
   // Rows a group lists before "more".
   const ROWS = 3;
   const WAITING = { plan: 'Comparing assignments', values: 'Valuing trainings', keep: 'Checking who is worth keeping' };
   const share = (n, of) => of > 0 ? Math.max(0, Math.min(100, n / of * 100)) : null;
 
-  /** When the energy bar is full, in words: EmployeeSummary's energyFull, `duration(ms)` writing a time span. */
+  /** When the energy bar is full, in words: EnergyBar's full(), `duration(ms)` writing a time span. */
   function fullText(full, duration = formatDuration) {
     return full?.state === 'full' ? 'Energy full' : full?.state === 'still' ? 'Not regenerating'
       : full?.state === 'filling' ? `Full in ${duration(full.ms)}` : 'Full time unavailable';
@@ -88,7 +94,7 @@ const EmployeeSummaryCard = (() => {
   // The companies (by name) whose manager didn't load, in words.
   const missingManagersText = names => `Couldn't load the manager of ${listed(names)}, so any manager's pay and bonus there are left out.`;
 
-  function of(s, { duration } = {}) {
+  function of(s, { duration, now = Date.now() } = {}) {
     const u = encodeURIComponent(s.username);
     const href = (q = '') => `#training?u=${u}${q}`;
     const missing = s.missing?.length ? s.missing : null;
@@ -105,18 +111,19 @@ const EmployeeSummaryCard = (() => {
     const gain = { priced: !!s.gain, total: sources.reduce((sum, x) => sum + x.value, 0), sources, earning: s.profit,
       waiting: WAITING[s.pending] || null, days: s.plan?.steps && s.plan.horizon !== 'career' ? s.plan.days : null };
 
-    const energy = s.energy == null ? null : { value: s.energy, max: s.energyMax, share: share(s.energy, s.energyMax),
-      actions: s.actions, tenIn: s.tenIn, full: fullText(s.energyFull, duration) };
+    const held = Energy.held(s.bar, now), value = held == null ? null : Math.floor(held);
+    const energy = value == null ? null : { value, max: s.bar.max, share: share(value, s.bar.max),
+      actions: Energy.pays(s.costs, value), tenIn: Energy.until(s.bar, 10, now), full: fullText(Energy.full(s.bar, now), duration) };
     const trained = !s.trainable ? null : { done: s.trained, of: s.trainable, hands: s.hands, share: share(s.trained, s.trainable),
-      handsShare: share(s.hands, s.trainable), untilReset: s.untilReset };
+      handsShare: share(s.hands, s.trainable), untilReset: DAY - now % DAY };
 
-    const now = listed(s.now, a => a.kind === 'hand' ? `&tab=train${emp(a)}` : a.kind === 'move' ? '&tab=assignments' : `&tab=keep${emp(a)}`);
+    const first = listed(s.now, a => a.kind === 'hand' ? `&tab=train${emp(a)}` : a.kind === 'move' ? '&tab=assignments' : `&tab=keep${emp(a)}`);
 
     // Self-work sits where the full tool puts it: after the actions.
     const spendRows = s.spend.map(a => ({ ...a, href: href(a.kind === 'hire' ? '&tab=hire' : a.kind === 'train' ? `&tab=train${emp(a)}` : `&tab=keep${emp(a)}`) }));
     if (s.selfWork) spendRows.push({ kind: 'self', ...s.selfWork, href: href() });
     const spend = { rows: spendRows, more: { n: Math.max(0, s.ready - s.spend.length), href: href() },
-      covers: s.actions == null || !s.ready ? null : { actions: Math.min(s.actions, s.ready), of: s.ready } };
+      covers: !energy || !s.ready ? null : { actions: energy.actions, of: s.ready } };
 
     const steps = s.plan?.steps || [];
     const plan = s.plan?.running ? { running: true, rows: [], more: { n: 0, href: href('&tab=assignments') }, steps: 0 } : {
@@ -126,7 +133,7 @@ const EmployeeSummaryCard = (() => {
       fewer: s.plan?.companies?.fewer ? { on: s.plan.companies.on, today: s.plan.companies.today, cost: Math.max(0, -s.plan.gain / s.plan.days) } : null };
 
     const check = listed(s.check, a => a.kind === 'nohire' ? '&tab=hire' : '&tab=assignments');
-    return { href, employees: s.employees, missing, reload: !!s.reload, gain, energy, trained, now, spend, plan, check, scouts: s.scouts };
+    return { href, employees: s.employees, missing, reload: !!s.reload, gain, energy, trained, now: first, spend, plan, check, scouts: s.scouts };
   }
 
   return { of, fullText, awayText, listed, missingText, leftOutText, missingManagersText };

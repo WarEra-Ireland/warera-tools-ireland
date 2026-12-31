@@ -114,7 +114,7 @@ const TrainingCard = (() => {
     const meter = (label, value, bar, tags) => `<div class="tv-meter"><div class="sec-head"><h3>${label}</h3><span class="grow"></span><span class="tv-num">${value}</span></div>
       <div class="track" aria-hidden="true">${bar}</div><div class="tags">${tags}</div></div>`;
     const lower = text => esc(text.replace(/^./, ch => ch.toLowerCase()));
-    return `<section class="sec tv-meters">
+    return `<section class="sec tv-meters" data-meters>
       ${!energy ? meter('Energy', '–', '', tag('Unavailable'))
         : meter('Energy', `${energy.value}${energy.max ? `<small> / ${energy.max}</small>` : ''}`, fill(energy.share),
           (energy.actions > 0 ? tag(plural(energy.actions, 'action'), 'up') : energy.tenIn != null ? tag(`10 more in ${esc(formatDuration(energy.tenIn))}`) : '') + tag(lower(energy.full)))}
@@ -124,9 +124,12 @@ const TrainingCard = (() => {
     </section>`;
   }
 
-  /** The summary as HTML. `steps`: the guide's list as HTML, in place of the rows it takes in: all but what to check. */
-  function card(summary, steps = '') {
-    const c = EmployeeSummaryCard.of(summary);
+  /** The meters alone, as card() has them, at `now`: in its [data-meters]. */
+  const meters = (summary, now) => meterSection(EmployeeSummaryCard.of(summary, { now }));
+
+  /** The summary as HTML at `now`. `steps`: the guide's list as HTML, in place of the rows it takes in: all but what to check. */
+  function card(summary, steps = '', now = Date.now()) {
+    const c = EmployeeSummaryCard.of(summary, { now });
     const missing = c.missing ? `<p class="note warn">${esc(EmployeeSummaryCard.missingText(c.missing))}</p>` : '';
     if (!c.employees) return missing || '<p class="note">No employees. Hire into one of your companies to start training.</p>';
     const spendBest = bestOf(c.spend.rows), planBest = bestOf(c.plan.rows);
@@ -142,5 +145,5 @@ const TrainingCard = (() => {
     return missing + (steps ? '' : gainSection(c) + meterSection(c)) + (list || (c.plan.running ? '' : '<p class="note">Nothing to do right now.</p>')) + (steps ? gainSection(c) + meterSection(c) : '');
   }
 
-  return { card, CSS };
+  return { card, meters, CSS };
 })();

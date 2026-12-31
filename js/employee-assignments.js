@@ -976,7 +976,7 @@ const EmployeeAssignments = (() => {
   const scriptOf = name => document.querySelector(`script[src*="js/${name}.js"]`);
   // What a planner worker that judges new hands loads besides
   // (EmployeeSummary's `judges`), at the page's own addresses.
-  const judgeScripts = () => ['economy-core', 'employee-assignments', 'employee-summary'].map(name => scriptOf(name).src);
+  const judgeScripts = () => ['economy-core', 'energy-bar', 'employee-assignments', 'employee-summary'].map(name => scriptOf(name).src);
   // And one that weighs the answers to events (EmployeeEvents).
   const eventScripts = () => ['economy-core', 'employee-assignments', 'employee-event-table', 'employee-event-values'].map(name => scriptOf(name).src);
   // The planner worker, loading the same script versions as the page.

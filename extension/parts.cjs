@@ -32,6 +32,7 @@ const content = [
   'js/loot-core.js',
   'js/loot-market.js',
   'js/employee-team.js',
+  'js/energy-bar.js',
   'js/employee-summary-card.js',
   'js/economy-inputs.js',
   'js/fighting-inputs.js',
@@ -128,6 +129,7 @@ const planner = [
 const worker = [
   // Employee Training's summary.
   'js/economy-core.js',
+  'js/energy-bar.js',
   'js/skill-rules.js',
   'js/manager-core.js',
   'js/employee-assignments.js',

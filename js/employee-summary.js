@@ -74,6 +74,7 @@ const EmployeeSummary = (() => {
   const EP = node ? require('./employee-planner.js') : EmployeePlanner;
   const EA = node ? require('./employee-assignments.js') : EmployeeAssignments;
   const Economy = node ? require('./economy-core.js') : EconomyCore;
+  const Energy = node ? require('./energy-bar.js') : EnergyBar;
   const { num } = node ? require('./figures.js') : Figures;
   // Read when first used: only marketOf needs it.
   const snapshots = () => node ? require('./economy-snapshot.js') : EconomySnapshot;
@@ -160,15 +161,8 @@ const EmployeeSummary = (() => {
   };
   // How many of `rows`, from the top, `energy` pays for: 10 a training, and
   // about 10 a hand for a Recruit and its rerolls.
-  const affordable = (rows, energy) => {
-    let n = 0, used = 0;
-    for (const r of rows) {
-      used += r.energy ?? 10;
-      if (used > energy + 1e-9) break;
-      n++;
-    }
-    return n;
-  };
+  const costsOf = rows => rows.map(r => r.energy ?? 10);
+  const affordable = (rows, energy) => Energy.pays(costsOf(rows), energy);
   // The next reroll's price in `costs` (rerollPrices').
   const nextPrice = costs => Array.isArray(costs) ? costs[0] : costs.today[0] ?? costs.day[0];
   // `costs` as a keep job's feed reads them.
@@ -1664,13 +1658,14 @@ const EmployeeSummary = (() => {
     // won't overflow) for how much energy, to keep the bar from filling
     // before training renews at 00:00 UTC: the energy left after the ready
     // actions (10 a training, about 10 a hand for a Recruit), plus what
-    // regenerates until the reset, less a full bar. A full bar at the reset funds the next day's trainings; anything
+    // regenerates until the reset, that hour's refill included, less a full
+    // bar. A full bar at the reset funds the next day's trainings; anything
     // over it is lost.
     function overflowWork(energy, ready) {
       const s = host.team?.totalProfit?.projectedSelfWork, bar = host.team?.energyBar;
       if (energy == null || !(bar?.max > 0) || !(s?.cost > 0)) return null;
-      const left = Math.max(0, energy - ready.reduce((a, r) => a + (r.energy ?? 10), 0));
-      const regen = bar.regen > 0 ? bar.regen * untilReset() / 36e5 : 0;
+      const left = Math.max(0, energy - costsOf(ready).reduce((a, cost) => a + cost, 0));
+      const now = Date.now(), regen = bar.regen > 0 ? bar.regen * Energy.refills(now, now + untilReset()) : 0;
       const over = left + regen - bar.max;
       const times = Math.max(0, Math.min(Math.floor(left / s.cost), Math.ceil(over / s.cost)));
       return { times, energy: times * s.cost, company: host.team.companies.find(x => x.company._id === s.company._id)?.company || s.company };
@@ -2136,26 +2131,14 @@ const EmployeeSummary = (() => {
       return null;
     }
 
-    // Energy now: the bar read at load time, plus what regenerated since.
+    // Energy now, in whole points as the game shows it: the bar as read at load time, plus the refills since.
     function energyNow() {
-      const bar = host.team?.energyBar;
-      if (!bar || bar.value == null) return null;
-      const regen = bar.regen > 0 ? bar.regen * (Date.now() - bar.at) / 36e5 : 0;
-      return Math.floor(Math.min(bar.max ?? Infinity, bar.value + regen));
+      const value = Energy.held(host.team?.energyBar, Date.now());
+      return value == null ? null : Math.floor(value);
     }
 
-    // When the bar is full: { state: 'unknown' | 'full' | 'still' (it isn't
-    // regenerating) | 'filling', ms: how long until then }.
-    function energyFull() {
-      const bar = host.team?.energyBar;
-      if (bar?.value == null || bar.max == null) return { state: 'unknown' };
-      if (bar.value >= bar.max) return { state: 'full' };
-      if (!(bar.regen > 0)) return { state: 'still' };
-      const remaining = (bar.max - bar.value) / bar.regen * 36e5 - (Date.now() - bar.at);
-      return remaining <= 0 ? { state: 'full' } : { state: 'filling', ms: remaining };
-    }
-
-    const minutesTo10 = now => host.team?.energyBar?.regen > 0 ? Math.ceil((10 - now) / host.team.energyBar.regen * 60) : null;
+    // When the bar is full, as EnergyBar gives it.
+    const energyFull = () => Energy.full(host.team?.energyBar, Date.now());
 
     // What to spend energy on, best first: trainings, hires and replacements.
     // Replacing someone spends a Recruit's and its rerolls' energy, so it
@@ -2246,8 +2229,10 @@ const EmployeeSummary = (() => {
     // --- The summary ---
     // The loaded account in brief, for the Dashboard's card and the in-game
     // view, from the same rows as Next actions:
-    //   employees, energy (with energyMax, energyFull, actions, tenIn),
-    //   trainable, trained, hands, untilReset    the meters' figures
+    //   employees, energy, actions (how many of the ready ones it pays for),
+    //   trainable, trained, hands    the meters' figures
+    //   bar     the energy bar as it was read and `costs`, each ready action's
+    //           energy in order: what the meters' later figures come from
     //   gain    extra profit a day on offer, averaged over careers, by source
     //           (assignments: the plan; training, hiring: the Spend energy
     //           actions today's energy pays for),
@@ -2292,9 +2277,9 @@ const EmployeeSummary = (() => {
       };
 
       // The actions today's energy pays for: the bar now and what regenerates
-      // before training renews.
+      // before training renews: the refill at that very hour comes too late.
       const budget = energy == null ? (dailyActions() == null ? ready.length : affordable(ready, 10 * dailyActions()))
-        : affordable(ready, energy + (bar.regen > 0 ? bar.regen * untilReset() / 36e5 : 0));
+        : affordable(ready, energy + (bar.regen > 0 ? bar.regen * Energy.refills(Date.now(), Date.now() + untilReset() - 1) : 0));
       const worth = ready.slice(0, budget);
       const sum = rows => rows.reduce((v, r) => v + (perDay(r) ?? 0), 0);
       const planned = host.plan && !host.plan.running && host.plan.days > 0 && (host.plan.gain > 1e-7 || host.plan.companies?.fewer) ? host.plan : null;
@@ -2316,14 +2301,12 @@ const EmployeeSummary = (() => {
         username: host.team.username,
         employees: allEmployees().length,
         energy,
-        energyMax: bar?.max ?? null,
-        energyFull: energyFull(),
         actions: energy == null ? null : affordable(ready, energy),
-        tenIn: energy != null && energy < 10 && minutesTo10(energy) != null ? minutesTo10(energy) * 6e4 : null,
+        bar: energy == null ? null : { value: bar.value, max: bar.max ?? null, regen: bar.regen || 0, at: bar.at },
+        costs: costsOf(ready),
         trainable: trainable.length,
         trained: trainable.filter(x => doneToday(x.emp) && !handRarity(x.emp)).length,
         hands: hand.length,
-        untilReset: untilReset(),
         pending: refining(),
         reload: host.taken.size > 0,
         profit: totals.priced ? totals.profit * 24 : null,

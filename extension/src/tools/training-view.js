@@ -10,11 +10,14 @@
  *  fetched or worked out until the view is shown or the game's Recruit or
  *  Train window opens. While a newer summary is worked out, the last whole
  *  one stays on screen. The events that wait for an answer come first
- *  (EventMarks).
+ *  (EventMarks). Left open, its meters count down with the clock, and the
+ *  employees are read again once a new day has renewed their trainings.
  */
 const TrainingView = (() => {
   // A summary older than this is read again when the view is next shown.
   const STALE_MS = 10 * 60 * 1000;
+  // How long after 00:00 UTC the game is taken to have renewed the trainings: this device's clock may be ahead of its.
+  const RENEWED_MS = 30 * 1000;
   // The tools' server can be behind the game: a read that lacks what the game has accepted is made again after these waits,
   // in turn, then taken as it is, and the employees read once more after a while (Guide.again). A hand in an open window
   // waits for none of it: it is judged without whoever was fired.
@@ -30,6 +33,10 @@ const TrainingView = (() => {
   let given = null;
   // When the last reading began, unless it failed.
   let since = -Infinity;
+  // The day the last reading was of, whether it failed or not, and the clock's minute and hour last drawn.
+  let day = null, minute = null, hour = null;
+  // Looks at the clock while the view is shown.
+  let clock = null;
   // Whose summary is on screen, being read or failed to read.
   let asked = null;
   // While reading or working out: { stage, note }.
@@ -41,6 +48,10 @@ const TrainingView = (() => {
   // Told when what a hand waits for changed: the reading, the team the worker has, or why there is none.
   const changes = new Set();
   const tell = () => { for (const fn of changes) fn(); };
+
+  const today = () => Math.floor((Date.now() - RENEWED_MS) / 864e5);
+  // Whether what is on screen is to be read again when the view is shown.
+  const stale = () => Date.now() - whole.at > STALE_MS || day !== today();
 
   // --- Reading and working out ---
 
@@ -60,6 +71,7 @@ const TrainingView = (() => {
     hurried = hurry;
     const token = ++loadToken, began = performance.now(), mine = () => token === loadToken;
     let from = since = Date.now();
+    day = today();
     const at = (stage, note = '') => { if (mine()) { busy = { stage, note }; render(); tell(); } };
     const { _id, username } = Player.me();
     asked = username;
@@ -124,6 +136,8 @@ const TrainingView = (() => {
 
   function render() {
     if (!el || !visible) return;
+    const now = Date.now();
+    [minute, hour] = [Math.floor(now / 6e4), Math.floor(now / 36e5)];
     const who = Player.gate();
     if (!who.ok) { el.innerHTML = `<p class="note">${escapeHtml(who.wait || who.message)}</p>`; return; }
     // The player the game says is playing may be another than the one kept from an earlier page.
@@ -131,7 +145,19 @@ const TrainingView = (() => {
     // The last whole summary stays until the newer one is whole; with none yet, the one being worked out shows as it grows.
     const shown = whole || coming;
     el.innerHTML = Dock.progress({ stages: STAGES, busy, error, readAt: whole?.at, again: 'Read your employees again', empty: !shown })
-      + EventMarks.listHtml() + (shown ? TrainingCard.card(shown.summary, Guide.listHtml()) : '');
+      + EventMarks.listHtml() + (shown ? TrainingCard.card(shown.summary, Guide.listHtml(), now) : '');
+  }
+
+  // What the meters count down to are whole hours, so they say something else with each minute of the clock, and nothing
+  // in between. Only they are drawn again: a row may be under the finger. With a new hour there is more energy to spend.
+  function follow() {
+    const now = Date.now(), shown = whole || coming;
+    if (document.hidden || !shown || Math.floor(now / 6e4) === minute) return;
+    if (day !== today() && !busy && Player.gate().ok) { load(); return; }
+    if (Math.floor(now / 36e5) !== hour) { render(); return; }
+    minute = Math.floor(now / 6e4);
+    const meters = el.querySelector('[data-meters]');
+    if (meters) meters.outerHTML = TrainingCard.meters(shown.summary, now);
   }
 
   // The view waits for the game to load the player and the alliance to answer, and follows who they are.
@@ -153,10 +179,11 @@ const TrainingView = (() => {
     },
     shown() {
       visible = true;
-      if (whole && !busy && Player.gate().ok && Date.now() - whole.at > STALE_MS) load();
+      clock ??= setInterval(follow, 1000);
+      if (whole && !busy && Player.gate().ok && stale()) load();
       else render();
     },
-    hidden() { visible = false; },
+    hidden() { visible = false; clearInterval(clock); clock = null; },
     /** When the employees of the player playing were last read for a whole summary, or null. */
     readAt: () => whole && whole.username === Player.me()?.username ? whole.at : null,
     /** Calls fn() when teamAt, unread or waitsAt may answer something else. */
@@ -181,7 +208,7 @@ const TrainingView = (() => {
     ensure() {
       if (busy) { hurried = true; ModelWorker.hurry(); return; }
       if (!Player.gate().ok) return;
-      if (!whole || whole.username !== Player.me().username || Date.now() - whole.at > STALE_MS) load({ hurry: true, hand: true });
+      if (!whole || whole.username !== Player.me().username || stale()) load({ hurry: true, hand: true });
     },
     /** How long the last summary took to read, to plan and to finish, in words; for the diagnostics. */
     timing: () => !timing ? 'not worked out on this page yet'
