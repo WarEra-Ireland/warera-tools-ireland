@@ -133,6 +133,11 @@ const EmployeeAssignments = (() => {
     const t = settings.equippedHours[tool?._id];
     return t && t.state === tool.state ? t.left : undefined;
   };
+  // The hours the tool an employee holds has left: the player's correction, or
+  // what the game says. A worn-out tool stays on its holder at 0, and the game
+  // lists it for nobody else: it counts as no tool.
+  const hoursLeft = (tool, settings) => correctedHours(tool, settings) ?? Math.max(0, tool.state / (tool.maxState || 100) * TOOL_HOURS);
+  const isWorn = (tool, settings) => !!tool && hoursLeft(tool, settings) <= 0;
   /* The corrections that still hold for the tools `equipped` now, and those
    * of tools nobody holds, less the ones a full list of `owned` tools lacks. */
   function correctionsLeft(corrections, equipped, owned = null) {
@@ -307,7 +312,7 @@ const EmployeeAssignments = (() => {
     ...team.companies.flatMap(activeOf).filter(e => e.toolItem).map(e => [`equipped:${e._id}`, toolTier(e.toolItem.code)])]);
   // The game's own id for each of the snapshot's tools (EmployeeKeptPlan's `items`).
   const toolItems = (team, settings) => new Map([...sparesFor(team, settings).map(t => [`spare:${t.id}`, t.id]),
-    ...team.companies.flatMap(activeOf).filter(e => e.toolItem?._id).map(e => [`equipped:${e._id}`, e.toolItem._id])]);
+    ...team.companies.flatMap(activeOf).filter(e => e.toolItem?._id && !isWorn(e.toolItem, settings)).map(e => [`equipped:${e._id}`, e.toolItem._id])]);
   // A happiness or bonus contribution from one of the employee's own traits.
   const ownTrait = c => !!c.code || c.reason === 'trait' || c.source === 'trait' || !!EC.TRAIT[c.source];
   // Happiness points an employee loses, averaged over
@@ -468,10 +473,10 @@ const EmployeeAssignments = (() => {
       const currentSpec = e.productionBonus?.contributions?.find(c => c.source === 'specialization')?.percent ?? 0;
       const tenure = Math.max(0, (now - Date.parse(e.lastMovedAt || e.createdAt)) / 864e5);
       const external = (e.happinessBreakdown?.contributions || []).filter(h => !h.code && !['responsibility', 'incomeTax', 'storageFull', 'comicCoworker', 'bullyCoworker', 'trait'].includes(h.reason));
-      const tool = e.toolItem;
+      const tool = isWorn(e.toolItem, settings) ? null : e.toolItem;
       const equipped = tool ? { id: `equipped:${e._id}`, holder: e._id, name: `${e.name}'s equipped tool`, type: EM.toolTypeOfCode(tool.code),
         bonus: e.toolStatus?.rolledPercent ?? tool.skills?.production,
-        hours: correctedHours(tool, settings) ?? Math.max(0, tool.state / (tool.maxState || 100) * TOOL_HOURS) } : null;
+        hours: hoursLeft(tool, settings) } : null;
       const reasons = [], made = added.has(e._id);
       if (!made && ![e.base?.production, e.base?.responsibility, e.breakdown?.production?.total, e.breakdown?.responsibility?.total,
         e.productionBonus?.total, e.happinessBreakdown?.value, e.estimate?.production, e.age, e.wage].every(Number.isFinite) || !e.nationality || !Number.isFinite(tenure)) reasons.push(`${e.name}'s current stats did not load`);
@@ -515,7 +520,7 @@ const EmployeeAssignments = (() => {
         // life, the lasting losses a newcomer would share, a hand
         // waiting for its card, a tool with capacity left.
         lifeLoss: made ? taxLossOf(company._id) : lifeLoss({ ...e, retireInDays }, { now, awayHours }), sharedLoss: made ? taxLossOf(company._id) : lifeLoss(e, { lasting: true, shared: true, now }),
-        pendingTraining: !!e.pendingTraining, hasTool: !!e.toolItem && e.toolItem.state > 0 };
+        pendingTraining: !!e.pendingTraining, hasTool: !!tool };
     }));
     // What the game reported no longer holds in the companies the plan moves
     // someone into or out of, or turns on, nor where a newcomer starts.
@@ -1060,7 +1065,7 @@ const EmployeeAssignments = (() => {
        Before a comparison it splits equipped from spare; after one, assigned from unused. */
     function toolSummary(team, holders = null) {
       const spares = sparesFor(team, settings), equipped = equippedOf(team), idle = idleIds(team);
-      const total = spares.length + equipped.length;
+      const total = spares.length + equipped.length, worn = equipped.filter(e => isWorn(e.toolItem, settings)).length;
       const head = `<h4 id="plan-tools-heading">Your tools <span class="tr-muted">${total}</span></h4>`;
       if (!total) return head;
       const tiers = new Map();
@@ -1069,7 +1074,7 @@ const EmployeeAssignments = (() => {
       if (holders) {
         const used = spares.filter(t => holders.has(`spare:${t.id}`)).length
           + equipped.filter(e => { const to = holders.get(`equipped:${e._id}`); return to && !(idle.has(e._id) && to === e.name); }).length;
-        stats = `<span><b>${used}</b> assigned</span>${total > used ? `<span class="is-warn"><b>${total - used}</b> unused</span>` : ''}`;
+        stats = `<span><b>${used}</b> assigned</span>${total - worn > used ? `<span class="is-warn"><b>${total - worn - used}</b> unused</span>` : ''}`;
       } else stats = `<span><b>${equipped.length}</b> equipped</span><span><b>${spares.length}</b> spare</span>`;
       return `${head}<span class="tr-asg-fold-stats">${stats}</span>
         <span class="tr-asg-tools-types">${[...tiers].map(([tier, n]) => `<span class="tr-asg-tools-type" title="${esc(TOOL_TIERS[tier - 1]?.[0] || 'Hammer')}">${toolIcon({ tier })}${n}</span>`).join('')}</span>`;
@@ -1115,7 +1120,7 @@ const EmployeeAssignments = (() => {
       const eq = e => {
         const t = { tier: toolTier(e.toolItem.code), bonus: e.toolStatus?.rolledPercent ?? e.toolItem.skills?.production ?? 0 }, hours = equippedHours(e);
         const to = holders?.get(`equipped:${e._id}`);
-        const who = !holders ? `Currently with <b>${esc(e.name)}</b>${idle.has(e._id) ? ', idle: company disabled' : ''}`
+        const who = !(hours > 0) ? `Worn out, with <b>${esc(e.name)}</b>` : !holders ? `Currently with <b>${esc(e.name)}</b>${idle.has(e._id) ? ', idle: company disabled' : ''}`
           : to && !(idle.has(e._id) && to === e.name) ? `Assigned to <b>${esc(to)}</b>`
             : to ? `Idle with <b>${esc(to)}</b>: company disabled` : 'Unused';
         return `<button type="button" class="tr-asg-tool" data-equipped-edit="${esc(e._id)}" aria-label="Correct the capacity left on ${esc(e.name)}'s ${esc(toolLabel(t))}">
@@ -1481,7 +1486,7 @@ const EmployeeAssignments = (() => {
           ${why ? `<details class="tr-asg-why"><summary>Why and details</summary><div>${why}</div></details>` : ''}</div></li>`;
       };
       const brief = planBrief(result, snapshot, { horizon: settings.horizon, cancelled, companyName, productName, tiers, range: runRange(getTeam()) }, view);
-      onResult(since ? { ...brief, since } : brief, { tasks, switchTo, toolText, toolOf: names, assigned: new Set(final.keys()), toolChanges: changed.filter(a => a.tool !== (emp(a.employee).equipped?.id || null)).length });
+      onResult(since ? { ...brief, since } : brief, { tasks, switchTo, toolText, toolOf: names, retooled: new Set(changed.filter(a => a.tool !== (emp(a.employee).equipped?.id || null)).map(a => a.employee)) });
 
       const onCards = new Set([...changedIds, ...view.tasks.flatMap(peopleOf), ...view.held.map(x => x.employee)]);
       const coworkers = proposed.employees.filter(r => !onCards.has(r.id)).map(r => ({ r, b: row(baseline, r.id) }))

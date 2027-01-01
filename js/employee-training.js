@@ -704,7 +704,7 @@ const EmployeeTrainingTool = (() => {
     if (hand.kept) return '';
     const codes = hand.flatMap(({ c }) => c.card === 'habitPair' ? c.codes : c.card === 'mentoring' ? [c.code, c.to]
       : c.card === 'habit' || c.card === 'rehab' ? [c.code] : []);
-    if (emp.toolItem || ![...(emp.traits || []).map(t => t.code), ...codes].some(code => TOOL_TRAITS.includes(code))) return '';
+    if (emp.toolItem && !emp.toolStatus?.isBroken || ![...(emp.traits || []).map(t => t.code), ...codes].some(code => TOOL_TRAITS.includes(code))) return '';
     const who = escapeHtml(emp.name), planned = plannedTool(emp._id);
     const text = planned ? `The assignment plan gives ${who} ${escapeHtml(planned.name)}; card values count it.`
       : plan?.running ? 'The assignment plan is still placing your tools.'
@@ -1564,8 +1564,7 @@ const EmployeeTrainingTool = (() => {
     const move = dest && team.companies.find(x => x.company._id === dest);
     const to = move || entry, product = to.company.itemCode;
     const nextProduct = planDisplay?.switchTo.get(to.company._id);
-    const next = currentPlan() && planDisplay?.assigned.has(emp._id) ? plannedTool(emp._id) : undefined;
-    const toolChange = next !== undefined && next?.id !== (emp.toolItem ? 'equipped:' + emp._id : undefined);
+    const next = currentPlan() && planDisplay?.retooled.has(emp._id) ? plannedTool(emp._id) : undefined, toolChange = next !== undefined;
     const planned = move || nextProduct || toolChange
       ? { company: to.company, product: nextProduct || product, from: nextProduct ? product : null, tool: toolChange ? next : undefined } : null;
     const keep = market && !taken.size && keepRows().find(r => r.emp._id === emp._id);
@@ -1741,9 +1740,8 @@ const EmployeeTrainingTool = (() => {
         (plannedMove(e._id)?.to || x.company._id) === id)) : entry.employees;
       const earns = e => { const home = team.companies.find(x => x.employees.includes(e)); return employeeProfit(e, home, productFor(home.company.itemCode)); };
       const list = staff.map(e => {
-        const next = after && planDisplay.assigned.has(e._id) ? plannedTool(e._id) : undefined;
+        const next = after && planDisplay.retooled.has(e._id) ? plannedTool(e._id) : undefined, changed = next !== undefined;
         const tool = next === undefined ? heldTool(e) : next && planDisplay.toolOf(next, e._id);
-        const changed = next !== undefined && next?.id !== (e.toolItem ? 'equipped:' + e._id : undefined);
         const source = after && plannedMove(e._id) && team.companies.find(x => x.employees.includes(e));
         // Today's profit is theirs where they work now, so the plan's line-up goes without.
         const profit = after ? null : earns(e);
@@ -1810,7 +1808,7 @@ const EmployeeTrainingTool = (() => {
       ${metric('Energy', energy == null ? '—' : energy + (bar?.max ? ' / ' + bar.max : ''), 'trq-energy')}
       ${metric('Employees', all.length)}${metric('Companies', team.companies.length)}
       ${metric('Product switches', display && result.products ? display.switchTo.size : '—')}
-      ${metric('Tool changes', display ? display.toolChanges : '—')}
+      ${metric('Tool changes', display ? display.retooled.size : '—')}
     </div>`;
     const staff = employeeDirectory(), companies = companyDirectory();
     const summary = (...items) => `<div class="trq-stats trq-summary">${items.join('')}</div>`;
