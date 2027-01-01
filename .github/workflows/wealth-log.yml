@@ -56,10 +56,8 @@ jobs:
   deploy:
     needs: log
     if: needs.log.outputs.pushed != ''
-    # What the site workflow's jobs ask for: a call that grants less doesn't
-    # start. Writing is for its extension job, which does nothing in a call.
     permissions:
-      contents: write
+      contents: read
       pages: write
       id-token: write
     uses: ./.github/workflows/site.yml

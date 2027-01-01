@@ -1,0 +1,89 @@
+name: Extension
+
+# Releases the browser extension when a push to main has changed it. The site
+# doesn't wait for it: the push's own run of the site's workflow (site.yml)
+# deploys at once, with the extension's newest release so far. Mozilla takes
+# minutes to sign, and when the new release is out this has the site deployed
+# again, with it.
+#
+# release: builds the extension and compares it with the newest release
+# (.github/scripts/extension-changed.sh). When it differs, Mozilla signs it
+# and it becomes a release (extension/sign.sh --release). One run at a time,
+# so that a run that comes while another signs compares with what that one
+# released. If it fails, the site keeps the release before: run the workflow
+# again on main to have another go.
+#
+# site: starts the site's workflow on main, only after a release. A job of its
+# own, so that if this alone fails, running the failed job again is enough.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Mozilla may take 20 minutes before web-ext gives up on it.
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    # Holds Mozilla's key and secret, for main alone.
+    environment:
+      name: extension-signing
+      deployment: false
+    concurrency:
+      group: extension
+      cancel-in-progress: false
+      queue: max
+    outputs:
+      released: ${{ steps.compare.outputs.changed }}
+    steps:
+      # The whole history: signing checks that the commit is on main.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Get the employee model
+        id: model
+        uses: ./.github/actions/employee-model
+
+      - name: Compare the extension with its newest release
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          changed=$(.github/scripts/extension-changed.sh)
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+      # Signing builds the model itself, twice.
+      - name: Install the model's tools
+        if: steps.compare.outputs.changed == 'yes' && steps.model.outputs.cached == 'true'
+        uses: ./.github/actions/model-tools
+
+      - name: Sign and release the extension
+        if: steps.compare.outputs.changed == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEB_EXT_API_KEY: ${{ secrets.WEB_EXT_API_KEY }}
+          WEB_EXT_API_SECRET: ${{ secrets.WEB_EXT_API_SECRET }}
+        run: extension/sign.sh --release
+
+  site:
+    needs: release
+    if: needs.release.outputs.released == 'yes'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      # A release made with GITHUB_TOKEN starts no workflow by itself. Starting
+      # one by name is allowed.
+      - name: Deploy the site with the new release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run site.yml --ref main

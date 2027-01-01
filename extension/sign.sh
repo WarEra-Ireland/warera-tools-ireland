@@ -32,8 +32,8 @@
 # assets of a GitHub release, extension-v<version>, which the site's deploy
 # serves with Firefox's update manifest and the newest version for Chrome's
 # notice (.github/scripts/extension-release.sh). Only for a commit on
-# origin/main. The site's workflow runs this for every push to main that
-# changes the extension, before it deploys.
+# origin/main. The Extension workflow runs this for every push to main
+# that changes the extension, then has the site deployed again.
 #
 # --store does 1 to 3 with the store's build (extension/build.cjs store), then
 # uploads it with its source as a listed version, and stops there: Mozilla

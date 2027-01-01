@@ -63,8 +63,8 @@ No two files may share a name: the worker's are copied side by side.
 
 ## Release it
 
-Push to `main`. When the push changes what the extension is built from, the site's modules and the employee model included, the Site workflow has Mozilla sign Firefox's build, publishes both builds as a GitHub release, and then deploys the site with them. Firefox updates itself; Chrome's copy tells its player there is a newer version. A push that leaves the extension as it was releases nothing.
+Push to `main`. When the push changes what the extension is built from, the site's modules and the employee model included, the Extension workflow has Mozilla sign Firefox's build and publishes both builds as a GitHub release. The site doesn't wait for that: the push deploys it at once with the version before, and it is deployed again when the new one is out, about 10 minutes later. Firefox updates itself; Chrome's copy tells its player there is a newer version. A push that leaves the extension as it was releases nothing.
 
-If the signing fails, the site is deployed with the version before and the run is marked failed. Run the workflow again on `main` (Actions, Site, Run workflow) once the cause is gone.
+If the signing fails, the site keeps the version before and the run is marked failed. Run the workflow again on `main` (Actions, Extension, Run workflow) once the cause is gone.
 
 The version is the commit's time, so there is none to raise. The key and secret Mozilla gave are in the repository's `extension-signing` environment, as `WEB_EXT_API_KEY` and `WEB_EXT_API_SECRET`. `sign.sh` does the signing and can be run by hand; its header has every step and option.
