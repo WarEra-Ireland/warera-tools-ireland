@@ -22,7 +22,8 @@
 #   4. has web-ext sign the build and upload the source. Mozilla signs within
 #      minutes, unless it holds the version for a person to review: web-ext
 #      then gives up waiting, and the signed file is on the Developer Hub
-#      once it is through;
+#      once it is through. Run again on the same commit, this fetches the
+#      version Mozilla already has instead (extension/signed.cjs);
 #   5. keeps the signed file as extension/dist/signed/irish-tools-<version>.xpi,
 #      the source package beside it, and checks that it holds the build and
 #      only a signature besides.
@@ -31,7 +32,8 @@
 # assets of a GitHub release, extension-v<version>, which the site's deploy
 # serves with Firefox's update manifest and the newest version for Chrome's
 # notice (.github/scripts/extension-release.sh). Only for a commit on
-# origin/main.
+# origin/main. The site's workflow runs this for every push to main that
+# changes the extension, before it deploys.
 #
 # --store does 1 to 3 with the store's build (extension/build.cjs store), then
 # uploads it with its source as a listed version, and stops there: Mozilla
@@ -118,24 +120,26 @@ if [[ -n $store ]]; then
 fi
 
 # --- Signed ---
-# web-ext keeps the upload's id in the build (.amo-upload-uuid), and takes it
-# up again if signing is run again on the same build. The signed file goes
-# straight to extension/dist/signed/, so a failed check below keeps it.
-npx --yes "$web_ext" sign --channel unlisted --source-dir "$build" --artifacts-dir "$out/web-ext" --upload-source-code "$source"
+# The signed file goes straight to extension/dist/signed/, so a failed check
+# below keeps it.
 xpi=$out/$name.xpi
-shopt -s nullglob
-signed=("$out"/web-ext/*-"$version".xpi)
-(( ${#signed[@]} == 1 )) || { echo "sign: web-ext left ${#signed[@]} signed files" >&2; exit 1; }
-mv -- "${signed[0]}" "$xpi"
-rmdir -- "$out/web-ext" 2>/dev/null || true
+had=0
+node extension/signed.cjs "$version" "$xpi" || had=$?
+case $had in
+  0) echo "sign: Mozilla had already signed $version" ;;
+  3)
+    npx --yes "$web_ext" sign --channel unlisted --source-dir "$build" --artifacts-dir "$out/web-ext" --upload-source-code "$source"
+    shopt -s nullglob
+    signed=("$out"/web-ext/*-"$version".xpi)
+    (( ${#signed[@]} == 1 )) || { echo "sign: web-ext left ${#signed[@]} signed files" >&2; exit 1; }
+    mv -- "${signed[0]}" "$xpi"
+    rmdir -- "$out/web-ext" 2>/dev/null || true
+    ;;
+  *) exit 1 ;;
+esac
 
-# Mozilla writes the manifest out again: the same JSON, other text.
-unzip -q "$xpi" -d "$work/unpacked"
-[[ -f $work/unpacked/META-INF/cose.sig ]] || { echo "sign: $xpi carries no signature" >&2; exit 1; }
-diff -r -x META-INF -x manifest.json -x .amo-upload-uuid "$build" "$work/unpacked" &&
-  node -e 'const [a, b] = process.argv.slice(1).map(f => JSON.parse(require("fs").readFileSync(f, "utf8"))); process.exit(require("util").isDeepStrictEqual(a, b) ? 0 : 1)' \
-    "./$build/manifest.json" "$work/unpacked/manifest.json" ||
-  { echo "sign: $xpi holds something else than the build" >&2; exit 1; }
+unzip -l "$xpi" META-INF/cose.sig > /dev/null || { echo "sign: $xpi carries no signature" >&2; exit 1; }
+extension/same.sh "$build" "$xpi" || { echo "sign: $xpi holds something else than the build" >&2; exit 1; }
 echo "sign: $xpi, sha256 $(sha256sum < "$xpi" | cut -d' ' -f1)"
 
 if [[ -n $release ]]; then

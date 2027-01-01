@@ -21,7 +21,7 @@ node extension/build.cjs       # extension/dist/firefox/ and extension/dist/chro
 | `parts.cjs` | Which files go into each script, in order, and what each group is for. **The place to start reading** |
 | `manifest.cjs` | The builds there are, and their manifests |
 | `build.cjs` | Puts them together |
-| `sign.sh`, `amo/` | Signing by Mozilla, and the README of the source package Mozilla asks for |
+| `sign.sh`, `signed.cjs`, `same.sh`, `amo/` | Signing by Mozilla, and the README of the source package Mozilla asks for |
 | `site/` | The page people install it from |
 | `src/tools/` | The tools: what they show, mark and say |
 | `src/page/` | What reads the game's page |
@@ -63,4 +63,8 @@ No two files may share a name: the worker's are copied side by side.
 
 ## Release it
 
-The version is the commit's time, so there is none to raise. `extension/sign.sh` builds, has Mozilla sign Firefox's build, and with `--release` publishes both builds; the site's next deploy serves them. Its header has every step and option.
+Push to `main`. When the push changes what the extension is built from, the site's modules and the employee model included, the Site workflow has Mozilla sign Firefox's build, publishes both builds as a GitHub release, and then deploys the site with them. Firefox updates itself; Chrome's copy tells its player there is a newer version. A push that leaves the extension as it was releases nothing.
+
+If the signing fails, the site is deployed with the version before and the run is marked failed. Run the workflow again on `main` (Actions, Site, Run workflow) once the cause is gone.
+
+The version is the commit's time, so there is none to raise. The key and secret Mozilla gave are in the repository's `extension-signing` environment, as `WEB_EXT_API_KEY` and `WEB_EXT_API_SECRET`. `sign.sh` does the signing and can be run by hand; its header has every step and option.

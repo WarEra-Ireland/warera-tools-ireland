@@ -1,0 +1,51 @@
+name: Employee model
+description: Puts the employee model in js/wasm/, built and tested, or from the cache of an earlier build of the same sources.
+
+outputs:
+  cached:
+    description: "'true' when it came from the cache, and the tools to build it weren't installed."
+    value: ${{ steps.model.outputs.cache-hit }}
+  sources:
+    description: A file that lists what the model was built from.
+    value: ${{ steps.sources.outputs.list }}
+
+runs:
+  using: composite
+  steps:
+    # Every file the model's build reads, with its blob id, as at the
+    # checked-out commit. The list's hash keys the build's cache, so a
+    # restored build is one of exactly these sources.
+    - name: List the employee model's sources
+      id: sources
+      shell: bash
+      run: |
+        list=$RUNNER_TEMP/model-sources.txt
+        git ls-tree -r HEAD -- wasm/src wasm/Cargo.toml wasm/Cargo.lock wasm/rust-toolchain.toml wasm/rustfmt.toml wasm/build.sh > "$list"
+        echo "list=$list" >> "$GITHUB_OUTPUT"
+        echo "hash=$(sha256sum < "$list" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the employee model build
+      id: model
+      uses: actions/cache@v6
+      with:
+        path: js/wasm
+        key: employee-model-${{ runner.os }}-${{ steps.sources.outputs.hash }}
+
+    - name: Install the tools
+      if: steps.model.outputs.cache-hit != 'true'
+      uses: ./.github/actions/model-tools
+
+    - name: Build the employee model
+      if: steps.model.outputs.cache-hit != 'true'
+      shell: bash
+      run: wasm/build.sh
+
+    - name: Test the employee model
+      if: steps.model.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: wasm
+      run: cargo test --lib --locked
+
+    - name: Start the model in Node
+      shell: bash
+      run: node .github/scripts/smoke-model.cjs

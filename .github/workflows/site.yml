@@ -1,11 +1,21 @@
 name: Site
 
-# Builds the site and, on main, deploys it to GitHub Pages.
+# Builds the site and, on main, releases the browser extension when it has
+# changed and deploys the site to GitHub Pages, in that order: one deploy
+# has both.
 #
-# build: builds the employee model (wasm/, Rust) into js/wasm/, which isn't in
-# git, and runs its unit tests, both skipped when the build is cached. It
-# starts the model in Node, assembles what ships into _site/ with the newest
-# extension, and on main also uploads the model for wasm/fetch.sh.
+# extension: main only. Builds the extension and compares it with the newest
+# release (.github/scripts/extension-changed.sh). When it differs, Mozilla
+# signs it and it becomes a release (extension/sign.sh --release), which
+# players' browsers then update to. One run at a time, so that a run that
+# comes while another signs compares with what that one released. If it
+# fails, the site is deployed with the release before, and the run is red:
+# run the workflow again on main to have another go.
+#
+# build: gets the employee model (wasm/, Rust), which isn't in git, built
+# and tested or from an earlier build of the same sources, assembles what
+# ships into _site/ with the newest release of the extension, and on main
+# also uploads the model for wasm/fetch.sh.
 #
 # deploy: main only (a push, a dispatch, or a call from another workflow),
 # never a pull request. It needs Pages set to deploy from GitHub Actions.
@@ -32,7 +42,63 @@ permissions:
   contents: read
 
 jobs:
+  extension:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    # Mozilla may take 20 minutes before web-ext gives up on it.
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    # Holds Mozilla's key and secret, for main alone.
+    environment:
+      name: extension-signing
+      deployment: false
+    concurrency:
+      group: extension
+      cancel-in-progress: false
+      queue: max
+    # A call from the data bot only waits here for its turn. It changes no
+    # code, so it signs nothing, but the site it builds must have what a run
+    # before it is still having signed.
+    steps:
+      # The whole history: signing checks that the commit is on main.
+      - uses: actions/checkout@v7
+        if: inputs.ref == ''
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Get the employee model
+        id: model
+        if: inputs.ref == ''
+        uses: ./.github/actions/employee-model
+
+      - name: Compare the extension with its newest release
+        id: compare
+        if: inputs.ref == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          changed=$(.github/scripts/extension-changed.sh)
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+      # Signing builds the model itself, twice.
+      - name: Install the model's tools
+        if: steps.compare.outputs.changed == 'yes' && steps.model.outputs.cached == 'true'
+        uses: ./.github/actions/model-tools
+
+      - name: Sign and release the extension
+        if: steps.compare.outputs.changed == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEB_EXT_API_KEY: ${{ secrets.WEB_EXT_API_KEY }}
+          WEB_EXT_API_SECRET: ${{ secrets.WEB_EXT_API_SECRET }}
+        run: extension/sign.sh --release
+
   build:
+    needs: extension
+    # Also when the extension's job failed, or was skipped (a pull request).
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.checkout.outputs.commit }}
@@ -43,85 +109,12 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      # Every file the model's build reads, with its blob id, as at the
-      # checked-out commit. The list's hash keys the build's cache, so a
-      # restored build is one of exactly these sources, and on main the list
-      # goes up with the build for wasm/fetch.sh to check a checkout against.
-      - name: List the employee model's sources
-        id: sources
-        run: |
-          list=$RUNNER_TEMP/model-sources.txt
-          git ls-tree -r HEAD -- wasm/src wasm/Cargo.toml wasm/Cargo.lock wasm/rust-toolchain.toml wasm/rustfmt.toml wasm/build.sh > "$list"
-          echo "hash=$(sha256sum < "$list" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore the employee model build
+      - name: Get the employee model
         id: model
-        uses: actions/cache@v6
-        with:
-          path: js/wasm
-          key: employee-model-${{ runner.os }}-${{ steps.sources.outputs.hash }}
+        uses: ./.github/actions/employee-model
 
-      # The versions build.sh insists on: wasm-bindgen from Cargo.lock,
-      # wasm-opt from build.sh itself.
-      - name: Read pinned tool versions
-        id: pins
-        if: steps.model.outputs.cache-hit != 'true'
-        run: |
-          bindgen=$(awk '$0 == "name = \"wasm-bindgen\"" { getline; gsub(/[^0-9.]/, "", $3); print $3 }' wasm/Cargo.lock)
-          wasm_opt=$(sed -n 's/^wasm_opt_want=//p' wasm/build.sh)
-          echo "bindgen=$bindgen" >> "$GITHUB_OUTPUT"
-          echo "wasm_opt=$wasm_opt" >> "$GITHUB_OUTPUT"
-
-      - name: Install the Rust toolchain from rust-toolchain.toml
-        if: steps.model.outputs.cache-hit != 'true'
-        working-directory: wasm
-        run: rustup toolchain install
-
-      - name: Cache the crates and wasm/target
-        if: steps.model.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: "wasm -> target"
-
-      - name: Cache wasm-bindgen-cli
-        id: bindgen-cache
-        if: steps.model.outputs.cache-hit != 'true'
-        uses: actions/cache@v6
-        with:
-          path: ~/.wasm-bindgen
-          key: wasm-bindgen-cli-${{ steps.pins.outputs.bindgen }}-${{ runner.os }}
-
-      - name: Install wasm-bindgen-cli
-        if: steps.model.outputs.cache-hit != 'true' && steps.bindgen-cache.outputs.cache-hit != 'true'
-        working-directory: wasm
-        env:
-          BINDGEN: ${{ steps.pins.outputs.bindgen }}
-        run: cargo install --locked wasm-bindgen-cli --version "$BINDGEN" --root "$HOME/.wasm-bindgen"
-
-      - name: Install wasm-opt
-        if: steps.model.outputs.cache-hit != 'true'
-        env:
-          WASM_OPT: ${{ steps.pins.outputs.wasm_opt }}
-        run: |
-          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_$WASM_OPT/binaryen-version_$WASM_OPT-x86_64-linux.tar.gz" | tar -xz -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/binaryen-version_$WASM_OPT/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.wasm-bindgen/bin" >> "$GITHUB_PATH"
-
-      - name: Build the employee model
-        if: steps.model.outputs.cache-hit != 'true'
-        run: wasm/build.sh
-
-      - name: Test the employee model
-        if: steps.model.outputs.cache-hit != 'true'
-        working-directory: wasm
-        run: cargo test --lib --locked
-
-      - name: Start the model in Node
-        run: node .github/scripts/smoke-model.cjs
-
-      # The extension is not built here: Mozilla signs each Firefox version
-      # (extension/sign.sh), which goes up as a release's asset with
-      # Chrome's zip of the same build.
+      # The newest release's files: Firefox's, signed, and Chrome's zip of the
+      # same build.
       - name: Fetch the extension
         env:
           GH_TOKEN: ${{ github.token }}
@@ -140,11 +133,13 @@ jobs:
       # near the end of its 90 days.
       - name: Collect the employee model for wasm/fetch.sh
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          SOURCES: ${{ steps.model.outputs.sources }}
         run: |
           out=$RUNNER_TEMP/employee-model-wasm
           mkdir -p "$out"
           cp js/wasm/employee_model.js js/wasm/employee_model_bg.wasm "$out"/
-          { echo "# commit $(git rev-parse HEAD)"; cat "$RUNNER_TEMP/model-sources.txt"; } > "$out/sources.txt"
+          { echo "# commit $(git rev-parse HEAD)"; cat "$SOURCES"; } > "$out/sources.txt"
 
       - name: Upload the employee model for wasm/fetch.sh
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -156,8 +151,10 @@ jobs:
           if-no-files-found: error
 
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: build
+    # Without !cancelled() a failed extension job would skip this one too,
+    # though the build in between succeeded.
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -1,0 +1,51 @@
+name: Employee model tools
+description: Installs what wasm/build.sh needs, at the versions it insists on.
+
+# wasm-bindgen's version is in Cargo.lock, wasm-opt's in build.sh itself.
+runs:
+  using: composite
+  steps:
+    - name: Read pinned tool versions
+      id: pins
+      shell: bash
+      run: |
+        bindgen=$(awk '$0 == "name = \"wasm-bindgen\"" { getline; gsub(/[^0-9.]/, "", $3); print $3 }' wasm/Cargo.lock)
+        wasm_opt=$(sed -n 's/^wasm_opt_want=//p' wasm/build.sh)
+        echo "bindgen=$bindgen" >> "$GITHUB_OUTPUT"
+        echo "wasm_opt=$wasm_opt" >> "$GITHUB_OUTPUT"
+
+    - name: Install the Rust toolchain from rust-toolchain.toml
+      shell: bash
+      working-directory: wasm
+      run: rustup toolchain install
+
+    - name: Cache the crates and wasm/target
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: "wasm -> target"
+        # One cache for every job, where each would have its own.
+        shared-key: employee-model
+
+    - name: Cache wasm-bindgen-cli
+      id: bindgen-cache
+      uses: actions/cache@v6
+      with:
+        path: ~/.wasm-bindgen
+        key: wasm-bindgen-cli-${{ steps.pins.outputs.bindgen }}-${{ runner.os }}
+
+    - name: Install wasm-bindgen-cli
+      if: steps.bindgen-cache.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: wasm
+      env:
+        BINDGEN: ${{ steps.pins.outputs.bindgen }}
+      run: cargo install --locked wasm-bindgen-cli --version "$BINDGEN" --root "$HOME/.wasm-bindgen"
+
+    - name: Install wasm-opt
+      shell: bash
+      env:
+        WASM_OPT: ${{ steps.pins.outputs.wasm_opt }}
+      run: |
+        curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_$WASM_OPT/binaryen-version_$WASM_OPT-x86_64-linux.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+        echo "$RUNNER_TEMP/binaryen-version_$WASM_OPT/bin" >> "$GITHUB_PATH"
+        echo "$HOME/.wasm-bindgen/bin" >> "$GITHUB_PATH"
