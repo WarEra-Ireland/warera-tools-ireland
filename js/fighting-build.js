@@ -3870,11 +3870,17 @@ const FightingBuildTool = (() => {
 
   // One unsaved search for the dashboard. Share the in-flight market load
   // with the full tool, without replacing a saved search or its settings.
+  // The last one's picks stand until they no longer hold and another search
+  // has ended; `again`: searched whatever is kept.
+  const keptPicks = FightingKeptPicks.create({ storage: () => localStorage,
+    tag: EmployeeKeptPlan.hash([...document.querySelectorAll('script[src*="js/"]')].map(s => s.getAttribute('src')).filter(src => /employee|economy|manager|skill|fighting/.test(src)).join()) });
   let preview = null;
-  async function previewBuilds(player, update) {
+  async function previewBuilds(player, update, { again = false } = {}) {
     preview?.worker?.terminate();
     const job = preview = { player, update, at: Date.now(), generation: toolCacheGeneration,
       load: EmployeeModel.ready.then(() => loadMarket(player)) };
+    const kept = again ? null : keptPicks.get(player._id);
+    if (kept) update({ ...kept, running: false });
     try {
       const source = await job.load;
       if (preview !== job) return;
@@ -3884,6 +3890,9 @@ const FightingBuildTool = (() => {
       const stored = readManualStore()[source.profile.userId];
       const draft = stored ? FightingCompare.cleanStrategy(source, stored) : FightingCompare.importBuild(snapshot);
       const own = FightingCore.evaluateStrategy(ownPhaseGear(FightingCompare.withManualGear(loaded, draft)), draft);
+      const leftOut = leftOutText(source), now = { snapshot, damage: own.figures.dailyDamage, sign: FightingKeptPicks.signOf(source, stored) };
+      if (kept && !leftOut && FightingKeptPicks.holds(kept, now)) return;
+      if (kept) update({ ...kept, running: true });
       const worker = job.worker = new Worker(WORKER_URL);
       worker.onerror = () => {
         worker.terminate();
@@ -3894,8 +3903,14 @@ const FightingBuildTool = (() => {
         if (!running) { worker.terminate(); job.worker = null; }
         if (job !== preview) return;
         if (result.infeasible.length) return update({ error: result.infeasible.join(' ') });
-        update({ snapshot, damage: own.figures.dailyDamage, running, leftOut: leftOutText(source),
-          picks: FightingSearch.pickRoles(result.frontier, snapshot.settings) });
+        // A search's first picks are far from its last: the kept ones stay until then.
+        if (kept && running) return;
+        const picks = FightingSearch.pickRoles(result.frontier, snapshot.settings);
+        if (!running && !job.cut && !leftOut) {
+          for (const p of picks) if (p.candidate) p.detail = FightingCore.evaluateStrategy(snapshot, p.candidate.strategy);
+          keptPicks.keep(player._id, { ...now, picks });
+        }
+        update({ snapshot, damage: now.damage, running, leftOut, picks });
       };
       worker.postMessage({ snapshot, seed: SEED, ms: INITIAL_MS });
     } catch (error) {
@@ -3945,7 +3960,7 @@ const FightingBuildTool = (() => {
       if (mine !== loadToken) return;
       step(5, 'done', { sub: '' });
       // Finish the preview at its latest round before using the full worker pool.
-      shared?.worker?.postMessage({ stop: true });
+      if (shared?.worker) { shared.cut = true; shared.worker.postMessage({ stop: true }); }
       market = loaded;
       setStatus('');
       // A fresh load starts with the skills as they are; unlock any to let the search move points.

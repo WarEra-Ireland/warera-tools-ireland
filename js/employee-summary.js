@@ -1174,9 +1174,13 @@ const EmployeeSummary = (() => {
       return groups?.length === jobs.length ? { status: 'done', result: { groups }, kept: true } : ask();
     }
     // One that failed may do better on the next load, so then none is kept.
-    function keepValues(kind, key, batch) {
-      if (batch.status === 'done' && !batch.kept && batch.result.groups.every(g => g.valid !== false)) host.keptValues?.()?.set(kind, key, batch.result.groups);
+    function keepValues(kind, key, batch, groups = batch.result?.groups) {
+      if (batch.status === 'done' && !batch.kept && batch.result.groups.every(g => g.valid !== false)) host.keptValues?.()?.set(kind, key, groups);
     }
+    // All the feed reads of a card is its value. The rest of its quote, the
+    // plan with everyone's tools in it, takes 20 MB for 35 people, more than
+    // a browser stores.
+    const onlyValues = batch => batch.result?.groups.map(g => ({ quotes: g.quotes?.map(q => ({ value: q?.value })) }));
     // What those values go by besides the team, prices and planner inputs:
     // the plan, and the cards each training may bring. The verdicts also go by
     // whether the trainings had their values with moves in yet.
@@ -1492,7 +1496,7 @@ const EmployeeSummary = (() => {
           return result ? { ...r, value: result.value, outlook: result } : { ...r, pricing: 'fallback' };
         });
         feedMemo.published = true;
-        if (jobs.length) keepValues('feed', feedKey(jobs), batch);
+        if (jobs.length) keepValues('feed', feedKey(jobs), batch, onlyValues(batch));
       }
       // Hire rows follow today's reroll prices, which rerolls done today
       // raise, today's scouts and the plan's moves, with or without trainings

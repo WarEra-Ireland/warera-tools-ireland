@@ -444,7 +444,7 @@ const DashboardTool = (() => {
     svg.addEventListener('mouseleave', () => { hl.style.display = 'none'; tip.style.opacity = 0; });
   }
 
-  function fillFighting(full, v) {
+  function fillFighting(full, v, refresh) {
     const card = body('fighting');
     let selected = 'selfFunding', phase = 0, latest;
     function draw() {
@@ -467,9 +467,11 @@ const DashboardTool = (() => {
       if (!v.live()) return;
       v.setNote('fighting', result.running ? 'Searching…' : '');
       if (result.error) { latest = null; return v.setError('fighting', result.error); }
-      if (!latest) {
+      // Kept picks and the full tool's say nothing of what didn't load.
+      const leftOut = result.leftOut ?? latest?.leftOut ?? '';
+      if (!latest || leftOut !== latest.leftOut) {
         const tabs = result.picks.map(p => `<button type="button" data-role="${p.role}">${p.label.replace(' spender', '')}</button>`);
-        v.setBody('fighting', `${gapsHtml(result.leftOut)}<div class="fb-switch" role="group" aria-label="Spending level">${tabs.join('')}</div>
+        v.setBody('fighting', `${gapsHtml(leftOut)}<div class="fb-switch" role="group" aria-label="Spending level">${tabs.join('')}</div>
           <div class="dash-fight-result"></div>`);
         card.onclick = e => {
           const button = e.target.closest('button');
@@ -480,9 +482,9 @@ const DashboardTool = (() => {
           if (button.dataset.fbPhase != null) card.querySelector('[data-fb-phase][aria-pressed=true]')?.focus({ preventScroll: true });
         };
       }
-      latest = result;
+      latest = { ...result, leftOut };
       draw();
-    });
+    }, { again: refresh });
   }
 
   /* ── Card: Military Unit ─────────────────────────────────────────── */
@@ -813,7 +815,7 @@ const DashboardTool = (() => {
       fillMigration(full, v);
       fillProducts(full, v);
       fillTraining(full, v, refresh);
-      fillFighting(full, v);
+      fillFighting(full, v, refresh);
     } catch (e) {
       if (!live()) return;
       $grid.innerHTML = '';

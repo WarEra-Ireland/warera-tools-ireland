@@ -52,7 +52,7 @@ const EmployeeKeptValues = (() => {
   const ENDLESS = new Map([['Infinity', Infinity], ['-Infinity', -Infinity]]);
   const pack = value => JSON.stringify(value, (k, v) => v === Infinity || v === -Infinity ? { endless: String(v) } : v);
   // Whether a value as text is sure to be longer than TOO_LONG, without
-  // writing it out: what every training of a big team may bring takes 50 MB.
+  // writing it out, which for tens of MB takes a while.
   function tooLong(value) {
     let least = 0;
     try {

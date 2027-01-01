@@ -81,6 +81,7 @@ js/
   fighting-core.js     Fighting build core: pure evaluateStrategy (damage, costs, ledger, pill phases)
   fighting-search.js   Fighting build search: deterministic, resumable frontier and role picks
   fighting-store.js    Saved fighting build snapshots (localStorage, JSON export/import)
+  fighting-kept-picks.js The Dashboard card's last picks, kept in the browser, and whether they still hold
   fighting-progress.js Latest search inputs and per-worker checkpoints (IndexedDB)
   fighting-replay.js   A search's inputs as a file, and checks that a replay of it matches
   fighting-snapshot.js Fighting build input snapshot: the optimiser's only fetcher
