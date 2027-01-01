@@ -21,12 +21,15 @@
  *  A slot somebody is about to be hired into is kept for them: where a paid
  *  hand of candidates waits, and where someone was fired to be replaced. No
  *  plan moves anyone into it (held), and hiring there comes first, since a
- *  hand can't be hired from once its company is full. The site hears of the
- *  same slots through the settings (`slots-kept`).
+ *  hand can't be hired from once its company is full. A hand nobody of is
+ *  good enough keeps its slot too, but what it takes is a reroll: that is
+ *  one of the steps energy is spent on, and waits for the energy. The site
+ *  hears of the same slots through the settings (`slots-kept`).
  *
  *  take(list, from, held)   a new list of steps, from the summary; from: when the reading behind it began; held: the slots its plan kept
  *  held()               the companies whose free slot is kept for a hire
  *  hold(company), release(company)   a hand waits there: false when nobody of it was worth hiring; nobody of it is
+ *  weak(company, is)    whether the hand that waits there is to be rerolled, as it was judged: known until there is another hand
  *  again(ms)            has the team read again after that long, or sooner for something done meanwhile
  *  unseen(entries, from)    whether the companies as read from then on lack what the game has accepted already
  *  listHtml()           the list as Employee Training shows it, '' without one
@@ -105,6 +108,19 @@ const Guide = (() => {
     if (heard?.fresh || clash()) outdated();
   });
 
+  // The companies whose paid hand is to be rerolled. Among the settings: after a reload nobody is to be sent to such a hand again.
+  const weakKey = () => `weak-hands:${Player.me()?._id}`;
+  const weakOnes = () => new Set(Bridge.get(weakKey(), []));
+  // False when that was known.
+  function setWeak(ids) {
+    const was = weakOnes();
+    if (team) team.weak = new Set(ids);
+    if (!Player.me() || ids.length === was.size && ids.every(id => was.has(id))) return false;
+    Bridge.set(weakKey(), ids);
+    return true;
+  }
+  const notWeak = id => setWeak([...weakOnes()].filter(x => x !== id));
+
   // Keeps count of the paid hands by one of the game's answers: true when it says something of them.
   function handsOf(name, { input, data }) {
     const company = String(input?.companyId);
@@ -113,8 +129,9 @@ const Guide = (() => {
       paid = new Set(data.map(String));
       listed = true;
       for (const id of released) if (!paid.has(id)) released.delete(id);
-    } else if (name === 'employee.recruit' || name === 'employee.rerollAll') { paid.add(company); released.delete(company); }
-    else if (name === 'employee.hire') { paid.delete(company); vacated.delete(company); released.delete(company); }
+      setWeak([...weakOnes()].filter(id => paid.has(id)));
+    } else if (name === 'employee.recruit' || name === 'employee.rerollAll') { paid.add(company); released.delete(company); notWeak(company); }
+    else if (name === 'employee.hire') { paid.delete(company); vacated.delete(company); released.delete(company); notWeak(company); }
     else return false;
     if (team) team.paid = paid;
     return true;
@@ -151,14 +168,17 @@ const Guide = (() => {
   }
   const room = id => { const c = team.companies[id]; return !!c && !c.off && c.staff < c.cap; };
 
-  // Hiring into a kept slot is the first thing to do, whether or not the list has it.
+  // Hiring into a kept slot is the first thing to do, whether or not the list has it; rerolling for it, the first to spend energy on.
   function claim() {
     for (const id of held()) {
       const own = s => s.kind === 'replace' && s.company === id && team.people[s.emp]?.gone && !isDone(s);
       if (!room(id) || list.steps.some(own)) continue;
-      const key = `recruit:${id}`, was = list.steps.find(s => s.id === key), sub = paid.has(id) ? 'Candidates are waiting' : `In place of ${vacated.get(id)}`;
-      if (was?.group === 'now' && was.sub === sub) continue;
-      list.steps = [{ ...was, id: key, group: 'now', kind: 'recruit', company: id, sub }, ...list.steps.filter(s => s !== was)];
+      const key = `recruit:${id}`, was = list.steps.find(s => s.id === key), weak = paid.has(id) && team.weak.has(id), group = weak ? 'energy' : 'now';
+      const sub = weak ? 'No candidate is good enough: Reroll all, 10 energy' : paid.has(id) ? 'Candidates are waiting' : `In place of ${vacated.get(id)}`;
+      if (was?.group === group && was.sub === sub) continue;
+      const others = list.steps.filter(s => s !== was), first = weak ? others.findIndex(s => s.group === 'energy') : 0;
+      others.splice(first < 0 ? others.length : first, 0, { ...was, id: key, group, kind: 'recruit', company: id, sub });
+      list.steps = others;
     }
   }
 
@@ -184,6 +204,12 @@ const Guide = (() => {
     share();
     // The slot may be of use to someone else.
     if (list?.held.includes(id)) outdated();
+  }
+
+  function weak(id, is) {
+    if (!(is ? setWeak([...new Set([...weakOnes(), id])]) : notWeak(id)) || !list) return;
+    claim();
+    settle();
   }
 
   // A plan that gives a tool the player turns out not to have is made again,
@@ -251,6 +277,7 @@ const Guide = (() => {
     later = new Set();
     team = GuideRules.follow(list, facts);
     team.paid = paid;
+    team.weak = weakOnes();
     const heard = hear(early.filter(x => x.at >= from));
     early = [];
     claim();
@@ -852,7 +879,7 @@ const Guide = (() => {
   /** What the guide is at, in words; for the diagnostics. */
   const report = () => `${!list ? 'no steps yet' : `${list.steps.length} steps, ${finished.size} done, ${skipped.size} skipped`}${on ? `, at ${current?.split(':')[0]} (${aimed?.key ?? 'not looked'}, ${target ? 'marked' : 'nothing marked'})` : ', off'}, ${told(whole)} at the whole page, ${told(quick)} after a change${trouble ? `, can't look: ${trouble}` : ''}`;
 
-  return { css: LIST_CSS, mount, take, held, hold, release, again(ms) { must = true; readAgain(ms); },
+  return { css: LIST_CSS, mount, take, held, hold, release, weak, again(ms) { must = true; readAgain(ms); },
     unseen: (entries, from) => GuideRules.unseen(GuideRules.readOf(entries, from), facts), listHtml, press, keep, report, start, stop, skip,
     active: () => on,
     /** Whether it says what to press in this open window, or what is waited for there. One it hasn't looked at yet counts, as it is about to. */

@@ -9,8 +9,9 @@
  *  as facts, each what is now true ({ at, emp, company } someone works
  *  there; { at, company, item } it makes that; …), so that they can be laid
  *  over a newer read of the team that doesn't show them yet. The team's
- *  `paid` is the companies where a paid hand of candidates waits, which
- *  whoever follows the game's own list of them keeps.
+ *  `paid` is the companies where a paid hand of candidates waits, `weak`
+ *  those of them where nobody of it is good enough, so that it takes a
+ *  reroll: whoever follows the game's own list of them keeps both.
  *
  *    follow(list, facts)             the team of a list with the facts laid over it
  *    factsOf(name, input, data, team, at)   what an answer of the game's says
@@ -62,7 +63,7 @@ const GuideRules = (() => {
 
   /** The team of a list, with the facts it may not show yet laid over it. */
   function follow(list, facts = []) {
-    const team = { list, people: structuredClone(list.people), companies: structuredClone(list.companies), spent: 0, trained: new Set(), hired: new Map(), worked: new Map(), paid: new Set() };
+    const team = { list, people: structuredClone(list.people), companies: structuredClone(list.companies), spent: 0, trained: new Set(), hired: new Map(), worked: new Map(), paid: new Set(), weak: new Set() };
     for (const f of facts) {
       if (f.at < list.at - BEHIND) continue;
       // A hand or a pick from before the last card the list shows, a hire or a turn of work the list has already counted is not laid over it again.
@@ -207,11 +208,14 @@ const GuideRules = (() => {
     return value == null ? null : Math.max(0, value - team.spent);
   }
 
+  // Whether a hand waits there that somebody can be hired from without a reroll, as far as is known.
+  const ready = (team, company) => team.paid.has(company) && !team.weak.has(company);
+
   /** Whether a step takes energy the player doesn't have now. False with no reading. */
   function short(step, team, now = Date.now()) {
     const energy = energyNow(team, now), p = team.people[step.emp];
     if (energy == null || energy + 1e-9 >= COST) return false;
-    return step.kind === 'train' ? !p?.hand : step.kind === 'recruit' ? !team.paid.has(step.company) : step.kind === 'replace' && !(p?.gone && team.paid.has(step.company));
+    return step.kind === 'train' ? !p?.hand : step.kind === 'recruit' ? !ready(team, step.company) : step.kind === 'replace' && !(p?.gone && ready(team, step.company));
   }
 
   // --- The steps ---
@@ -327,13 +331,14 @@ const GuideRules = (() => {
       if (pick.act === 'empty') return stage('nobody', 'Nobody here is worth hiring. Leave the slot empty: press Skip.', null, { stuck: true });
       if (pick.act !== 'reroll') return stage('hand', 'Read the line under the candidates.');
       const again = button('reroll');
-      return unpaid() || stage('reroll', `Nobody here is good enough. Press Reroll all: ${COST} energy.`, again && !again.off ? again.at : null);
+      if (unpaid()) return stage('energy', `Nobody here is good enough, and Reroll all takes ${COST} energy${wait != null ? `: you have that in ${duration(wait)}` : ''}. Close this window for now.`, wayOut());
+      return stage('reroll', `Nobody here is good enough. Press Reroll all: ${COST} energy.`, again && !again.off ? again.at : null);
     };
     const recruit = company => {
       if (top?.kind === 'recruit') return top.company === company ? hire() : shut();
       if (top) return shut();
       const c = team.companies[company], at = seen.recruits.find(r => r.company === company), name = placeOf(team, company), dealt = at?.dealt || team.paid.has(company);
-      return (dealt ? null : unpaid()) || (c && c.staff >= c.cap ? stage('full', `${name} is full. Skip this step.`, null, { stuck: true })
+      return (dealt && !team.weak.has(company) ? null : unpaid()) || (c && c.staff >= c.cap ? stage('full', `${name} is full. Skip this step.`, null, { stuck: true })
         : onPage(at, company, dealt ? `Press Pick a candidate in ${name}.` : `Press Recruit in ${name}: ${COST} energy.`, 'recruit'));
     };
     const card = () => {

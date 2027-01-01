@@ -13,7 +13,8 @@
  *  the employees were read before its slot came free, so they are read
  *  again, once a hand. So they are when the plan moves someone into the
  *  hand's slot: the hand is paid for, so the slot is kept for it and the
- *  plan made again (Guide.hold).
+ *  plan made again (Guide.hold). The guide is told when a hand is to be
+ *  rerolled, so as not to lead back to it before there is energy for that.
  *
  *  Every reroll costs the same 10 energy, but the day's spare energy goes
  *  first, then what trainings would have had, so the hands rerolled today
@@ -101,7 +102,9 @@ const HireMarks = (() => {
           return;
         }
         hand = h;
-        if (HireRules.pick(h).act === 'empty' && !h.taker) Guide.release(q.company);
+        const { act } = HireRules.pick(h);
+        if (act === 'empty' && !h.taker) Guide.release(q.company);
+        Guide.weak(q.company, act === 'reroll');
         tookNow();
         marks.changed();
       }, e => { if (asked === key) { hand = { error: e.message || String(e) }; marks.changed(); } });
