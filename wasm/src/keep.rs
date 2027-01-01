@@ -848,6 +848,8 @@ struct Stores {
     /// trait, and the newcomer, whose wage only the wage traits read.
     after: HashMap<(RosterKey, usize, usize, NewcomerKey), Option<f64>>,
     sets: Recent<(RosterKey, u64), Rc<FreshSet>>,
+    /// `emptied_rate`'s, by company and the value of energy, by bits.
+    emptied: HashMap<(usize, u64), f64>,
     /// What `row` reads of each employee's retention.
     retained: HashMap<usize, Retained>,
 }
@@ -877,7 +879,13 @@ const SETS_KEPT: usize = 128;
 /// time (both genders x 1..=`Hire::MAX_STAT`).
 struct Warming {
     key: RosterKey,
+    /// The roster's groups, then the company's with nobody there
+    /// (`emptied_rate`'s) where those are asked for.
     groups: Vec<Group>,
+    /// How many are the roster's: the others have no coworkers to read.
+    staffed: usize,
+    /// Whether the groups with nobody there are asked for.
+    emptied: bool,
     group: usize,
     builder: Option<OwnTablesBuilder>,
     tables_done: bool,
@@ -1059,6 +1067,7 @@ impl Session {
                 impacts: HashMap::new(),
                 after: HashMap::new(),
                 sets: Recent::new(SETS_KEPT),
+                emptied: HashMap::new(),
                 retained: HashMap::new(),
             },
             warming: None,
@@ -1301,6 +1310,18 @@ impl Session {
             }
             coworkers.push(rows);
         }
+        self.set_of(&groups, coworkers, alt, rate, management)
+    }
+
+    /// The paid hand dealt from `groups`, whose coworkers are `coworkers`.
+    fn set_of(
+        &self,
+        groups: &[Group],
+        coworkers: Vec<CoworkerRows>,
+        alt: f64,
+        rate: Rate,
+        management: f64,
+    ) -> FreshSet {
         let read = groups
             .iter()
             .zip(coworkers)
@@ -1329,21 +1350,38 @@ impl Session {
     /// One step of building employee `employee`'s fresh set (the company
     /// without them) ahead of their row; true once it is ready.
     pub fn prepare(&mut self, employee: usize) -> Result<bool, &'static str> {
-        Ok(self.prepare_set((self.company_of(employee)?, Some(employee))))
+        Ok(self.warm((self.company_of(employee)?, Some(employee)), false))
     }
 
-    /// One step of building the fresh set of roster `key`; true once it is
-    /// ready.
+    /// One step of building the fresh set of roster `key` and what a
+    /// candidate there reads (`alone_cost`); true once they are ready.
     pub fn prepare_set(&mut self, key: RosterKey) -> bool {
+        self.warm(key, true)
+    }
+
+    fn warm(&mut self, key: RosterKey, emptied: bool) -> bool {
         let employees = self.data.roster(key);
         let mut w = match self.warming.take() {
-            Some(w) if w.key == key => w,
+            Some(w) if w.key == key && w.emptied == emptied => w,
             _ => {
-                let groups = self.data.groups(&self.data.places[key.0], &employees);
-                Warming { key, groups, group: 0, builder: None, tables_done: false, row: 0 }
+                let c = &self.data.places[key.0];
+                let mut groups = self.data.groups(c, &employees);
+                let staffed = if employees.is_empty() { 0 } else { groups.len() };
+                if emptied && staffed > 0 && c.capacity >= 2.0 {
+                    groups.extend(self.data.groups(c, &[]));
+                }
+                Warming {
+                    key,
+                    groups,
+                    staffed,
+                    emptied,
+                    group: 0,
+                    builder: None,
+                    tables_done: false,
+                    row: 0,
+                }
             }
         };
-        let coworkers = !employees.is_empty();
         loop {
             let Some(g) = w.groups.get(w.group) else { return true };
             if !w.tables_done {
@@ -1361,7 +1399,7 @@ impl Session {
                 break;
             }
             let stats = Hire::MAX_STAT as usize;
-            if !coworkers || w.row >= 2 * stats {
+            if w.group >= w.staffed || w.row >= 2 * stats {
                 w.group += 1;
                 w.tables_done = false;
                 w.row = 0;
@@ -1540,15 +1578,34 @@ impl Session {
     }
 
     /// What one employee alone in roster `key`'s company keeps empty, in PP
-    /// a day: its other seats, each at what the slot there earns rerolling
-    /// to the bar at `alt`, the rate a hire's own seat is charged. None
-    /// for a company of one seat.
+    /// a day: its other seats, each at what a slot earns there rerolling to
+    /// the bar at `alt` with nobody else in the company, as on the days they
+    /// are alone. Not at the roster's own rate: a coworker a hire would harm
+    /// today (another Talks to Machines holder) has gone by then. None for a
+    /// company of one seat.
     fn alone_cost(&mut self, key: RosterKey, alt: f64) -> Option<f64> {
         let seats = self.data.places[key.0].capacity - 1.0;
         if !(seats >= 1.0) {
             return None;
         }
-        let rate = self.fresh_set(key, alt).rate;
+        let rate = if self.data.roster(key).is_empty() {
+            self.fresh_set(key, alt).rate
+        } else {
+            self.emptied_rate(key.0, alt)
+        };
         (rate > 0.0).then_some(seats * rate)
+    }
+
+    /// The rate of `fresh_set` in `company` with everyone there gone.
+    fn emptied_rate(&mut self, company: usize, alt: f64) -> f64 {
+        let key = (company, alt.to_bits());
+        if let Some(&rate) = self.kept.emptied.get(&key) {
+            return rate;
+        }
+        let groups = self.data.groups(&self.data.places[company], &[]);
+        let coworkers = groups.iter().map(|_| CoworkerRows::default()).collect();
+        let rate = self.set_of(&groups, coworkers, alt, Rate::Reroll, 0.0).rate;
+        self.kept.emptied.insert(key, rate);
+        rate
     }
 }
