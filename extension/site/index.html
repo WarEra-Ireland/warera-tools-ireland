@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Irish tools in the game · War Era browser extension</title>
-<meta name="description" content="A free browser extension for War Era: the best training card, craft and hire marked on the game's own pages, and what each fighter has left. For Firefox, Chrome and Brave.">
+<meta name="description" content="A free browser extension for War Era: the best training card, craft and hire marked on the game's own pages, and what each fighter has left. For Firefox and Chrome.">
 <meta property="og:title" content="The Irish tools, inside the game">
-<meta property="og:description" content="A free browser extension for War Era. For Firefox on a computer or an Android phone, and Chrome or Brave on a computer.">
+<meta property="og:description" content="A free browser extension for War Era. For Firefox on a computer or an Android phone, and Chrome on a computer.">
 <meta property="og:image" content="https://we.hawtre.net/extension/art/share.png">
 <meta property="og:url" content="https://we.hawtre.net/extension/">
 <meta name="twitter:card" content="summary_large_image">
@@ -249,7 +249,7 @@
       <h1>The Irish tools, inside the game</h1>
       <p class="soft">A free browser extension for War Era. It marks the training card, craft and candidate worth taking, right where you pick them.</p>
       <div class="get"><a class="button" id="get" href="#install">Install the extension</a><a href="#bars">See what it does</a></div>
-      <p class="small">For Firefox on a computer or an Android phone, and Chrome or Brave on a computer.</p>
+      <p class="small">For Firefox on a computer or an Android phone, and Chrome on a computer.</p>
     </div>
     <figure class="game">
       <header>Train <button type="button" class="switch" role="switch" aria-checked="true"><svg class="flag" aria-hidden="true"><use href="#flag"/></svg>Irish tools<i aria-hidden="true"></i></button></header>
@@ -789,7 +789,7 @@
           <li>Open <b>menu → Extensions → Irish tools</b> and press <b>Allow</b> if it asks. Firefox doesn't tell you when it's waiting for that.</li>
           <li>Open the game, or reload its tab.</li>
         </ol>
-        <div class="note"><p><strong>It updates itself</strong>Firefox gets new versions from the store.</p><p><strong>Only Firefox, on a phone</strong>Chrome and Brave on Android have no extensions.</p></div>
+        <div class="note"><p><strong>It updates itself</strong>Firefox gets new versions from the store.</p><p><strong>Only Firefox, on a phone</strong>Chrome on Android has no extensions.</p></div>
       </div>
       <details class="by-file" open><summary hidden>Install the signed file instead</summary><div class="way">
         <ol class="steps">
@@ -799,7 +799,7 @@
           <li>Open <b>menu → Extensions → Irish tools</b> and press <b>Allow</b> if it asks. Firefox doesn't tell you when it's waiting for that.</li>
           <li>Open the game, or reload its tab.</li>
         </ol>
-        <div class="note"><p><strong>It updates itself</strong>Firefox installs new versions for you.</p><p><strong>Only Firefox, on a phone</strong>Chrome and Brave on Android have no extensions.</p></div>
+        <div class="note"><p><strong>It updates itself</strong>Firefox installs new versions for you.</p><p><strong>Only Firefox, on a phone</strong>Chrome on Android has no extensions.</p></div>
       </div></details>
     </div>
 
@@ -890,7 +890,7 @@
   if (own === 'chrome') get.textContent = 'Install for Chrome';
   if (own === 'android' && !firefox) other.textContent = 'On a phone it needs Firefox. Open this page there to install it.';
   if (!own) other.textContent = apple ? "iPhones and iPads can't run it. Open this page on a computer, or in Firefox on an Android phone."
-    : "This browser can't run it. Open this page in Firefox, Chrome or Brave.";
+    : "This browser can't run it. Open this page in Firefox or Chrome.";
   other.hidden = !other.textContent;
 
   // Addresses to copy: the signed add-on's, to open in Firefox, and the

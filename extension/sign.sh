@@ -146,5 +146,5 @@ if [[ -n $release ]]; then
   zip=extension/dist/irish-tools-$version.zip
   gh release create "extension-v$version" "$xpi" "$zip" --target "$commit" --latest=false \
     --title "Extension $version" \
-    --notes "The in-game tools as a browser extension, built from $commit: for Firefox, signed by Mozilla; for Chrome and Brave, a zip to load unpacked. Install either from $(setting installPage)."
+    --notes "The in-game tools as a browser extension, built from $commit: for Firefox, signed by Mozilla; for Chrome, a zip to load unpacked. Install either from $(setting installPage)."
 fi

@@ -9,7 +9,7 @@ wasm/fetch.sh                  # the employee model CI built (or wasm/build.sh, 
 node extension/build.cjs       # extension/dist/firefox/ and extension/dist/chrome/
 ```
 
-- **Chrome or Brave**: `chrome://extensions`, Developer mode, "Load unpacked", `extension/dist/chrome/`. After a build press the extension's reload button, then load the game's page again.
+- **Chrome**: `chrome://extensions`, Developer mode, "Load unpacked", `extension/dist/chrome/`. After a build press the extension's reload button, then load the game's page again.
 - **Firefox**: `about:debugging`, This Firefox, "Load Temporary Add-on", `extension/dist/firefox/manifest.json`.
 - **Firefox on Android**: `extension/android-dev.sh`, with the phone connected over adb.
 
