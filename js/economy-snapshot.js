@@ -215,7 +215,8 @@ const EconomySnapshot = (() => {
    *  trainings: { total: [{ value, company, employee }] } }:
    *  a company the model can't value (its roster or manager didn't load)
    *  has days null; notPlanned is Employee Training's reason for not
-   *  planning it (it's valued all the same).
+   *  planning it (it's valued all the same), and null for one that only has
+   *  nobody in it: its day is its engine's alone, and a plan may run it.
    *  A day is the model's first projected day with no trainings in it:
    *  energy pays for those separately (EconomyCore.day). It's a steady day,
    *  so it leaves out Recruiter's scouts for a seat that opens: they come
@@ -228,7 +229,8 @@ const EconomySnapshot = (() => {
     const snapshotOf = of => modelled(of, market, now, { scouts: false });
     const prepared = snapshotOf(team);
     const s = { ...prepared.snapshot, ppValue: market.ppValue };
-    for (const c of EP.withExclusions(s).companies) out.companies[c.id] = { notPlanned: c.excluded || null, days: null };
+    const empty = emptyIn(s, team);
+    for (const c of EP.withExclusions(s).companies) out.companies[c.id] = { notPlanned: !empty.has(c.id) && c.excluded || null, days: null };
     // The same team with every company working.
     const working = { ...team, companies: team.companies.map(EA.turnedOn) };
     const turnedOn = new Set(team.companies.filter((x, i) => x !== working.companies[i]).map(x => x.company._id));
@@ -277,14 +279,24 @@ const EconomySnapshot = (() => {
   }
 
   const modelled = (team, market, now, { scouts }) => EA.snapshotOf(team, market, EA.sanitize(null).settings, now, null, { scouts, trainings: false });
+  // The companies of `team`'s snapshot that only have nobody in them, by id.
+  // The planner leaves one as it is unless it picks which companies run, but
+  // what it earns is known: what its engine makes. Not one whose region or
+  // product price didn't load: the model can't value any company without.
+  function emptyIn(snapshot, team) {
+    const filled = new Set([...snapshot.employees.map(e => e.company), ...team.companies.filter(x => x.rosterMissing).map(x => x.company._id)]);
+    return new Set(snapshot.companies.filter(c => !filled.has(c.id) && [c.margin, c.tax].every(Number.isFinite) && c.type && c.country && c.coreCountry).map(c => c.id));
+  }
   // The model's snapshot of `team` on normal days: someone away works in it
   // like everyone else, and has the days left the game gives, not those the
-  // absence leaves; no trainings to come, and no company left out. Over the
-  // same days: tools wear out in them, and spares follow.
+  // absence leaves; no trainings to come, and no company left out. One with
+  // nobody in it to report its bonus has the model work that out (`vacant`).
+  // Over the same days: tools wear out in them, and spares follow.
   function normalDays(snapshot, team) {
     const daysLeft = new Map(team.companies.flatMap(x => x.employees || []).map(e => [e._id, e.retireInDays]));
+    const staffed = new Set(snapshot.employees.map(e => e.company));
     return { ...snapshot, trainingQuota: 0,
-      companies: snapshot.companies.map(({ excluded, ...c }) => c),
+      companies: snapshot.companies.map(({ excluded, ...c }) => staffed.has(c.id) ? c : { ...c, vacant: true }),
       employees: snapshot.employees.map(({ awayHours, missedDays, ...e }) => ({ ...e, retireInDays: daysLeft.get(e.id) })) };
   }
 
@@ -467,7 +479,7 @@ const EconomySnapshot = (() => {
   // Each product is priced from as many of its latest trades as the employee model reads.
   const load = (player, given = {}) => Inputs.load(player, { ...given, sample: EC.PRICE_TRADES.sample });
 
-  return { teamOf, withSelfWork, marketOf, managementTotals, valueCompanies, normalDays, atTotal, waitingTrainings, keptTrainings, trainingsOf, productPricesOf, build, load, priceSample: EC.PRICE_TRADES.sample };
+  return { teamOf, withSelfWork, marketOf, managementTotals, valueCompanies, emptyIn, normalDays, atTotal, waitingTrainings, keptTrainings, trainingsOf, productPricesOf, build, load, priceSample: EC.PRICE_TRADES.sample };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = EconomySnapshot;

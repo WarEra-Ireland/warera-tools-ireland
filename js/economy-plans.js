@@ -102,13 +102,14 @@ const EconomyPlans = (() => {
   /*
    *  The team once the plan is followed: { on (the planned companies that
    *  run), goods (company to product), base (the model's snapshot),
-   *  arrangement }, those the planner leaves as they are in none of it. The
+   *  arrangement }, those the planner leaves as they are in none of it. An
+   *  empty company counts as planned (EconomySnapshot.emptyIn). The
    *  companies are on or off and make what the plan has them make; the
    *  employees are where they work today, and `arrangement` has where each
    *  goes. Normal days (EconomySnapshot.normalDays).
    */
   function followed(planning, snapshot, result) {
-    const left = new Set(result.excluded.map(x => x.company).filter(id => !snapshot.companies.find(c => c.id === id)?.vacant));
+    const empty = ES.emptyIn(snapshot, planning.team), left = new Set(result.excluded.map(x => x.company).filter(id => !empty.has(id)));
     const planned = snapshot.companies.filter(c => !left.has(c.id));
     const { enabled = [], disabled = [] } = result.running || {};
     const on = new Set(planned.filter(c => enabled.includes(c.id) || !c.disabled && !disabled.includes(c.id)).map(c => c.id));
