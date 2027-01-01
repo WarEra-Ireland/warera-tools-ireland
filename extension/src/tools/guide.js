@@ -218,7 +218,16 @@ const Guide = (() => {
   const planned = new Set();
   const missing = id => !planned.has(id) && (lost.get(id) > list.at || (tools?.at > list.at && !tools.ids.includes(id)));
   const wrong = () => !!list && GuideRules.lacks(list.steps, team, missing);
-  const check = () => { if (wrong()) { must = true; readAgain(0); } };
+  // The list that is made again for it, and since when. Its windows load the player's tools each time they open: that alone
+  // must not start the new plan over, or whoever opens them meanwhile never gets it.
+  let sought = null;
+  const seeking = () => sought?.list === list && (!!reading || TrainingView.since() >= sought.at);
+  function check() {
+    if (!wrong() || seeking()) return;
+    sought = { list, at: Date.now() };
+    must = true;
+    readAgain(0);
+  }
 
   // Has the team read again in `ms`, once no window is open; the last one to ask says when. Not when a reading has begun
   // since the last change, unless it `must` be.
@@ -271,7 +280,8 @@ const Guide = (() => {
   function take(next, from = next.at, kept = []) {
     // A plan being made again: the steps without it are not followed meanwhile.
     if (on && !next.ready) return;
-    if (wrong()) for (const id of list.steps.map(s => s.tool).filter(id => id && missing(id))) planned.add(id);
+    // Only a reading begun since could know of it.
+    if (wrong() && from >= sought?.at) for (const id of list.steps.map(s => s.tool).filter(id => id && missing(id))) planned.add(id);
     list = { ...next, steps: [...next.steps], held: kept };
     readFrom = from;
     later = new Set();
@@ -885,6 +895,6 @@ const Guide = (() => {
     /** Whether it says what to press in this open window, or what is waited for there. One it hasn't looked at yet counts, as it is about to. */
     leads: dialog => on && !trouble && (led.dialog && (dialog.contains(led.dialog) || led.dialog.contains(dialog)) ? led.leads : true),
     /** Whether a step waits for a list whose reading began at `from`, or later: that one is to be given as soon as it is ready. */
-    waits: from => on && behind() && from > changedAt,
+    waits: from => on && (behind() && from > changedAt || wrong() && from >= sought?.at),
     onChange(fn) { changes.add(fn); }, onStale(fn) { stale.add(fn); } };
 })();
