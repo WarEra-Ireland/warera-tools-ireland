@@ -1,14 +1,16 @@
 /*
  *  PILL CHECK
- *  Asks before the player hits in a battle with no pill taken, so that a
- *  forgotten one costs no damage. The press on Attack or Defend is held back
- *  from the game and a note by the button says what the pill would give; the
- *  player takes one, or says to fight without and presses again. The note
- *  presses nothing itself.
+ *  Asks before a player on a war build hits in a battle with no pill taken,
+ *  so that a forgotten one costs no damage. The press on Attack or Defend is
+ *  held back from the game and a note by the button says what the pill would
+ *  give; the player takes one, or says to fight without and presses again.
+ *  The note presses nothing itself.
  *
  *  Nothing is asked:
  *    - once the player has turned it off, in the note or by the switch in the
  *      drawer, which turns it on again;
+ *    - on any other build than one for war (skillBuild): an economy or a
+ *      mixed one, or too few points spent to tell;
  *    - while a pill's buff or its debuff runs, as no other can be taken;
  *    - for an hour after the last hit without one, once the player said so:
  *      a fight goes on undisturbed, and the next one is asked about again;
@@ -51,7 +53,7 @@ const PillCheck = (() => {
 
   // The switch in the drawer. Turned on, it asks at the next hit, whatever was let through before.
   const setting = {
-    name: 'pill-check', title: 'Pill check', about: 'before you attack',
+    name: 'pill-check', title: 'Pill check', about: 'before a war build attacks',
     on: () => Player.me() ? !Bridge.get(offAs(), false) : null,
     set(on) {
       if (!Player.me()) return;
@@ -66,7 +68,9 @@ const PillCheck = (() => {
     const { buffEnd, debuffEnd } = Player.effects();
     return !(debuffEnd > now) && !(buffEnd && now < buffEnd + (pill()?.debuffDurationHours ?? 24) * HOUR);
   }
-  const due = () => Player.gate().ok === true && !Player.fromBefore() && setting.on() && free(Date.now());
+  // By the skills as the game has them now, so a respec counts at once.
+  const build = () => skillBuild(Player.me()?.skills).kind;
+  const due = () => Player.gate().ok === true && !Player.fromBefore() && setting.on() && build() === 'combat' && free(Date.now());
 
   // Whether the game would hit on a press of the button. One that can't be read is taken to.
   function hits(button) {
@@ -218,7 +222,7 @@ const PillCheck = (() => {
     const there = document.querySelectorAll(BUTTONS).length;
     if (!Player.me()) return 'no player yet';
     const last = Bridge.get(keptAs(), 0), now = Date.now();
-    return `${setting.on() ? '' : 'turned OFF · '}${there} buttons to hit with on this page · ${Player.fromBefore() ? 'the player not loaded on this page: not asking' : free(now) ? 'no pill running' : 'a pill or its debuff running'}`
+    return `${setting.on() ? '' : 'turned OFF · '}${there} buttons to hit with on this page · ${Player.fromBefore() ? 'the player not loaded on this page: not asking' : build() !== 'combat' ? `not a war build (${build()}): not asking` : free(now) ? 'no pill running' : 'a pill or its debuff running'}`
       + ` · asked ${asked}× here${now - last < HOUR ? ` · fighting without one since ${Math.round((now - last) / 60_000)} min ago or before` : ''}`;
   }
 
